@@ -1559,8 +1559,10 @@ func testApiKeyAccounts() {
                 "deepinfra is in API_KEY_ACCOUNT_VENDORS")
     assertEqual(API_KEY_ACCOUNT_VENDORS.contains("anthropic_api"), true,
                 "anthropic_api is in API_KEY_ACCOUNT_VENDORS")
-    assertEqual(API_KEY_ACCOUNT_VENDORS.count, 12,
-                "twelve API-key account vendors match Rust Config::API_KEY_ACCOUNT_VENDORS")
+    assertEqual(API_KEY_ACCOUNT_VENDORS.contains("mistral"), true,
+                "mistral is in API_KEY_ACCOUNT_VENDORS")
+    assertEqual(API_KEY_ACCOUNT_VENDORS.count, 13,
+                "thirteen API-key account vendors match Rust Config::API_KEY_ACCOUNT_VENDORS")
     assertEqual(accountLabels(inTOML: "[[anthropic_api.accounts]]\nlabel = \"org-prod\"\n", vendor: "anthropic_api"),
                 ["org-prod"], "anthropic_api accounts array is parsed")
     let anthropicApi = catalog("anthropic_api", "Anthropic API", configured: true)

@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- **Mistral: several keys side by side.** `[[mistral.accounts]]` joins the
+  API-key account array, so each Mistral key gets its own tab, report entry,
+  cache directory, and both budgets. `--account` selects one.
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed
