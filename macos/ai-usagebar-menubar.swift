@@ -1367,7 +1367,7 @@ func filterOverviewEntries(_ entries: [MenuEntry], requested: [String]?) -> [Men
 
 /// The selectable entries, in menu order: every enabled+configured vendor,
 /// with Claude, Codex and the API-key vendors expanded into named accounts.
-/// Claude and the API-key vendors honor `show_default_account`. `active` stays listed even when
+/// Every vendor with named accounts honors `show_default_account`. `active` stays listed even when
 /// unconfigured — same rule the per-vendor list always had.
 /// `showDefaultSetting` reads one section's `show_default_account` from the config, so a test
 /// can supply its own.
@@ -1398,17 +1398,21 @@ func vendorEntries(active: String,
             }
             out.append(contentsOf: claudeAccountMenuEntries(accounts))
         } else if v.id == "openai" {
-            // Named auth files work independently of the default Codex login.
-            // Codex has no show_default_account option: keep the existing
-            // default-entry visibility rule, then append every named account.
-            if v.id == active || v.configured {
+            // Named auth files work independently of the default Codex login,
+            // which `show_default_account = false` hides once there are named
+            // accounts, as Rust's tabs do.
+            let labels = codexLabels()
+            let showDefault = showDefaultAccount(
+                configValue: showDefaultSetting("openai"),
+                hasAccounts: !labels.isEmpty)
+            if showDefault && (v.id == active || v.configured) {
                 out.append(MenuEntry(id: v.id, name: v.name))
             }
-            out.append(contentsOf: codexLabels().map {
+            out.append(contentsOf: labels.map {
                 MenuEntry(id: "openai@" + $0, name: "\(v.name) · \($0)")
             })
         } else if v.id == "copilot" {
-            // Unlike Codex, Copilot does have show_default_account: the
+            // Like Codex, Copilot has show_default_account: the
             // unnamed entry is the active `gh` account, which duplicates
             // whichever named account happens to be active.
             let labels = copilotLabels()
