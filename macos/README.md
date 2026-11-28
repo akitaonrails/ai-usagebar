@@ -309,7 +309,9 @@ Entries from `[[openai.accounts]]` appear as “Codex · label” in the provide
 submenu, Preferences, Overview, and the vendor-cycle shortcut. Each is fetched
 with `--vendor openai --account <label>`; Rust resolves its `codex_auth_path`
 and keeps its cache separate. Named accounts do not require a default Codex
-login. Disabling `[openai]` hides all its accounts.
+login. Set `[openai] show_default_account = false` to hide the default
+(unnamed) Codex entry once every login is named. Disabling `[openai]` hides
+all its accounts.
 
 Setting `[ui] overview_vendors = ["openai"]` includes all configured Codex
 accounts. Each Overview checkbox still controls that account's visibility.
