@@ -1369,13 +1369,18 @@ func filterOverviewEntries(_ entries: [MenuEntry], requested: [String]?) -> [Men
 /// with Claude, Codex and the API-key vendors expanded into named accounts.
 /// Claude and the API-key vendors honor `show_default_account`. `active` stays listed even when
 /// unconfigured — same rule the per-vendor list always had.
+/// `showDefaultSetting` reads one section's `show_default_account` from the config, so a test
+/// can supply its own.
 func vendorEntries(active: String,
                    usageAccounts: [UsageAccount]? = nil,
                    catalog: [VendorCatalogEntry] = vendorCatalog,
                    codexLabels: () -> [String] = codexAccountLabels,
                    copilotLabels: () -> [String] = copilotAccountLabels,
                    devinLabels: () -> [String] = devinAccountLabels,
-                   apiKeyLabels: (String) -> [String] = apiKeyAccountLabels) -> [MenuEntry] {
+                   apiKeyLabels: (String) -> [String] = apiKeyAccountLabels,
+                   showDefaultSetting: (String) -> String? = {
+                       configValueTOML($0, "show_default_account")
+                   }) -> [MenuEntry] {
     var out: [MenuEntry] = []
     for v in catalog where v.enabled {
         if v.id == "anthropic" {
@@ -1386,7 +1391,7 @@ func vendorEntries(active: String,
                 UsageAccount(label: $0, desktop: false)
             }
             let showDefault = showDefaultAccount(
-                configValue: configValueTOML("anthropic", "show_default_account"),
+                configValue: showDefaultSetting("anthropic"),
                 hasAccounts: !accounts.isEmpty)
             if showDefault && (v.id == active || v.configured) {
                 out.append(MenuEntry(id: v.id, name: v.name))
@@ -1408,7 +1413,7 @@ func vendorEntries(active: String,
             // whichever named account happens to be active.
             let labels = copilotLabels()
             let showDefault = showDefaultAccount(
-                configValue: configValueTOML("copilot", "show_default_account"),
+                configValue: showDefaultSetting("copilot"),
                 hasAccounts: !labels.isEmpty)
             if showDefault && (v.id == active || v.configured) {
                 out.append(MenuEntry(id: v.id, name: v.name))
@@ -1419,7 +1424,7 @@ func vendorEntries(active: String,
         } else if v.id == "devin" {
             let labels = devinLabels()
             let showDefault = showDefaultAccount(
-                configValue: configValueTOML("devin", "show_default_account"),
+                configValue: showDefaultSetting("devin"),
                 hasAccounts: !labels.isEmpty)
             if showDefault && (v.id == active || v.configured) {
                 out.append(MenuEntry(id: v.id, name: v.name))
@@ -1430,7 +1435,7 @@ func vendorEntries(active: String,
         } else if API_KEY_ACCOUNT_VENDORS.contains(v.id) {
             let labels = apiKeyLabels(v.id)
             let showDefault = showDefaultAccount(
-                configValue: configValueTOML(v.id, "show_default_account"),
+                configValue: showDefaultSetting(v.id),
                 hasAccounts: !labels.isEmpty)
             if showDefault && (v.id == active || v.configured) {
                 out.append(MenuEntry(id: v.id, name: v.name))
