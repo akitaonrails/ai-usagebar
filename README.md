@@ -563,7 +563,8 @@ For each API-key vendor, ai-usagebar checks in this order:
 
 ### Security
 
-- Inline keys belong in `~/.config/ai-usagebar/config.toml` at mode `600`.
+- Inline keys belong in the config file (see [Configuration](#configuration))
+  at mode `600`.
   Redact them before committing that file to dotfiles. Environment variables
   remain the default and avoid storing keys in the config.
 - Claude and Codex credentials stay in files managed by their official CLIs.
@@ -648,9 +649,12 @@ is a file, not a Keychain item.
 
 ## Configuration
 
-The optional config file is `~/.config/ai-usagebar/config.toml`. Claude,
-Codex, Z.AI, and OpenRouter are enabled by default; other providers are
-opt-in.
+The optional config file is `$XDG_CONFIG_HOME/ai-usagebar/config.toml` on
+Linux (`~/.config/ai-usagebar/config.toml` when `XDG_CONFIG_HOME` is unset)
+and `~/Library/Application Support/ai-usagebar/config.toml` on macOS. If that
+file does not exist, an existing `~/.config/ai-usagebar/config.toml` is read
+instead. Claude, Codex, Z.AI, and OpenRouter are enabled by default; other
+providers are opt-in.
 
 Both binaries also accept `--config <PATH>` to read and write an alternate
 file instead of the default (`%APPDATA%\ai-usagebar\config\config.toml` on Windows).
@@ -1499,8 +1503,9 @@ Key bindings inside the overlay:
 - `Ctrl-S` — save and close
 - `Esc` — discard and close
 
-Save updates `~/.config/ai-usagebar/config.toml` through `toml_edit`, preserving
-comments and unrelated settings. The file is set to mode `600`.
+Save updates the config file (its path on each OS is under
+[Configuration](#configuration)) through `toml_edit`, preserving comments and
+unrelated settings. The file is set to mode `600`.
 
 Omarchy's native QML form uses the same Rust persistence path and semantics.
 It never loads stored key values into the long-lived shell process: blank means
