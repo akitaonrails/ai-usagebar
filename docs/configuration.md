@@ -310,6 +310,13 @@ enabled = false            # opt in after signing in with Antigravity
 # sign-in is managed separately — a signed-out IDE answers 401/403, which
 # outranks and masks a working `agy` session (#405). No effect on Windows,
 # where the IDE's server cannot be told apart from the 2.0 app's on disk.
+#
+# oauth_fallback = true opts in to the direct Google Cloud Code OAuth fallback
+# (default: false). By default, only local/official sources are used (status
+# line, loopback `language_server` RPC, and `agy -p "/quota"`): ai-usagebar
+# never sends OAuth requests to `cloudcode-pa.googleapis.com` (including plan
+# lookups) or refreshes Google OAuth tokens. When no local source answers, the
+# last cached reading is kept stale if available.
 
 [cursor]
 enabled = true             # disabled by default; enable once you've signed in to Cursor

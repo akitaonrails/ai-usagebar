@@ -480,6 +480,7 @@ async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> 
         oauth.as_ref(),
         config.antigravity.agy_binary.as_deref(),
         config.antigravity.ide_language_server,
+        config.antigravity.oauth_fallback,
     )
     .await
     {

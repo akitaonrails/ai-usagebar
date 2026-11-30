@@ -1129,6 +1129,7 @@ async fn build_outcome(
                 oauth.as_ref(),
                 config.antigravity.agy_binary.as_deref(),
                 config.antigravity.ide_language_server,
+                config.antigravity.oauth_fallback,
             )
             .await?;
             Ok(outcome.into())

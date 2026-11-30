@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Changed
+
+- **Antigravity's direct Google Cloud Code OAuth fallback is now opt-in
+  (`[antigravity] oauth_fallback`, default `false`).** By default, Antigravity
+  quota collection uses only local/official sources (status line, loopback
+  `language_server` RPC, and `agy -p "/quota"`), never sending direct OAuth
+  requests to `cloudcode-pa.googleapis.com` (including plan lookups) or
+  refreshing Google OAuth tokens. When no local source answers, the last cached
+  reading is kept stale if available. Set `oauth_fallback = true` to restore
+  the previous Cloud Code fallback behaviour.
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed

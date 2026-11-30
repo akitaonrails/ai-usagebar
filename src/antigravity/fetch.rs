@@ -129,6 +129,11 @@ pub struct RemoteOverride<'a> {
     /// passes `[antigravity] ide_language_server`; the default keeps it,
     /// preserving discovery as it has always been.
     pub ide_language_server: bool,
+    /// Fall back to Google's Cloud Code API with the saved OAuth session when
+    /// local sources cannot answer. Production passes `[antigravity]
+    /// oauth_fallback` (default `false`); tests that exercise the opted-in
+    /// Cloud Code path set this to `true`.
+    pub oauth_fallback: bool,
 }
 
 impl Default for RemoteOverride<'_> {
@@ -139,6 +144,7 @@ impl Default for RemoteOverride<'_> {
             local_bases: None,
             agy: super::agy::AgyCommand::default(),
             ide_language_server: true,
+            oauth_fallback: false,
         }
     }
 }
@@ -175,6 +181,10 @@ impl From<String> for Candidate {
 
 /// `[antigravity] ide_language_server`: probe the IDE's language server as a
 /// candidate (`true`, the default) or leave it out of discovery entirely.
+/// `[antigravity] oauth_fallback`: allow falling back to Google's Cloud Code
+/// API with the saved OAuth session (`false`, the default — opt-in) or restrict
+/// to local/official sources (`language_server` loopback RPC and
+/// `agy -p "/quota"`).
 pub async fn fetch_snapshot(
     client: &reqwest::Client,
     cache: &Cache,
@@ -182,6 +192,7 @@ pub async fn fetch_snapshot(
     oauth: Option<&cloud::OauthClient>,
     agy_binary: Option<&std::path::Path>,
     ide_language_server: bool,
+    oauth_fallback: bool,
 ) -> Result<FetchOutcome> {
     fetch_snapshot_at(
         client,
@@ -193,6 +204,7 @@ pub async fn fetch_snapshot(
                 super::agy::AgyCommand::At(path.to_path_buf())
             }),
             ide_language_server,
+            oauth_fallback,
             ..Default::default()
         },
         Utc::now(),
@@ -210,6 +222,7 @@ pub(crate) async fn fetch_account_snapshot(
     account: &str,
     agy_binary: Option<&std::path::Path>,
     ide_language_server: bool,
+    oauth_fallback: bool,
 ) -> Result<FetchOutcome> {
     fetch_account_snapshot_at(
         client,
@@ -221,6 +234,7 @@ pub(crate) async fn fetch_account_snapshot(
                 super::agy::AgyCommand::At(path.to_path_buf())
             }),
             ide_language_server,
+            oauth_fallback,
             ..Default::default()
         },
         Utc::now(),
@@ -266,7 +280,11 @@ async fn fetch_account_snapshot_at(
         return local;
     }
     let credential = remote.credential;
-    let Ok(before) = saved_session(credential, RemoteFallbackReason::NoLocalServer) else {
+    let Ok(before) = saved_session(
+        credential,
+        RemoteFallbackReason::NoLocalServer,
+        remote.oauth_fallback,
+    ) else {
         return local;
     };
     if before.account_hash.as_deref() != Some(account) {
@@ -276,14 +294,14 @@ async fn fetch_account_snapshot_at(
     remote.local_bases = Some(Vec::new());
     let cli_cache = Cache::at(cache.dir().join("agy").join(&before.fingerprint));
     let mut reading =
-        match fetch_snapshot_inner(client, &cli_cache, cache_ttl, None, remote, now, false).await {
+        match fetch_snapshot_inner(client, &cli_cache, cache_ttl, None, remote, now, true).await {
             Ok(reading) => reading,
             Err(AppError::Credentials(message)) if message == ACCOUNT_CHANGED_DURING_QUOTA => {
                 return Err(AppError::Credentials(message));
             }
             Err(_) => return local,
         };
-    let Ok(after) = saved_session(credential, RemoteFallbackReason::NoLocalServer) else {
+    let Ok(after) = saved_session(credential, RemoteFallbackReason::NoLocalServer, false) else {
         return Err(AppError::Credentials(ACCOUNT_CHANGED_DURING_QUOTA.into()));
     };
     if after.fingerprint != before.fingerprint || after.account_hash.as_deref() != Some(account) {
@@ -311,7 +329,7 @@ pub async fn fetch_snapshot_at(
     remote: RemoteOverride<'_>,
     now: DateTime<Utc>,
 ) -> Result<FetchOutcome> {
-    fetch_snapshot_inner(client, cache, cache_ttl, oauth, remote, now, true).await
+    fetch_snapshot_inner(client, cache, cache_ttl, oauth, remote, now, false).await
 }
 
 async fn fetch_snapshot_inner(
@@ -321,7 +339,7 @@ async fn fetch_snapshot_inner(
     oauth: Option<&cloud::OauthClient>,
     remote: RemoteOverride<'_>,
     now: DateTime<Utc>,
-    allow_cloud_code: bool,
+    agy_only: bool,
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
@@ -344,16 +362,23 @@ async fn fetch_snapshot_inner(
     {
         Ok(session) => Origin::Local(Ok(session)),
         Err(error) => match remote_fallback_reason(&error) {
-            Some(reason) => Origin::Remote(saved_session(remote.credential, reason)),
+            Some(reason) if remote.agy.is_available() || (!agy_only && remote.oauth_fallback) => {
+                Origin::Fallback(saved_session(
+                    remote.credential,
+                    reason,
+                    remote.oauth_fallback,
+                ))
+            }
+            Some(reason) => Origin::Unavailable(oauth_fallback_disabled(reason)),
             None => Origin::Local(Err(error)),
         },
     };
     let account = origin.account();
 
-    // The remote path starts `agy` when there is one; see
+    // The fallback path starts `agy` when there is one; see
     // [`super::agy::QUOTA_INTERVAL`] for why it is not run on every TTL.
     let cache_ttl = match origin {
-        Origin::Remote(Ok(_)) if remote.agy.is_available() => {
+        Origin::Fallback(Ok(_)) if remote.agy.is_available() => {
             cache_ttl.max(super::agy::QUOTA_INTERVAL)
         }
         _ => cache_ttl,
@@ -370,16 +395,18 @@ async fn fetch_snapshot_inner(
     let endpoints = remote.endpoints.unwrap_or(&default_endpoints);
     let live = match origin {
         Origin::Local(session) => fetch_live(client, session).await,
-        Origin::Remote(token) => {
-            let renewal = Renewal {
+        Origin::Unavailable(err) => Err(err),
+        Origin::Fallback(token) => {
+            let fallback = FallbackContext {
                 agy: &remote.agy,
                 credential: remote.credential,
-                allow_cloud_code,
+                oauth_fallback: remote.oauth_fallback,
+                agy_only,
             };
-            match fetch_remote(client, cache, oauth, endpoints, token, renewal, now).await {
-                Ok(RemoteReading::Live(snap)) => Ok(snap),
-                Ok(RemoteReading::Kept(outcome)) => return Ok(outcome),
-                Ok(RemoteReading::Backoff(remaining)) => {
+            match fetch_fallback(client, cache, oauth, endpoints, token, fallback, now).await {
+                Ok(FallbackReading::Live(snap)) => Ok(snap),
+                Ok(FallbackReading::Kept(outcome)) => return Ok(outcome),
+                Ok(FallbackReading::Backoff(remaining)) => {
                     return Err(AppError::Http {
                         status: 429,
                         body: format!(
@@ -435,8 +462,13 @@ struct Session {
 /// Which source this fetch will draw on, decided before the cache is consulted
 /// so a fresh payload can be checked against the right account.
 enum Origin {
+    /// Local loopback `language_server` RPC.
     Local(Result<Session>),
-    Remote(Result<StoredToken>),
+    /// Post-RPC fallback: `agy -p "/quota"` and (when `oauth_fallback` is
+    /// enabled) the Cloud Code API.
+    Fallback(Result<StoredToken>),
+    /// No local server, no `agy` CLI, and `oauth_fallback` is disabled.
+    Unavailable(AppError),
 }
 
 impl Origin {
@@ -444,14 +476,18 @@ impl Origin {
     fn account(&self) -> Option<String> {
         match self {
             Origin::Local(Ok(session)) => Some(session.account.clone()),
-            Origin::Remote(Ok(token)) => Some(remote_account(&token.fingerprint)),
-            Origin::Local(Err(_)) | Origin::Remote(Err(_)) => None,
+            Origin::Fallback(Ok(token)) => Some(remote_account(&token.fingerprint)),
+            Origin::Local(Err(_)) | Origin::Fallback(Err(_)) | Origin::Unavailable(_) => None,
         }
     }
 }
 
 fn no_local_server() -> AppError {
     AppError::Credentials(NO_LOCAL_SERVER.into())
+}
+
+fn oauth_fallback_disabled(reason: RemoteFallbackReason) -> AppError {
+    AppError::Credentials(format!("{} (oauth_fallback is disabled)", reason.message()))
 }
 
 #[derive(Clone, Copy)]
@@ -706,6 +742,7 @@ async fn fetch_live(
 fn saved_session(
     credential: SavedCredential<'_>,
     reason: RemoteFallbackReason,
+    oauth_fallback: bool,
 ) -> Result<StoredToken> {
     let raw = match credential {
         SavedCredential::Keyring => credential::read()?,
@@ -714,10 +751,14 @@ fn saved_session(
         SavedCredential::Absent => None,
     };
     let Some(raw) = raw else {
-        return Err(AppError::Credentials(format!(
-            "{} {NO_SAVED_SESSION}",
-            reason.message()
-        )));
+        return if oauth_fallback {
+            Err(AppError::Credentials(format!(
+                "{} {NO_SAVED_SESSION}",
+                reason.message()
+            )))
+        } else {
+            Err(oauth_fallback_disabled(reason))
+        };
     };
     credential::parse_keyring_blob(&raw)
 }
@@ -832,19 +873,22 @@ async fn refresh_and_persist(
     })
 }
 
-/// What the remote path needs to renew an expired session through `agy`:
-/// the command to run, and where to read the credential again afterwards.
-struct Renewal<'a> {
+/// Inputs shared by the post-RPC fallback tiers: the `agy` CLI command, where
+/// to re-read the saved credential after `agy` runs, whether direct Google
+/// OAuth / Cloud Code requests are opted in, and whether this caller restricts
+/// quota to `agy` only (`fetch_account_snapshot_at`).
+struct FallbackContext<'a> {
     agy: &'a super::agy::AgyCommand,
     credential: SavedCredential<'a>,
-    allow_cloud_code: bool,
+    oauth_fallback: bool,
+    agy_only: bool,
 }
 
-impl Renewal<'_> {
+impl FallbackContext<'_> {
     /// Run `agy` to renew the saved session, then read it again. `None` when
     /// `agy` did not run or left nothing readable, so the caller keeps the
     /// error that sent it here.
-    async fn renewed(&self, cache: &Cache, now: DateTime<Utc>) -> Option<StoredToken> {
+    async fn renew_session(&self, cache: &Cache, now: DateTime<Utc>) -> Option<StoredToken> {
         if !super::agy::renew_session(self.agy, cache, now).await {
             return None;
         }
@@ -858,10 +902,10 @@ impl Renewal<'_> {
     }
 }
 
-/// What the remote path produced: a reading taken on this poll, to be cached
-/// as fresh, or `agy`'s earlier one served in place of a Cloud Code figure,
-/// already an outcome because it is stale by construction.
-enum RemoteReading {
+/// What the post-RPC fallback produced: a reading taken on this poll, to be
+/// cached as fresh, or `agy`'s earlier one served in place of a Cloud Code
+/// figure, already an outcome because it is stale by construction.
+enum FallbackReading {
     Live(AntigravitySnapshot),
     Kept(FetchOutcome),
     /// A pre-network refusal, not a failed request: do not record it as a new
@@ -869,55 +913,78 @@ enum RemoteReading {
     Backoff(Duration),
 }
 
-/// Quota as the signed-in Google account: `agy`'s own reading when it can
-/// give one, its last one when it cannot, else the Cloud Code API.
-///
-/// `agy` answers first (#450). It reads as the saved session's account — the
-/// session is `agy`'s own login — so its snapshot is attributed the same way.
-/// Its output names no plan; a plan is looked up only with a token that is
-/// still good, never at the price of a refresh.
-///
-/// When `agy` is installed but gives no reading on this poll — it ran past
-/// its timeout, exited nonzero, or a failure a moment ago is still holding
-/// the next attempt off — the reading it gave last is served stale rather
-/// than replaced: the Cloud Code figure is another tracker for an `agy`
-/// account, and a 65 s `agy` start had turned into ten minutes of "0% used".
-/// Only a reading of `agy`'s own is kept, from the same account, and only
-/// while [`parse_cache_at`] still accepts it: one whose session window has
-/// rolled over is refused there, so a persistently silent `agy` yields to
-/// the Cloud Code API within five hours.
-///
-/// On the Cloud Code path, a rejected token gets one refresh and one retry,
-/// unless it was refreshed a moment ago — then the rejection is Google's
-/// verdict on the session, and the user has to sign in again. A plan-verdict
-/// 403 (`SUBSCRIPTION_REQUIRED`, #405) is not a rejection: it is passed through
-/// untouched, without spending a refresh or an `agy` run on a session that is
-/// fine. The plan name is best-effort: the summary is the figure, and a
-/// missing name must not cost it.
-async fn fetch_remote(
+/// Post-RPC fallback cascade: try the official `agy -p "/quota"` CLI first
+/// (keeping its last cached reading while valid), and only fall back to direct
+/// Cloud Code OAuth requests when `oauth_fallback` is opted in and this caller
+/// is not `agy_only`.
+async fn fetch_fallback(
     client: &reqwest::Client,
     cache: &Cache,
     oauth: Option<&cloud::OauthClient>,
     endpoints: &cloud::Endpoints,
     token: Result<StoredToken>,
-    renewal: Renewal<'_>,
+    fallback: FallbackContext<'_>,
     now: DateTime<Utc>,
-) -> Result<RemoteReading> {
-    let mut token = token?;
+) -> Result<FallbackReading> {
+    let token = token?;
+
+    // Tier 2: official `agy -p "/quota"` CLI (or its last cached reading).
+    if let Some(reading) = fetch_via_agy(client, cache, endpoints, &token, &fallback, now).await? {
+        return Ok(reading);
+    }
+
+    // Tier 3: direct Cloud Code API with the saved OAuth session (opt-in).
+    if !fallback.oauth_fallback {
+        return Err(AppError::Other(
+            "Antigravity: `agy` did not return a quota reading (oauth_fallback is disabled)".into(),
+        ));
+    }
+    if fallback.agy_only {
+        return Err(AppError::Other(
+            "Antigravity: `agy` did not return a quota reading".into(),
+        ));
+    }
+
+    fetch_via_cloud_code(client, cache, oauth, endpoints, token, &fallback, now).await
+}
+
+/// Tier 2: ask `agy -p "/quota"` directly (#450), or keep its last reading
+/// stale when `agy` is installed but temporarily fails.
+///
+/// `agy` output names no plan; when `oauth_fallback` is enabled, a plan is
+/// looked up only with a token that is still good, never at the price of a
+/// refresh. When `oauth_fallback` is disabled, no Cloud Code request is sent
+/// and [`DEFAULT_PLAN`] is used.
+async fn fetch_via_agy(
+    client: &reqwest::Client,
+    cache: &Cache,
+    endpoints: &cloud::Endpoints,
+    token: &StoredToken,
+    fallback: &FallbackContext<'_>,
+    now: DateTime<Utc>,
+) -> Result<Option<FallbackReading>> {
     let oauth_path = cloud::oauth_cache_path(cache);
-    match super::agy::quota_snapshot(renewal.agy, cache, now).await {
+    match super::agy::quota_snapshot(fallback.agy, cache, now).await {
         Some(mut snap) => {
-            let access = current_access_token(&oauth_path, &token, now)
-                .filter(|_| cache.backoff_remaining().is_none());
-            snap.plan = match access {
-                Some(access) => cloud::fetch_plan(client, endpoints, &access).await,
-                None => None,
+            snap.plan = if fallback.oauth_fallback {
+                let access = current_access_token(&oauth_path, token, now)
+                    .filter(|_| cache.backoff_remaining().is_none());
+                match access {
+                    Some(access) => cloud::fetch_plan(client, endpoints, &access).await,
+                    None => None,
+                }
+            } else {
+                None
             }
             .unwrap_or_else(|| DEFAULT_PLAN.to_string());
             // The CLI can switch or renew a sign-in while it runs. Verify
             // its binding under the fetch lock, before this payload can be
             // persisted or replace a known-good reading.
-            let current = saved_session(renewal.credential, RemoteFallbackReason::NoLocalServer);
+            let current = saved_session(
+                fallback.credential,
+                RemoteFallbackReason::NoLocalServer,
+                false,
+            );
             if !current.is_ok_and(|current| {
                 current.fingerprint == token.fingerprint
                     && current.account_hash == token.account_hash
@@ -926,25 +993,42 @@ async fn fetch_remote(
             }
             snap.account = remote_account(&token.fingerprint);
             snap.source = AntigravitySource::Agy;
-            return Ok(RemoteReading::Live(snap));
+            Ok(Some(FallbackReading::Live(snap)))
         }
-        None if renewal.agy.is_available() => {
-            if let Some(kept) = kept_agy_reading(cache, &remote_account(&token.fingerprint), now) {
-                return Ok(RemoteReading::Kept(kept));
-            }
+        None if fallback.agy.is_available() => {
+            Ok(
+                kept_agy_reading(cache, &remote_account(&token.fingerprint), now)
+                    .map(FallbackReading::Kept),
+            )
         }
-        None => {}
+        None => Ok(None),
     }
-    if !renewal.allow_cloud_code {
-        return Err(AppError::Other(
-            "Antigravity: `agy` did not return a quota reading".into(),
-        ));
-    }
+}
+
+/// Tier 3 (opt-in via `oauth_fallback = true`): query Google's Cloud Code API
+/// directly with the saved OAuth session.
+///
+/// A rejected token gets one refresh and one retry, unless it was refreshed a
+/// moment ago — then the rejection is Google's verdict on the session, and the
+/// user has to sign in again. A plan-verdict 403 (`SUBSCRIPTION_REQUIRED`,
+/// #405) is passed through untouched, without spending a refresh or an `agy`
+/// run on a session that is fine. The plan name is best-effort: the summary is
+/// the figure, and a missing name must not cost it.
+async fn fetch_via_cloud_code(
+    client: &reqwest::Client,
+    cache: &Cache,
+    oauth: Option<&cloud::OauthClient>,
+    endpoints: &cloud::Endpoints,
+    mut token: StoredToken,
+    fallback: &FallbackContext<'_>,
+    now: DateTime<Utc>,
+) -> Result<FallbackReading> {
+    let oauth_path = cloud::oauth_cache_path(cache);
     // Local RPC and `agy` can still answer after a cached window expires.
     // Once neither has a figure, honor the shared backoff before any OAuth
     // refresh or Cloud Code request; rejected cache bytes cannot bypass it.
     if let Some(remaining) = cache.backoff_remaining() {
-        return Ok(RemoteReading::Backoff(remaining));
+        return Ok(FallbackReading::Backoff(remaining));
     }
     let mut access =
         match resolve_access_token(client, oauth, endpoints, &oauth_path, &token, now).await {
@@ -952,7 +1036,7 @@ async fn fetch_remote(
             // Without an OAuth client this program cannot renew the session
             // itself, but the `agy` CLI can.
             Err(e) if oauth.is_none() => {
-                let Some(renewed) = renewal.renewed(cache, now).await else {
+                let Some(renewed) = fallback.renew_session(cache, now).await else {
                     return Err(e);
                 };
                 token = renewed;
@@ -967,7 +1051,7 @@ async fn fetch_remote(
         Err(e) if cloud::is_no_plan_quota(&e) => return Err(e),
         Err(e) if is_auth_rejection(&e) && !access.just_refreshed => {
             access = if oauth.is_none() {
-                let Some(renewed) = renewal.renewed(cache, now).await else {
+                let Some(renewed) = fallback.renew_session(cache, now).await else {
                     return Err(refresh_unconfigured());
                 };
                 token = renewed;
@@ -997,7 +1081,7 @@ async fn fetch_remote(
     let mut snap = parse_quota_summary(&quota, plan)?;
     snap.account = remote_account(&token.fingerprint);
     snap.source = AntigravitySource::Remote;
-    Ok(RemoteReading::Live(snap))
+    Ok(FallbackReading::Live(snap))
 }
 
 /// `agy`'s last reading for `account`, served stale, or `None` when the cache
@@ -3734,6 +3818,7 @@ mod tests {
             credential: SavedCredential::Blob(blob),
             endpoints: Some(eps),
             local_bases: Some(vec![]),
+            oauth_fallback: true,
             ..Default::default()
         }
     }
@@ -4018,6 +4103,7 @@ mod tests {
                 credential: SavedCredential::Blob(&blob),
                 endpoints: Some(&eps),
                 local_bases: Some(vec![server.url().into()]),
+                oauth_fallback: true,
                 ..Default::default()
             },
             Duration::ZERO,
@@ -4076,6 +4162,7 @@ mod tests {
                 credential: SavedCredential::Blob(&blob),
                 endpoints: Some(&eps),
                 local_bases: Some(vec![server.url().into()]),
+                oauth_fallback: true,
                 ..Default::default()
             },
             Duration::ZERO,
@@ -4120,6 +4207,7 @@ mod tests {
                 credential: SavedCredential::Absent,
                 endpoints: Some(&eps),
                 local_bases: Some(vec![server.url().into()]),
+                oauth_fallback: true,
                 ..Default::default()
             },
             Duration::ZERO,
@@ -4375,6 +4463,7 @@ mod tests {
                         ide: false,
                     },
                 ]),
+                oauth_fallback: true,
                 ..Default::default()
             },
             Duration::ZERO,
@@ -4786,6 +4875,7 @@ mod tests {
                 endpoints: Some(&eps),
                 local_bases: Some(vec![]),
                 agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: true,
                 ..Default::default()
             },
         )
@@ -4910,6 +5000,7 @@ mod tests {
                 endpoints: Some(&eps),
                 local_bases: Some(vec![]),
                 agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: true,
                 ..Default::default()
             },
         )
@@ -4938,6 +5029,7 @@ mod tests {
             endpoints: Some(&eps),
             local_bases: Some(vec![]),
             agy: super::super::agy::AgyCommand::At(agy.clone()),
+            oauth_fallback: true,
             ..Default::default()
         };
 
@@ -5036,6 +5128,7 @@ mod tests {
                     endpoints: Some(&eps),
                     local_bases: Some(vec![server.url().into()]),
                     agy: super::super::agy::AgyCommand::At(agy.clone()),
+                    oauth_fallback: true,
                     ..Default::default()
                 },
                 now(),
@@ -5125,6 +5218,7 @@ mod tests {
                         endpoints: Some(&eps),
                         local_bases: Some(vec![server.url().into()]),
                         agy: super::super::agy::AgyCommand::At(agy.clone()),
+                        oauth_fallback: true,
                         ..Default::default()
                     },
                     now(),
@@ -5293,6 +5387,7 @@ mod tests {
                 endpoints: Some(&eps),
                 local_bases: Some(vec![]),
                 agy: super::super::agy::AgyCommand::At(agy.clone()),
+                oauth_fallback: true,
                 ..Default::default()
             };
             let out = fetch_account_snapshot_at(
@@ -5720,6 +5815,7 @@ mod tests {
                 credential: SavedCredential::Absent,
                 endpoints: Some(&eps),
                 local_bases: Some(vec![]),
+                oauth_fallback: true,
                 ..Default::default()
             },
             Duration::ZERO,
@@ -5885,6 +5981,7 @@ mod tests {
                     },
                 ]),
                 ide_language_server: false,
+                oauth_fallback: true,
                 ..Default::default()
             },
             Duration::ZERO,
@@ -5941,6 +6038,7 @@ mod tests {
                     ide: true,
                 }]),
                 ide_language_server: false,
+                oauth_fallback: true,
                 ..Default::default()
             },
             Duration::ZERO,
@@ -6081,6 +6179,155 @@ mod tests {
         assert_eq!(
             parse_cache_at(&legacy, None, now()).unwrap().source,
             AntigravitySource::Local
+        );
+    }
+
+    /// With `oauth_fallback = false` and no local server or `agy`, neither
+    /// Cloud Code nor OAuth token refresh is contacted, and the error clearly
+    /// states that OAuth fallback is disabled.
+    #[tokio::test]
+    async fn oauth_fallback_disabled_skips_cloud_code_and_oauth_refresh() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(EXPIRED, true);
+        let (_td, cache) = fixture();
+        let oauth = cloud::OauthClient {
+            id: "test-client".into(),
+            secret: "test-secret".into(),
+        };
+
+        let err = fetch_snapshot_at(
+            &reqwest::Client::new(),
+            &cache,
+            Duration::ZERO,
+            Some(&oauth),
+            RemoteOverride {
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            now(),
+        )
+        .await
+        .unwrap_err();
+
+        network.assert_async().await;
+        let msg = err.to_string();
+        assert!(msg.contains("no local server found"), "{msg}");
+        assert!(msg.contains("oauth_fallback is disabled"), "{msg}");
+    }
+
+    /// With `oauth_fallback = false` and no local server, a valid cached
+    /// snapshot is still served stale through `outcome::fallback`.
+    #[tokio::test]
+    async fn oauth_fallback_disabled_serves_stale_cache_when_no_local_source_answers() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+        cache.ensure_dir().unwrap();
+        let earlier = parsed();
+        cache
+            .write_payload(&serde_json::to_vec(&snap_to_json(&earlier)).unwrap())
+            .unwrap();
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("stale cache stands in when oauth_fallback is disabled");
+
+        network.assert_async().await;
+        assert!(outcome.stale);
+        assert_eq!(outcome.snapshot, earlier);
+        let (_, msg) = outcome.last_error.expect("diagnostic error attached");
+        assert!(msg.contains("oauth_fallback is disabled"), "{msg}");
+    }
+
+    /// With `oauth_fallback = false`, `agy -p "/quota"` still runs as an
+    /// official local source, and never sends a `:loadCodeAssist` plan request
+    /// to Cloud Code.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oauth_fallback_disabled_uses_agy_without_cloud_plan_request() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("agy answers while oauth_fallback is disabled");
+
+        network.assert_async().await;
+        assert!(!outcome.stale);
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Agy);
+        assert_eq!(outcome.snapshot.plan, DEFAULT_PLAN);
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+    }
+
+    /// With `oauth_fallback = false`, if `agy -p "/quota"` fails and there is
+    /// no cached reading to keep, Cloud Code and OAuth refresh are not tried.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oauth_fallback_disabled_does_not_fall_back_to_cloud_when_agy_fails() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let agy = td.path().join("agy-fail");
+        crate::test_support::write_script(&agy, "exit 1");
+
+        let err = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+
+        network.assert_async().await;
+        assert!(
+            err.to_string().contains("oauth_fallback is disabled"),
+            "{err}"
         );
     }
 }

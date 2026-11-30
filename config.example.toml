@@ -620,6 +620,13 @@ enabled = false
 # effect on Windows, where the IDE's server cannot be told apart on disk.
 # Default: true.
 # ide_language_server = false
+# Set to true to opt in to falling back to Google's Cloud Code API using the
+# saved OAuth session (`cloudcode-pa.googleapis.com` and OAuth token refresh)
+# when no local source answers. Disabled by default so only local/official
+# sources are used (status line, loopback `language_server` RPC, and
+# `agy -p "/quota"`). When disabled and no local source answers, the last
+# cached reading is kept stale if available. Default: false.
+# oauth_fallback = true
 
 # Cursor. No API key: usage is read from the session token the Cursor IDE
 # already wrote to its own local state database after you signed in there —

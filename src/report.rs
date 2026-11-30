@@ -780,6 +780,7 @@ async fn entry_for_report_target(
                     &account.snapshot.account,
                     config.antigravity.agy_binary.as_deref(),
                     config.antigravity.ide_language_server,
+                    config.antigravity.oauth_fallback,
                 )
                 .await
                 .ok(),
