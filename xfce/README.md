@@ -6,6 +6,10 @@ Monitor** (`xfce4-genmon-plugin`). The panel label is the widget's bar text
 same bordered tooltip in monospace, and a left click opens `ai-usagebar-tui`
 in your terminal.
 
+| Panel label | Tooltip (`preset = "terminator"`, solid background) |
+|---|---|
+| ![Panel label](screenshots/panel.png) | ![Tooltip](screenshots/tooltip.png) |
+
 `ai-usagebar-genmon` is a thin adapter: it runs `ai-usagebar --json` with
 whatever flags you give it and rewrites the `{text, tooltip, class}` document
 as genmon's `<txt>/<tool>/<txtclick>` tags. Fetching, credentials, caching and
