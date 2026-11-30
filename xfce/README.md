@@ -44,6 +44,50 @@ To take it off the panel again (the adapter stays installed):
 ./xfce/install.sh --remove-from-panel
 ```
 
+## Appearance: solid tooltip, font, colors
+
+Many GTK themes (Yaru among them) draw tooltips translucent, which makes the
+box unreadable over a busy window. Copy the example config, edit it, and apply
+the background:
+
+```bash
+cp xfce/xfce.example.toml ~/.config/ai-usagebar/xfce.toml
+./xfce/install.sh --apply-style
+```
+
+```toml
+preset = "terminator"          # colors + font from your Terminator profile
+
+[tooltip]
+background = "#000000"         # solid tooltip window (needs --apply-style)
+font = "JetBrainsMono Nerd Font Mono 10"
+
+[colors]                       # override any single color, #RRGGBB
+blue  = "#729fcf"              # box border, titles
+green = "#8ae234"              # low usage, also the panel label
+```
+
+`preset = "terminator"` reads your Terminator default profile: its background,
+foreground and font, with the accent colors (green, yellow, orange, red, blue,
+dim, bar background) taken from its 16-color palette. Keys under `[tooltip]`
+and `[colors]` win over the preset. The color names are the widget's own:
+`fg`, `blue`, `green`, `yellow`, `orange`, `red`, `dim`, `bar_empty`; the
+[example](xfce.example.toml) says where each one shows.
+
+**Font and colors** are applied by the adapter itself, on the next refresh, no
+restart. A value it can't use is listed in red at the bottom of the tooltip and
+otherwise ignored. Set `AI_USAGEBAR_XFCE_CONFIG` to read another file.
+
+**The background** has to be set on the tooltip *window*, which only GTK's CSS
+can do (a Pango text background leaves see-through stripes between lines).
+`--apply-style` writes a marked block to `~/.config/gtk-3.0/gtk.css` (solid
+background, the `fg` text color, a `blue` border) and restarts the panel; run
+it again after changing `background`, `fg` or `blue`. GTK cannot limit a
+tooltip rule to one program, so **every GTK3 app's tooltips** take this style
+(each app on its next start). `./xfce/install.sh --remove-style` removes the
+block and leaves the rest of the file untouched; the file as it was before the
+last apply is kept as `gtk.css.ai-usagebar.bak`.
+
 ## One monitor per provider
 
 Add more Generic Monitors by hand (*Panel → Add New Items*), each with its own

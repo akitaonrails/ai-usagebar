@@ -14,30 +14,214 @@ Usage (genmon "Command" field):
     ~/.local/bin/ai-usagebar-genmon [ai-usagebar widget flags...]
 e.g.
     ~/.local/bin/ai-usagebar-genmon --vendor anthropic
+
+Appearance (tooltip background, font, colors) comes from
+~/.config/ai-usagebar/xfce.toml — see xfce/xfce.example.toml.
 """
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 
+try:
+    import tomllib
+except ImportError:  # Python < 3.11: run with defaults, report it in the tooltip
+    tomllib = None
+
 TIMEOUT_SECS = 45
 
-# Waybar colors the module through CSS classes, which genmon has no notion
-# of; these mirror the One Dark defaults in src/theme.rs so a high reading still
-# stands out on the panel. Low is left to the panel's own foreground.
-CLASS_COLORS = {
-    "mid": "#e5c07b",
-    "high": "#d19a66",
-    "critical": "#e06c75",
+# The widget's palette when no Omarchy theme is active: the One Dark defaults
+# in src/theme.rs. The adapter recolors by swapping these exact values, so a
+# key here is a name users can override in xfce.toml `[colors]`. (The tooltip's
+# elapsed-time marker shares orange's value, so it follows orange.)
+THEME = {
+    "green": "#98c379",
+    "yellow": "#e5c07b",
+    "orange": "#d19a66",
+    "red": "#e06c75",
+    "blue": "#61afef",
+    "dim": "#5c6370",
+    "fg": "#abb2bf",
+    "bar_empty": "#3e4451",
 }
+
+# Waybar colors the module through CSS classes, which genmon has no notion of.
+# Low is left to the color the widget already put on the text.
+CLASS_COLOR_NAMES = {"mid": "yellow", "high": "orange", "critical": "red"}
 
 # The bordered tooltip is drawn with box characters laid out on a grid; in the
 # panel's proportional font the columns drift. Waybar users get monospace from
 # their CSS, so the adapter supplies it here.
-TOOLTIP_FONT = "monospace"
+DEFAULT_FONT = "monospace"
+
+HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
+COLOR_ATTR = re.compile(
+    r"""\b(foreground|background|color|fgcolor|bgcolor)=(['"])(#[0-9a-fA-F]{6})\2""")
+
+
+def default_style():
+    return {"colors": dict(THEME), "background": None, "font": DEFAULT_FONT}
+
+
+def config_path(env=os.environ):
+    if env.get("AI_USAGEBAR_XFCE_CONFIG"):
+        return env["AI_USAGEBAR_XFCE_CONFIG"]
+    base = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME", "~"), ".config")
+    return os.path.join(base, "ai-usagebar", "xfce.toml")
+
+
+def terminator_path(env=os.environ):
+    base = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME", "~"), ".config")
+    return os.path.join(base, "terminator", "config")
+
+
+# Terminator's own defaults (terminatorlib/config.py), used for any key its
+# profile leaves out.
+TERMINATOR_DEFAULTS = {
+    "background_color": "#000000",
+    "foreground_color": "#aaaaaa",
+    "palette": "#2e3436:#cc0000:#4e9a06:#c4a000:#3465a4:#75507b:#06989a:#d3d7cf:"
+               "#555753:#ef2929:#8ae234:#fce94f:#729fcf:#ad7fa8:#34e2e2:#eeeeec",
+    "use_system_font": "True",
+    "font": "",
+}
+
+
+def parse_terminator_profile(text, profile="default"):
+    """Key/values of one `[[profile]]` under `[profiles]` in Terminator's
+    ConfigObj file, merged over Terminator's defaults. Deeper `[[[...]]]`
+    subsections are skipped."""
+    values = dict(TERMINATOR_DEFAULTS)
+    path = []  # section names, one per bracket depth
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^(\[+)\s*([^\]]+?)\s*\]+$", line)
+        if m:
+            depth = len(m.group(1))
+            path = path[:depth - 1] + [m.group(2)]
+            continue
+        if path == ["profiles", profile] and "=" in line:
+            key, _, value = line.partition("=")
+            values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def terminator_style(text):
+    """Map a Terminator profile onto the widget's color names: its foreground
+    and background as-is, and the accents from its 16-color palette (bright
+    variants, so they read on a dark background)."""
+    t = parse_terminator_profile(text)
+    pal = [c for c in t["palette"].split(":") if HEX.match(c)]
+    style = {"colors": {}, "background": None, "font": None}
+    if len(pal) == 16:
+        style["colors"].update({
+            "bar_empty": pal[0], "orange": pal[3], "dim": pal[8], "red": pal[9],
+            "green": pal[10], "yellow": pal[11], "blue": pal[12],
+        })
+    if HEX.match(t["foreground_color"]):
+        style["colors"]["fg"] = t["foreground_color"]
+    if HEX.match(t["background_color"]):
+        style["background"] = t["background_color"]
+    if t["use_system_font"].lower() != "true" and t["font"]:
+        style["font"] = t["font"]
+    return style
+
+
+def resolve_style(config, read_terminator=None):
+    """Defaults, then a preset, then explicit keys. Returns (style, warnings);
+    a bad key is skipped with a warning rather than failing the reading."""
+    style, warnings = default_style(), []
+    preset = config.get("preset")
+    if preset == "terminator":
+        text = None
+        try:
+            text = read_terminator() if read_terminator else None
+        except OSError as e:
+            warnings.append(f"preset terminator: {e.strerror or e}")
+        if text is not None:
+            t = terminator_style(text)
+            style["colors"].update(t["colors"])
+            style["background"] = t["background"] or style["background"]
+            style["font"] = t["font"] or style["font"]
+    elif preset not in (None, "one-dark"):
+        warnings.append(f"unknown preset {preset!r} (use \"terminator\" or \"one-dark\")")
+
+    tooltip = config.get("tooltip", {})
+    if not isinstance(tooltip, dict):
+        warnings.append("[tooltip] must be a table")
+        tooltip = {}
+    bg = tooltip.get("background")
+    if bg is not None:
+        if bg in ("", "none", "theme"):
+            style["background"] = None
+        elif isinstance(bg, str) and HEX.match(bg):
+            style["background"] = bg
+        else:
+            warnings.append(f"tooltip.background {bg!r} is not #RRGGBB")
+    font = tooltip.get("font")
+    if font is not None:
+        if isinstance(font, str) and font.strip():
+            style["font"] = font.strip()
+        else:
+            warnings.append("tooltip.font must be a font name, e.g. \"Monospace 10\"")
+
+    colors = config.get("colors", {})
+    if not isinstance(colors, dict):
+        warnings.append("[colors] must be a table")
+        colors = {}
+    for name, value in colors.items():
+        if name not in THEME:
+            warnings.append(f"colors.{name}: unknown (one of {', '.join(THEME)})")
+        elif not (isinstance(value, str) and HEX.match(value)):
+            warnings.append(f"colors.{name} {value!r} is not #RRGGBB")
+        else:
+            style["colors"][name] = value
+    return style, warnings
+
+
+def load_style(env=os.environ):
+    path = config_path(env)
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return default_style(), []
+    except OSError as e:
+        return default_style(), [f"{path}: {e.strerror}"]
+    if tomllib is None:
+        return default_style(), ["xfce.toml needs Python 3.11+ (tomllib)"]
+    try:
+        config = tomllib.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        return default_style(), [f"xfce.toml: {e}"]
+
+    def read_terminator():
+        with open(terminator_path(env), encoding="utf-8") as f:
+            return f.read()
+
+    return resolve_style(config, read_terminator)
+
+
+def recolor(markup, colors):
+    """Swap the widget's palette values for the configured ones, in Pango
+    color attributes only, in one pass (so a swap never feeds another)."""
+    swap = {THEME[name].lower(): value for name, value in colors.items()
+            if THEME[name].lower() != value.lower()}
+    if not swap:
+        return markup
+
+    def sub(m):
+        new = swap.get(m.group(3).lower())
+        return f"{m.group(1)}={m.group(2)}{new}{m.group(2)}" if new else m.group(0)
+
+    return COLOR_ATTR.sub(sub, markup)
+
 
 SEARCH_DIRS = ("~/.local/bin", "~/.cargo/bin", "/usr/local/bin", "/usr/bin")
 
@@ -91,28 +275,74 @@ def escape(text):
     return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def genmon_document(output, click=None):
+def genmon_document(output, click=None, style=None, warnings=()):
     """Render one Waybar `{text, tooltip, class}` object as genmon XML."""
+    style = style or default_style()
+    colors = style["colors"]
     text = strip_genmon_tags(str(output.get("text", "")).strip()) or "⚠"
+    text = recolor(text, colors)
     tooltip = strip_genmon_tags(str(output.get("tooltip", "")).rstrip())
-    color = CLASS_COLORS.get(str(output.get("class", "")))
-    if color and "foreground=" not in text and "color=" not in text:
-        text = f'<span foreground="{color}">{text}</span>'
+    tooltip = recolor(tooltip, colors)
+    if warnings:
+        note = "\n".join(escape(f"xfce.toml: {w}") for w in warnings)
+        note = f"<span foreground='{colors['red']}'>{note}</span>"
+        tooltip = f"{tooltip}\n{note}" if tooltip else note
+    name = CLASS_COLOR_NAMES.get(str(output.get("class", "")))
+    if name and "foreground=" not in text and "color=" not in text:
+        text = f'<span foreground="{colors[name]}">{text}</span>'
     parts = [f"<txt> {text} </txt>"]
     if tooltip:
-        parts.append(f'<tool><span font_family="{TOOLTIP_FONT}">{tooltip}</span></tool>')
+        # The background is not set here: a Pango span background only paints
+        # behind glyph runs, leaving see-through stripes between lines on a
+        # translucent theme. `install.sh --apply-style` sets it on the tooltip
+        # window itself, through gtk.css (see gtk_css below).
+        attrs = [f'font_desc="{escape(style["font"])}"']
+        if colors["fg"].lower() != THEME["fg"]:
+            attrs.append(f'foreground="{colors["fg"]}"')
+        parts.append(f'<tool><span {" ".join(attrs)}>{tooltip}</span></tool>')
     if click:
         parts.append(f"<txtclick>{click}</txtclick>")
     return "".join(parts)
 
 
-def error_document(message, click=None):
+GTK_CSS_BEGIN = "/* >>> ai-usagebar xfce tooltip (managed by xfce/install.sh) >>> */"
+GTK_CSS_END = "/* <<< ai-usagebar xfce tooltip <<< */"
+
+
+def gtk_css(style):
+    """The gtk.css block that makes tooltip windows solid. GTK cannot scope a
+    tooltip rule to one program, so this applies to every GTK3 tooltip — which
+    is why the installer writes it only when asked (--apply-style)."""
+    bg = style["background"]
+    if not bg:
+        return ""
+    fg, border = style["colors"]["fg"], style["colors"]["blue"]
+    return "\n".join([
+        GTK_CSS_BEGIN,
+        "tooltip, tooltip.background, tooltip decoration {",
+        f"  background-color: {bg};",
+        "  background-image: none;",
+        "  opacity: 1;",
+        "}",
+        "tooltip {",
+        f"  color: {fg};",
+        f"  border: 1px solid {border};",
+        "  text-shadow: none;",
+        "}",
+        "tooltip * { background-color: transparent; text-shadow: none; }",
+        GTK_CSS_END,
+        "",
+    ])
+
+
+def error_document(message, click=None, style=None):
     return genmon_document(
-        {"text": "⚠", "tooltip": escape(message), "class": "critical"}, click
+        {"text": "⚠", "tooltip": escape(message), "class": "critical"}, click, style
     )
 
 
 def run(argv, env=os.environ, runner=subprocess.run, isexec=None):
+    style, warnings = load_style(env)
     bin_path = find_binary("ai-usagebar", env.get("AI_USAGEBAR_BIN"), isexec=isexec)
     tui_path = find_binary("ai-usagebar-tui", env.get("AI_USAGEBAR_TUI_BIN"),
                            isexec=isexec)
@@ -120,26 +350,33 @@ def run(argv, env=os.environ, runner=subprocess.run, isexec=None):
     if not bin_path:
         return error_document(
             "ai-usagebar not found. Install it in ~/.local/bin, ~/.cargo/bin, "
-            "/usr/local/bin or /usr/bin, or set AI_USAGEBAR_BIN.", click)
+            "/usr/local/bin or /usr/bin, or set AI_USAGEBAR_BIN.", click, style)
     try:
         proc = runner([bin_path, "--json", *argv], capture_output=True,
                       text=True, timeout=TIMEOUT_SECS)
     except subprocess.TimeoutExpired:
-        return error_document(f"ai-usagebar did not answer in {TIMEOUT_SECS}s", click)
+        return error_document(f"ai-usagebar did not answer in {TIMEOUT_SECS}s",
+                              click, style)
     except OSError as e:
-        return error_document(f"could not run ai-usagebar: {e}", click)
-    line = next((l for l in proc.stdout.splitlines() if l.strip()), "")
+        return error_document(f"could not run ai-usagebar: {e}", click, style)
+    line = next((ln for ln in proc.stdout.splitlines() if ln.strip()), "")
     try:
         output = json.loads(line)
         if not isinstance(output, dict):
             raise ValueError("not an object")
     except ValueError:
         detail = (proc.stderr or proc.stdout or "no output").strip()[:400]
-        return error_document(f"unexpected ai-usagebar output: {detail}", click)
-    return genmon_document(output, click)
+        return error_document(f"unexpected ai-usagebar output: {detail}", click, style)
+    return genmon_document(output, click, style, warnings)
 
 
 def main():
+    if sys.argv[1:] == ["--xfce-gtk-css"]:  # for install.sh --apply-style
+        style, warnings = load_style()
+        for w in warnings:
+            print(f"xfce.toml: {w}", file=sys.stderr)
+        sys.stdout.write(gtk_css(style))
+        return 0
     try:
         print(run(sys.argv[1:]))
     except Exception as e:  # never leave the panel blank

@@ -11,6 +11,14 @@
   (NVIDIA DGX Spark, Ubuntu 24.04). Covered by `make xfce-test`, which
   `make test` now runs.
 
+- **XFCE tooltip appearance is configurable** in
+  `~/.config/ai-usagebar/xfce.toml`: the tooltip font, any of the widget's
+  colors, and a solid tooltip background for GTK themes such as Yaru that draw
+  tooltips translucent. `preset = "terminator"` takes all three from the
+  Terminator default profile. The background is set through a marked block in
+  `~/.config/gtk-3.0/gtk.css` that `xfce/install.sh --apply-style` writes and
+  `--remove-style` removes; it applies to every GTK3 tooltip.
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed

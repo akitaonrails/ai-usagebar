@@ -6,6 +6,8 @@
 #   ./xfce/install.sh --add-to-panel -- --vendor anthropic
 #                                          # flags after `--` go to ai-usagebar
 #   ./xfce/install.sh --remove-from-panel  # remove every monitor running the adapter
+#   ./xfce/install.sh --apply-style        # solid tooltip from xfce.toml [tooltip] background
+#   ./xfce/install.sh --remove-style       # take that tooltip style out of gtk.css
 #
 # Environment: PANEL (default: the first panel), INTERVAL_MS (default 60000),
 # FONT (default: the desktop font from xsettings, else "Sans 10").
@@ -26,7 +28,9 @@ while (($#)); do
     --add-to-panel) mode=add ;;
     --remove-from-panel) mode=remove ;;
     --) shift; widget_args=("$@"); break ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    --apply-style) mode=apply-style ;;
+    --remove-style) mode=remove-style ;;
+    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -57,6 +61,57 @@ set_panel_ids() {  # $1 = panel name, rest = ids
 all_panels() {
   xfconf-query -c xfce4-panel -p /panels -l | sed -nE 's|^/panels/(panel-[0-9]+)/plugin-ids$|\1|p'
 }
+
+gtk_css="${XDG_CONFIG_HOME:-$user_home/.config}/gtk-3.0/gtk.css"
+
+# Rewrite gtk.css with our marked block replaced by stdin (empty = removed).
+# Everything outside the markers is kept byte for byte.
+replace_css_block() {
+  mkdir -p "$(dirname "$gtk_css")"
+  python3 -I - "$gtk_css" <<'PY'
+import os, sys, tempfile
+path = sys.argv[1]
+begin = "/* >>> ai-usagebar xfce tooltip (managed by xfce/install.sh) >>> */"
+end = "/* <<< ai-usagebar xfce tooltip <<< */"
+block = os.environ.get("AUB_CSS_BLOCK", "")
+try:
+    text = open(path, encoding="utf-8").read()
+except FileNotFoundError:
+    text = ""
+if begin in text and end in text:
+    head, rest = text.split(begin, 1)
+    tail = rest.split(end, 1)[1].lstrip("\n")
+    text = head.rstrip("\n") + ("\n" if head.strip() else "") + tail
+if block:
+    text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".gtk.css.")
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write(text)
+os.replace(tmp, path)
+PY
+}
+
+if [[ $mode == apply-style || $mode == remove-style ]]; then
+  if [[ $mode == apply-style ]]; then
+    install -Dm755 "$source_dir/ai-usagebar-genmon" "$adapter"
+    block="$("$adapter" --xfce-gtk-css)"
+    if [[ -z "$block" ]]; then
+      echo 'no [tooltip] background (or preset) in ~/.config/ai-usagebar/xfce.toml; nothing to apply' >&2
+      exit 1
+    fi
+    [[ -f "$gtk_css" ]] && cp -p "$gtk_css" "$gtk_css.ai-usagebar.bak"
+    AUB_CSS_BLOCK="$block"$'\n' replace_css_block
+    echo "wrote the tooltip style to $gtk_css (affects every GTK3 tooltip)"
+  else
+    [[ -f "$gtk_css" ]] || { echo "no $gtk_css"; exit 0; }
+    AUB_CSS_BLOCK="" replace_css_block
+    echo "removed the tooltip style from $gtk_css"
+  fi
+  # Running GTK apps read gtk.css at startup; restart the panel so its
+  # plugins pick it up. Other open apps change when next started.
+  xfce4-panel -r >/dev/null 2>&1 || true
+  exit 0
+fi
 
 if [[ $mode == remove ]]; then
   need_xfconf
