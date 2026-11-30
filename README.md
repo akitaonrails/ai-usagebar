@@ -25,7 +25,8 @@ codebase.
 - Native integrations are available for Omarchy, GNOME Shell, KDE Plasma 6,
   and a macOS/Windows system-tray popover (`ai-usagebar-tray`, opt-in on Linux,
   see [Linux tray](#linux-tray-opt-in)). An experimental
-  GTK tray frontend for Linux Mint is in [`linux-mint/`](linux-mint/README.md).
+  GTK tray frontend for Linux Mint is in [`linux-mint/`](linux-mint/README.md), and
+  an XFCE panel frontend (Generic Monitor) is in [`xfce/`](xfce/README.md).
 - One bar item can cycle through enabled providers. `[ui] primary` controls the
   initial provider in both the widget and TUI.
 - Atomic caches and file locking prevent duplicate requests from multi-monitor
@@ -1090,6 +1091,7 @@ self-update (install new releases the way you installed this one).
 | [GNOME Shell 42–44](gnome-extension-legacy/README.md) | Same as GNOME 45–51 | Legacy-imports frontend for Ubuntu 22.04 LTS and Debian 12; same panel, menu and preferences, with GNOME 42-era St/libadwaita fallbacks. |
 | [KDE Plasma 6](kde-plasmoid/README.md) | Whatever `usage --json` reports | Provider tabs in the popup; vendor is per applet instance. |
 | [Linux Mint / Cinnamon](linux-mint/README.md) | Whatever `usage --json` reports | Experimental GTK dashboard with provider icons; left-click the status icon. |
+| [XFCE panel](xfce/README.md) | Same as the Waybar widget (`--vendor`) | Generic Monitor label + monospace tooltip; left-click opens the TUI. One monitor per provider. |
 | [Windows tray](windows/README.md) | Whatever `usage --json` reports | NotifyIcon + WebView2 popover; left-click the tray icon. |
 | [Claude Code mod](claude-code-mod/README.md) | Claude (Desktop accounts) | `/claude-account` in a Claude Code session: switch the Claude Desktop account, each with its quota. macOS. |
 

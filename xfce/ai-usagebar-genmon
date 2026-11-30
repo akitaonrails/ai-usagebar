@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""XFCE panel adapter: ai-usagebar's Waybar JSON -> Generic Monitor (genmon) XML.
+
+xfce4-genmon-plugin runs a command on an interval and renders the tags it
+prints: <txt> as the panel label, <tool> as the tooltip (both Pango markup),
+<txtclick> as the command a left click runs. ai-usagebar already emits Pango
+for both text and tooltip, so this adapter only re-wraps the document. All
+provider logic stays in the Rust binary.
+
+Like the widget, this always exits 0 and always prints a document: genmon
+shows whatever arrives on stdout, and an empty one leaves a blank label.
+
+Usage (genmon "Command" field):
+    ~/.local/bin/ai-usagebar-genmon [ai-usagebar widget flags...]
+e.g.
+    ~/.local/bin/ai-usagebar-genmon --vendor anthropic
+"""
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+
+TIMEOUT_SECS = 45
+
+# Waybar colors the module through CSS classes, which genmon has no notion
+# of; these mirror the One Dark defaults in src/theme.rs so a high reading still
+# stands out on the panel. Low is left to the panel's own foreground.
+CLASS_COLORS = {
+    "mid": "#e5c07b",
+    "high": "#d19a66",
+    "critical": "#e06c75",
+}
+
+# The bordered tooltip is drawn with box characters laid out on a grid; in the
+# panel's proportional font the columns drift. Waybar users get monospace from
+# their CSS, so the adapter supplies it here.
+TOOLTIP_FONT = "monospace"
+
+SEARCH_DIRS = ("~/.local/bin", "~/.cargo/bin", "/usr/local/bin", "/usr/bin")
+
+
+def find_binary(name, override=None, which=shutil.which, isexec=None):
+    """Absolute path to `name`, or None. genmon's PATH is the panel's, which
+    often lacks ~/.local/bin and ~/.cargo/bin, so look there explicitly."""
+    isexec = isexec or (lambda p: os.path.isfile(p) and os.access(p, os.X_OK))
+    if override:
+        return override if isexec(override) else None
+    found = which(name)
+    if found:
+        return found
+    for d in SEARCH_DIRS:
+        candidate = os.path.join(os.path.expanduser(d), name)
+        if isexec(candidate):
+            return candidate
+    return None
+
+
+def click_command(tui_path, which=shutil.which):
+    """The command genmon spawns on a left click: the TUI in a terminal.
+
+    genmon parses this with g_shell_parse_argv (no shell), so arguments are
+    sh-quoted. `x-terminal-emulator -e CMD` is the Debian/Ubuntu contract every
+    alternative honours; exo-open is XFCE's own preferred-terminal launcher.
+    """
+    if not tui_path:
+        return None
+    term = os.environ.get("AI_USAGEBAR_TERMINAL")
+    if term:
+        return f"{term} {shlex.quote(tui_path)}"
+    if which("x-terminal-emulator"):
+        return f"x-terminal-emulator -e {shlex.quote(tui_path)}"
+    if which("exo-open"):
+        return f"exo-open --launch TerminalEmulator {shlex.quote(tui_path)}"
+    return None
+
+
+def strip_genmon_tags(markup):
+    """genmon finds its tags with plain substring search, so a literal tag in
+    the payload would cut the document short. Pango-escaped text never holds a
+    raw `<txt>`, but a provider error string is not guaranteed to be escaped."""
+    for tag in ("txt", "tool", "img", "click", "txtclick", "bar", "icon",
+                "iconclick", "css"):
+        markup = markup.replace(f"<{tag}>", "").replace(f"</{tag}>", "")
+    return markup
+
+
+def escape(text):
+    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def genmon_document(output, click=None):
+    """Render one Waybar `{text, tooltip, class}` object as genmon XML."""
+    text = strip_genmon_tags(str(output.get("text", "")).strip()) or "⚠"
+    tooltip = strip_genmon_tags(str(output.get("tooltip", "")).rstrip())
+    color = CLASS_COLORS.get(str(output.get("class", "")))
+    if color and "foreground=" not in text and "color=" not in text:
+        text = f'<span foreground="{color}">{text}</span>'
+    parts = [f"<txt> {text} </txt>"]
+    if tooltip:
+        parts.append(f'<tool><span font_family="{TOOLTIP_FONT}">{tooltip}</span></tool>')
+    if click:
+        parts.append(f"<txtclick>{click}</txtclick>")
+    return "".join(parts)
+
+
+def error_document(message, click=None):
+    return genmon_document(
+        {"text": "⚠", "tooltip": escape(message), "class": "critical"}, click
+    )
+
+
+def run(argv, env=os.environ, runner=subprocess.run, isexec=None):
+    bin_path = find_binary("ai-usagebar", env.get("AI_USAGEBAR_BIN"), isexec=isexec)
+    tui_path = find_binary("ai-usagebar-tui", env.get("AI_USAGEBAR_TUI_BIN"),
+                           isexec=isexec)
+    click = click_command(tui_path)
+    if not bin_path:
+        return error_document(
+            "ai-usagebar not found. Install it in ~/.local/bin, ~/.cargo/bin, "
+            "/usr/local/bin or /usr/bin, or set AI_USAGEBAR_BIN.", click)
+    try:
+        proc = runner([bin_path, "--json", *argv], capture_output=True,
+                      text=True, timeout=TIMEOUT_SECS)
+    except subprocess.TimeoutExpired:
+        return error_document(f"ai-usagebar did not answer in {TIMEOUT_SECS}s", click)
+    except OSError as e:
+        return error_document(f"could not run ai-usagebar: {e}", click)
+    line = next((l for l in proc.stdout.splitlines() if l.strip()), "")
+    try:
+        output = json.loads(line)
+        if not isinstance(output, dict):
+            raise ValueError("not an object")
+    except ValueError:
+        detail = (proc.stderr or proc.stdout or "no output").strip()[:400]
+        return error_document(f"unexpected ai-usagebar output: {detail}", click)
+    return genmon_document(output, click)
+
+
+def main():
+    try:
+        print(run(sys.argv[1:]))
+    except Exception as e:  # never leave the panel blank
+        print(error_document(f"ai-usagebar-genmon: {e}"))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

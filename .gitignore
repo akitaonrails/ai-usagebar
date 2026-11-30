@@ -37,6 +37,7 @@ kde-plasmoid/package/contents/icons/providers
 # Compiled macOS menu bar app (built by macos/build.sh)
 macos/ai-usagebar-menubar
 macos/__pycache__/
+xfce/__pycache__/
 
 # Local screenshots for PR bodies (not tracked; drag into the PR on GitHub)
 macos/printscreen/

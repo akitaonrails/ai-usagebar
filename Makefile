@@ -9,7 +9,7 @@ PLASMOID_ID ?= io.github.akitaonrails.ai-usagebar
 PLASMOID_DIR = $(abspath $(DESTDIR)$(PREFIX))/share/plasma/plasmoids/$(PLASMOID_ID)
 
 .PHONY: build install uninstall install-plasmoid uninstall-plasmoid \
-	test desktop-test plugin-test omarchy-visual-test mint-test mint-runtime-test \
+	test desktop-test plugin-test omarchy-visual-test mint-test mint-runtime-test xfce-test \
 	macos-app macos-app-dist \
 	qml-lint qml-test mjs-probe smoke clippy fmt clean
 
@@ -63,6 +63,7 @@ test:
 	$(MAKE) desktop-test
 	$(MAKE) plugin-test
 	$(MAKE) mint-test
+	$(MAKE) xfce-test
 	$(MAKE) macos-package-test
 	$(MAKE) wsl-recipe-test
 
@@ -141,6 +142,9 @@ omarchy-visual-test:
 
 mint-test:
 	PYTHONPATH=linux-mint python3 -m unittest discover -s linux-mint -p 'test_tray_model.py'
+
+xfce-test:
+	python3 -m unittest discover -s xfce -p 'test_genmon.py'
 
 mint-runtime-test:
 	PYTHONPATH=linux-mint /usr/bin/python3 -m unittest discover -s linux-mint -p 'test_tray_runtime.py'

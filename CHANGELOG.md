@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Added
+
+- **XFCE panel frontend** (`xfce/`). `ai-usagebar-genmon` adapts the widget's
+  Waybar JSON to the stock Generic Monitor plugin (`xfce4-genmon-plugin`): the
+  bar text becomes the panel label, colored by severity, the bordered tooltip
+  is shown in monospace, and a left click opens `ai-usagebar-tui` in the
+  terminal. `xfce/install.sh --add-to-panel` adds the monitor to a panel,
+  saving the previous plugin order first. Tested on XFCE 4.18 on aarch64
+  (NVIDIA DGX Spark, Ubuntu 24.04). Covered by `make xfce-test`, which
+  `make test` now runs.
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed
