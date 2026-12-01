@@ -16,6 +16,14 @@
   Support file does not exist. They now give both paths and the fallback, and
   `DEVELOPMENT.md` no longer says the `~/.config` file wins when both exist.
 
+- **An open status-page incident declared with no impact no longer marks its
+  provider as degraded.** Statuspage draws an incident whose impact is `none`
+  in black, and the provider status mark ranked it like `minor`. An open
+  incident naming one of the provider's components while that component
+  stayed operational therefore coloured the provider yellow
+  (`degraded_performance`). Such an incident now adds no mark, and a
+  component the page flags still marks the provider (#704).
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed

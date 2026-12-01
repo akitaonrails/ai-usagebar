@@ -227,12 +227,14 @@ fn component_status_rank(status: &str) -> Option<u8> {
 
 /// An incident's declared impact on the component-status scale, the way
 /// Statuspage itself colours it: minor is yellow, major orange, critical red.
-fn impact_rank(impact: &str) -> u8 {
+/// `None` for `none`, which the page draws in black: it flags nothing.
+fn impact_rank(impact: &str) -> Option<u8> {
     match impact.trim().to_ascii_lowercase().as_str() {
-        "critical" => 4,
-        "major" => 3,
-        "maintenance" => 1,
-        _ => 2,
+        "none" => None,
+        "critical" => Some(4),
+        "major" => Some(3),
+        "maintenance" => Some(1),
+        _ => Some(2),
     }
 }
 
@@ -240,14 +242,14 @@ fn impact_rank(impact: &str) -> u8 {
 /// vendor's affected components, which is what the status page colours, or the
 /// incident's declared impact when no affected component carries a status.
 /// Impact alone overstates: a `major` incident routinely leaves its
-/// components at `degraded_performance`.
-fn incident_rank(vendor: VendorId, inc: &RawIncident) -> u8 {
+/// components at `degraded_performance`. `None` when neither flags anything.
+fn incident_rank(vendor: VendorId, inc: &RawIncident) -> Option<u8> {
     inc.components
         .iter()
         .filter(|component| component_applies_to_vendor(vendor, component))
         .filter_map(|component| component_status_rank(&component.status))
         .max()
-        .unwrap_or_else(|| impact_rank(&inc.impact))
+        .or_else(|| impact_rank(&inc.impact))
 }
 
 fn status_for_rank(rank: u8) -> &'static str {
@@ -284,7 +286,8 @@ fn headline(text: &str) -> String {
 }
 
 /// Parse a Statuspage `/api/v2/summary.json` body for `vendor`: `None` when
-/// every component of the vendor is operational and no open incident applies.
+/// every component of the vendor is operational and no open incident applies,
+/// or the ones that apply flag nothing (an impact of `none`).
 /// The mark links to `page_url`, the status page itself: the page shows its
 /// open incident first, and a link taken from the response would be
 /// third-party text handed to whatever opens it.
@@ -300,7 +303,7 @@ fn parse_summary_json(vendor: VendorId, raw_json: &str, page_url: &str) -> Optio
         .incidents
         .iter()
         .filter(|inc| incident_applies_to_vendor(vendor, inc))
-        .map(|inc| (incident_rank(vendor, inc), inc))
+        .filter_map(|inc| Some((incident_rank(vendor, inc)?, inc)))
         .max_by_key(|(rank, _)| *rank);
 
     let rank = component
@@ -585,6 +588,84 @@ mod tests {
                 .expect("should detect incident");
             assert_eq!(banner.severity, expected, "{components} / {impact}");
         }
+    }
+
+    #[test]
+    fn an_incident_declared_with_no_impact_marks_nothing() {
+        // Shape of a real status.x.ai incident: declared `none`, which the page
+        // draws in black, naming one of Cursor's components while it stayed
+        // operational.
+        let named = r#"{
+            "components": [
+                {"name": "Third-party Model Providers", "status": "operational"}
+            ],
+            "incidents": [
+                {
+                    "name": "Degraded Gemini 4 Carbon",
+                    "status": "investigating",
+                    "impact": "none",
+                    "components": [
+                        {"name": "Third-party Model Providers", "status": "operational"}
+                    ]
+                }
+            ]
+        }"#;
+        assert_eq!(
+            parse_summary_json(VendorId::Cursor, named, ENDPOINT_CURSOR.page_url),
+            None
+        );
+        // Without components the title names the product, so the incident
+        // applies, and a declared `none` still flags nothing.
+        let titled = r#"{"incidents": [{"name": "Codex tasks failing to start",
+            "status": "investigating", "impact": "none", "components": []}]}"#;
+        assert_eq!(
+            parse_summary_json(VendorId::Openai, titled, ENDPOINT_OPENAI.page_url),
+            None
+        );
+    }
+
+    #[test]
+    fn a_flagged_component_still_marks_the_vendor_beside_an_incident_with_no_impact() {
+        // The incident's own component carries a status: that status ranks it.
+        let own = r#"{
+            "incidents": [
+                {
+                    "name": "Degraded Gemini 4 Carbon",
+                    "status": "investigating",
+                    "impact": "none",
+                    "components": [
+                        {"name": "Third-party Model Providers", "status": "degraded_performance"}
+                    ]
+                }
+            ]
+        }"#;
+        let banner = parse_summary_json(VendorId::Cursor, own, ENDPOINT_CURSOR.page_url)
+            .expect("the incident's component is degraded");
+        assert_eq!(banner.severity, "degraded_performance");
+        assert_eq!(banner.title, "Degraded Gemini 4 Carbon");
+
+        // Another of the vendor's components is flagged: it marks the vendor,
+        // and the incident, which flags nothing, does not name the mark.
+        let other = r#"{
+            "components": [
+                {"name": "IDE", "status": "degraded_performance"},
+                {"name": "Third-party Model Providers", "status": "operational"}
+            ],
+            "incidents": [
+                {
+                    "name": "Degraded Gemini 4 Carbon",
+                    "status": "investigating",
+                    "impact": "none",
+                    "components": [
+                        {"name": "Third-party Model Providers", "status": "operational"}
+                    ]
+                }
+            ]
+        }"#;
+        let banner = parse_summary_json(VendorId::Cursor, other, ENDPOINT_CURSOR.page_url)
+            .expect("the IDE component is degraded");
+        assert_eq!(banner.severity, "degraded_performance");
+        assert_eq!(banner.title, "IDE: Degraded Performance");
     }
 
     #[test]
