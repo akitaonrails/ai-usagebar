@@ -9,7 +9,7 @@ PLASMOID_ID ?= io.github.akitaonrails.ai-usagebar
 PLASMOID_DIR = $(abspath $(DESTDIR)$(PREFIX))/share/plasma/plasmoids/$(PLASMOID_ID)
 
 .PHONY: build install uninstall install-plasmoid uninstall-plasmoid \
-	plasmoid-i18n \
+	plasmoid-i18n kde-i18n-test \
 	test desktop-test plugin-test omarchy-visual-test mint-test mint-runtime-test \
 	macos-app macos-app-dist \
 	qml-lint qml-test mjs-probe smoke clippy fmt clean
@@ -50,22 +50,30 @@ PROVIDER_ICONS_SRC = windows/popover/src/icons/providers
 
 # gettext catalogs for the applet's own strings, compiled into
 # kde-plasmoid/package/contents/locale (gitignored). Plasma reads them from
-# contents/locale/<lang>/LC_MESSAGES/ inside the package, so building them
-# before the install is all a translated widget needs. Needs GNU gettext; a
-# user without it still gets an untranslated but working plasmoid.
+# contents/locale/<lang>/LC_MESSAGES/ inside the package. The explicit build
+# target requires GNU gettext; install-plasmoid can install without it.
 plasmoid-i18n:
 	kde-plasmoid/build-translations.sh
 
-install-plasmoid: plasmoid-i18n
+install-plasmoid:
+	@test ! -L "$(PLASMOID_DIR)" || { echo "Remove the dev symlink at $(PLASMOID_DIR) before a copy install." >&2; exit 1; }
+	kde-plasmoid/build-translations.sh --optional
+	rm -rf -- "$(PLASMOID_DIR)/contents/locale"
 	cd kde-plasmoid/package && find metadata.json contents -type f \
-	  ! -path 'contents/icons/providers/*' \
+	  ! -path 'contents/icons/providers/*' ! -path 'contents/locale/*' \
 	  -exec install -Dm644 -- {} "$(PLASMOID_DIR)/{}" \;
+	@if [ -d kde-plasmoid/package/contents/locale ]; then \
+	  cp -R -- kde-plasmoid/package/contents/locale "$(PLASMOID_DIR)/contents/"; \
+	fi
 	install -d "$(PLASMOID_DIR)/contents/icons/providers"
 	install -Dm644 -- $(PROVIDER_ICONS_SRC)/*.svg \
 	  "$(PLASMOID_DIR)/contents/icons/providers/"
 
 uninstall-plasmoid:
 	rm -rf -- "$(PLASMOID_DIR)"
+
+kde-i18n-test:
+	python3 kde-plasmoid/test_translations.py
 
 test:
 	cargo test

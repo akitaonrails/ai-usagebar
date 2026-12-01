@@ -2,14 +2,9 @@
 
 ### Added
 
-- **KDE plasmoid UI in Brazilian Portuguese.** The applet's own strings — the
-  settings page, the popup chrome, the status sentences — now live in gettext
-  catalogues under `kde-plasmoid/po/`, with `pt_BR.po` translating all 54
-  message ids. `kde-plasmoid/build-translations.sh` extracts the template,
-  validates and compiles it into `contents/locale/`, and `make install-plasmoid`
-  runs it before installing. Another language is one `.po` file: Plasma binds
-  the `plasma_applet_<KPlugin.Id>` domain itself, so no QML had to change.
-  Building a catalogue needs GNU gettext, documented in the plasmoid README.
+- **KDE plasmoid in Brazilian Portuguese.** The settings, popup controls, and
+  status messages follow Plasma's language. Install GNU gettext before
+  building the plasmoid to include translations.
 
 ## [1.55.2] — 2026-11-27
 
