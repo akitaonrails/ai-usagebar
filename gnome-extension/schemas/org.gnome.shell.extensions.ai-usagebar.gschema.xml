@@ -133,5 +133,43 @@
       <summary>Usage percentage at which the 'auto' pool mode switches to the other pool</summary>
     </key>
 
+    <key name="show-desktop-widget" type="b">
+      <default>false</default>
+      <summary>Show a usage widget on the desktop</summary>
+    </key>
+
+    <key name="widget-providers" type="s">
+      <default>''</default>
+      <summary>Providers shown in the desktop widget, comma-separated ids (empty = every enabled provider)</summary>
+    </key>
+
+    <key name="widget-show-details" type="b">
+      <default>false</default>
+      <summary>Show credits and other non-quota rows in the desktop widget</summary>
+    </key>
+
+    <key name="widget-corner" type="s">
+      <choices>
+        <choice value="top-left"/>
+        <choice value="top-right"/>
+        <choice value="bottom-left"/>
+        <choice value="bottom-right"/>
+      </choices>
+      <default>'top-right'</default>
+      <summary>Corner of the primary monitor where the desktop widget sits</summary>
+    </key>
+
+    <key name="widget-margin-x" type="i">
+      <default>32</default>
+      <range min="0" max="2000"/>
+      <summary>Horizontal distance of the desktop widget from its corner</summary>
+    </key>
+
+    <key name="widget-margin-y" type="i">
+      <default>32</default>
+      <range min="0" max="2000"/>
+      <summary>Vertical distance of the desktop widget from its corner</summary>
+    </key>
+
   </schema>
 </schemalist>

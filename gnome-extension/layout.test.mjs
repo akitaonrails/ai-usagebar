@@ -2,15 +2,18 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
-const source = readFileSync(new URL('./extension.js', import.meta.url), 'utf8');
-const helper = source.match(/\r?\nfunction verticalBox\([^)]*\) \{\r?\n[\s\S]*?\r?\n\}\r?\n/);
+const read = name => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
+const source = read('extension.js');
+const viewSource = read('entry-view.js');
+const helper = viewSource.match(/\r?\nexport function verticalBox\([^)]*\) \{\r?\n[\s\S]*?\r?\n\}\r?\n/);
 assert.ok(helper, 'vertical layouts must handle both Shell property names');
-assert.doesNotMatch(source.replace(helper[0], ''), /\b(?:orientation|vertical)\s*:/);
+for (const other of [source, viewSource.replace(helper[0], ''), read('desktop-widget.js')])
+    assert.doesNotMatch(other, /\b(?:orientation|vertical)\s*:/);
 
 // Execute the actual helper against each API shape. Unsupported properties
 // throw, as GJS does, and the caller's layout properties must survive.
 for (const modern of [false, true]) {
-    const result = runInNewContext(`${helper[0]}\nverticalBox({x_expand: true});`, {
+    const result = runInNewContext(`${helper[0].replace('export ', '')}\nverticalBox({x_expand: true});`, {
         HAS_ORIENTATION: modern,
         Clutter: {Orientation: {VERTICAL: 1}},
         St: {BoxLayout: class {
