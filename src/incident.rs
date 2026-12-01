@@ -591,6 +591,84 @@ mod tests {
     }
 
     #[test]
+    fn an_incident_declared_with_no_impact_marks_nothing() {
+        // Shape of a real status.x.ai incident: declared `none`, which the page
+        // draws in black, naming one of Cursor's components while it stayed
+        // operational.
+        let named = r#"{
+            "components": [
+                {"name": "Third-party Model Providers", "status": "operational"}
+            ],
+            "incidents": [
+                {
+                    "name": "Degraded Gemini 4 Carbon",
+                    "status": "investigating",
+                    "impact": "none",
+                    "components": [
+                        {"name": "Third-party Model Providers", "status": "operational"}
+                    ]
+                }
+            ]
+        }"#;
+        assert_eq!(
+            parse_summary_json(VendorId::Cursor, named, ENDPOINT_CURSOR.page_url),
+            None
+        );
+        // Without components the title names the product, so the incident
+        // applies, and a declared `none` still flags nothing.
+        let titled = r#"{"incidents": [{"name": "Codex tasks failing to start",
+            "status": "investigating", "impact": "none", "components": []}]}"#;
+        assert_eq!(
+            parse_summary_json(VendorId::Openai, titled, ENDPOINT_OPENAI.page_url),
+            None
+        );
+    }
+
+    #[test]
+    fn a_flagged_component_still_marks_the_vendor_beside_an_incident_with_no_impact() {
+        // The incident's own component carries a status: that status ranks it.
+        let own = r#"{
+            "incidents": [
+                {
+                    "name": "Degraded Gemini 4 Carbon",
+                    "status": "investigating",
+                    "impact": "none",
+                    "components": [
+                        {"name": "Third-party Model Providers", "status": "degraded_performance"}
+                    ]
+                }
+            ]
+        }"#;
+        let banner = parse_summary_json(VendorId::Cursor, own, ENDPOINT_CURSOR.page_url)
+            .expect("the incident's component is degraded");
+        assert_eq!(banner.severity, "degraded_performance");
+        assert_eq!(banner.title, "Degraded Gemini 4 Carbon");
+
+        // Another of the vendor's components is flagged: it marks the vendor,
+        // and the incident, which flags nothing, does not name the mark.
+        let other = r#"{
+            "components": [
+                {"name": "IDE", "status": "degraded_performance"},
+                {"name": "Third-party Model Providers", "status": "operational"}
+            ],
+            "incidents": [
+                {
+                    "name": "Degraded Gemini 4 Carbon",
+                    "status": "investigating",
+                    "impact": "none",
+                    "components": [
+                        {"name": "Third-party Model Providers", "status": "operational"}
+                    ]
+                }
+            ]
+        }"#;
+        let banner = parse_summary_json(VendorId::Cursor, other, ENDPOINT_CURSOR.page_url)
+            .expect("the IDE component is degraded");
+        assert_eq!(banner.severity, "degraded_performance");
+        assert_eq!(banner.title, "IDE: Degraded Performance");
+    }
+
+    #[test]
     fn an_abnormal_component_marks_the_vendor_without_any_open_incident() {
         let json = r#"{
             "components": [
