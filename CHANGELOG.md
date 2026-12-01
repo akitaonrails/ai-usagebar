@@ -1,5 +1,35 @@
 ## [Unreleased]
 
+## [1.56.0] — 2026-12-01
+
+### Added
+
+- **KDE plasmoid in Brazilian Portuguese.** The settings, popup controls, and
+  status messages follow Plasma's language. Install GNU gettext before
+  building the plasmoid to include translations.
+
+- **XFCE panel frontend** (`xfce/`). `ai-usagebar-genmon` adapts the widget's
+  JSON output to the Generic Monitor plugin: the panel shows the widget
+  label and a monospace tooltip, and can open the TUI on click. The installer
+  copies the adapter only; add the monitor in the XFCE panel's settings.
+
+- **GNOME: an optional desktop widget.** The GNOME Shell 45–51 extension can
+  show usage on the desktop of the primary monitor, with the click menu's
+  provider tabs, header and metric rows in a denser card. Off by default; the
+  corner, margins, providers and detail rows are set in preferences.
+
+### Changed
+
+- **Antigravity's direct Google Cloud Code OAuth fallback is now opt-in
+  (`[antigravity] oauth_fallback`, default `false`).** By default, Antigravity
+  quota collection uses only local/official sources (status line, loopback
+  `language_server` RPC, and `agy -p "/quota"`), never sending direct OAuth
+  requests to `cloudcode-pa.googleapis.com` (including plan lookups) or
+  refreshing Google OAuth tokens. When no local source answers, the last cached
+  reading is kept stale if available. The legacy fallback remains opt-in for
+  users whose agreement with Google permits direct access. Named status-line
+  accounts never make direct Cloud Code calls, including plan lookups.
+
 ### Fixed
 
 - **macOS menu bar honors `[openai] show_default_account`.** The setting
@@ -23,34 +53,6 @@
   stayed operational therefore coloured the provider yellow
   (`degraded_performance`). Such an incident now adds no mark, and a
   component the page flags still marks the provider (#704).
-
-### Changed
-
-- **Antigravity's direct Google Cloud Code OAuth fallback is now opt-in
-  (`[antigravity] oauth_fallback`, default `false`).** By default, Antigravity
-  quota collection uses only local/official sources (status line, loopback
-  `language_server` RPC, and `agy -p "/quota"`), never sending direct OAuth
-  requests to `cloudcode-pa.googleapis.com` (including plan lookups) or
-  refreshing Google OAuth tokens. When no local source answers, the last cached
-  reading is kept stale if available. The legacy fallback remains opt-in for
-  users whose agreement with Google permits direct access. Named status-line
-  accounts never make direct Cloud Code calls, including plan lookups.
-
-### Added
-
-- **KDE plasmoid in Brazilian Portuguese.** The settings, popup controls, and
-  status messages follow Plasma's language. Install GNU gettext before
-  building the plasmoid to include translations.
-
-- **XFCE panel frontend** (`xfce/`). `ai-usagebar-genmon` adapts the widget's
-  JSON output to the Generic Monitor plugin: the panel shows the widget
-  label and a monospace tooltip, and can open the TUI on click. The installer
-  copies the adapter only; add the monitor in the XFCE panel's settings.
-
-- **GNOME: an optional desktop widget.** The GNOME Shell 45–51 extension can
-  show usage on the desktop of the primary monitor, with the click menu's
-  provider tabs, header and metric rows in a denser card. Off by default; the
-  corner, margins, providers and detail rows are set in preferences.
 
 ## [1.55.2] — 2026-11-27
 
@@ -5942,7 +5944,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.2...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.56.0...HEAD
+[1.56.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.2...v1.56.0
 [1.55.2]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.1...v1.55.2
 [1.55.1]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.0...v1.55.1
 [1.55.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.54.0...v1.55.0
