@@ -3,21 +3,9 @@
 ### Added
 
 - **XFCE panel frontend** (`xfce/`). `ai-usagebar-genmon` adapts the widget's
-  Waybar JSON to the stock Generic Monitor plugin (`xfce4-genmon-plugin`): the
-  bar text becomes the panel label, colored by severity, the bordered tooltip
-  is shown in monospace, and a left click opens `ai-usagebar-tui` in the
-  terminal. `xfce/install.sh --add-to-panel` adds the monitor to a panel,
-  saving the previous plugin order first. Tested on XFCE 4.18 on aarch64
-  (NVIDIA DGX Spark, Ubuntu 24.04). Covered by `make xfce-test`, which
-  `make test` now runs.
-
-- **XFCE tooltip appearance is configurable** in
-  `~/.config/ai-usagebar/xfce.toml`: the tooltip font, any of the widget's
-  colors, and a solid tooltip background for GTK themes such as Yaru that draw
-  tooltips translucent. `preset = "terminator"` takes all three from the
-  Terminator default profile. The background is set through a marked block in
-  `~/.config/gtk-3.0/gtk.css` that `xfce/install.sh --apply-style` writes and
-  `--remove-style` removes; it applies to every GTK3 tooltip.
+  JSON output to the Generic Monitor plugin: the panel shows the widget
+  label and a monospace tooltip, and can open the TUI on click. The installer
+  copies the adapter only; add the monitor in the XFCE panel's settings.
 
 ## [1.55.2] — 2026-11-27
 

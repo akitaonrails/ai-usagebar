@@ -144,7 +144,9 @@ mint-test:
 	PYTHONPATH=linux-mint python3 -m unittest discover -s linux-mint -p 'test_tray_model.py'
 
 xfce-test:
-	python3 -m unittest discover -s xfce -p 'test_genmon.py'
+	@if [ "$$(uname -s)" = Linux ]; then \
+		python3 -m unittest discover -s xfce -p 'test_genmon.py'; \
+	fi
 
 mint-runtime-test:
 	PYTHONPATH=linux-mint /usr/bin/python3 -m unittest discover -s linux-mint -p 'test_tray_runtime.py'

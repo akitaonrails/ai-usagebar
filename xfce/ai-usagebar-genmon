@@ -1,388 +1,200 @@
-#!/usr/bin/env python3
-"""XFCE panel adapter: ai-usagebar's Waybar JSON -> Generic Monitor (genmon) XML.
+#!/usr/bin/python3 -I
+"""Adapt an ai-usagebar widget reading to Xfce Generic Monitor output."""
 
-xfce4-genmon-plugin runs a command on an interval and renders the tags it
-prints: <txt> as the panel label, <tool> as the tooltip (both Pango markup),
-<txtclick> as the command a left click runs. ai-usagebar already emits Pango
-for both text and tooltip, so this adapter only re-wraps the document. All
-provider logic stays in the Rust binary.
-
-Like the widget, this always exits 0 and always prints a document: genmon
-shows whatever arrives on stdout, and an empty one leaves a blank label.
-
-Usage (genmon "Command" field):
-    ~/.local/bin/ai-usagebar-genmon [ai-usagebar widget flags...]
-e.g.
-    ~/.local/bin/ai-usagebar-genmon --vendor anthropic
-
-Appearance (tooltip background, font, colors) comes from
-~/.config/ai-usagebar/xfce.toml — see xfce/xfce.example.toml.
-"""
-
+import contextlib
+import fcntl
+import html
 import json
 import os
 import re
+import selectors
 import shlex
-import shutil
+import signal
 import subprocess
 import sys
-
-try:
-    import tomllib
-except ImportError:  # Python < 3.11: run with defaults, report it in the tooltip
-    tomllib = None
+import time
 
 TIMEOUT_SECS = 45
+MAX_WIDGET_BYTES = 256 * 1024
+MIN_PIPE_BYTES = 4096
+MAX_DOCUMENT_BYTES = 32 * 1024
 
-# The widget's palette when no Omarchy theme is active: the One Dark defaults
-# in src/theme.rs. The adapter recolors by swapping these exact values, so a
-# key here is a name users can override in xfce.toml `[colors]`. (The tooltip's
-# elapsed-time marker shares orange's value, so it follows orange.)
-THEME = {
-    "green": "#98c379",
-    "yellow": "#e5c07b",
-    "orange": "#d19a66",
-    "red": "#e06c75",
-    "blue": "#61afef",
-    "dim": "#5c6370",
-    "fg": "#abb2bf",
-    "bar_empty": "#3e4451",
-}
+# Generic Monitor has no Waybar severity classes. Keep the theme's ordinary
+# label color for "low" and use the widget's default accents for plain text.
+CLASS_COLOR = {"mid": "#e5c07b", "high": "#d19a66", "critical": "#e06c75"}
+SYSTEM_DIRS = ("/usr/local/bin", "/usr/bin")
+TERMINALS = (("/usr/bin/xfce4-terminal", "--execute"),
+             ("/usr/bin/x-terminal-emulator", "-e"))
 
-# Waybar colors the module through CSS classes, which genmon has no notion of.
-# Low is left to the color the widget already put on the text.
-CLASS_COLOR_NAMES = {"mid": "yellow", "high": "orange", "critical": "red"}
-
-# The bordered tooltip is drawn with box characters laid out on a grid; in the
-# panel's proportional font the columns drift. Waybar users get monospace from
-# their CSS, so the adapter supplies it here.
-DEFAULT_FONT = "monospace"
-
-HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
-COLOR_ATTR = re.compile(
-    r"""\b(foreground|background|color|fgcolor|bgcolor)=(['"])(#[0-9a-fA-F]{6})\2""")
+# Genmon searches its protocol tags as raw substrings instead of parsing XML.
+# Preserve Pango's formatting tags and entities; escape everything else.
+PANGO_TAGS = "(?:span|b|big|i|s|sub|sup|small|tt|u)"
+PANGO_MARKUP = re.compile(
+    rf"""(?P<tag></{PANGO_TAGS}>|<{PANGO_TAGS}(?:\s+[a-zA-Z_][\w-]*=(?:"[^"<>]*"|'[^'<>]*'))*\s*/?>)"""
+    r"|&(?:amp|lt|gt|quot|apos|#[0-9]{1,7}|#x[0-9a-fA-F]{1,6});"
+)
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069"
+                     r"\ud800-\udfff\ufffe\uffff]")
 
 
-def default_style():
-    return {"colors": dict(THEME), "background": None, "font": DEFAULT_FONT}
+def pango_markup(value, *, plain=False):
+    pieces = []
+    end = 0
+    value = CONTROL.sub("", value)
+    for match in PANGO_MARKUP.finditer(value):
+        pieces.append(html.escape(value[end:match.start()], quote=False))
+        if not (plain and match["tag"]):
+            pieces.append(match[0])
+        end = match.end()
+    pieces.append(html.escape(value[end:], quote=False))
+    return "".join(pieces)
 
 
-def config_path(env=os.environ):
-    if env.get("AI_USAGEBAR_XFCE_CONFIG"):
-        return env["AI_USAGEBAR_XFCE_CONFIG"]
-    base = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME", "~"), ".config")
-    return os.path.join(base, "ai-usagebar", "xfce.toml")
+def genmon_document(output, click=None, font="monospace", byte_limit=MIN_PIPE_BYTES):
+    def field(name):
+        value = output.get(name)
+        return value.strip() if isinstance(value, str) else ""
+
+    text = pango_markup(field("text")) or "⚠"
+    color = CLASS_COLOR.get(field("class"))
+    if color and "foreground=" not in text and "color=" not in text:
+        text = f'<span foreground="{color}">{text}</span>'
+    font = html.escape(CONTROL.sub("", font.strip())[:150] or "monospace")
+    tooltip = field("tooltip")
+    button = f"<txtclick>{click}</txtclick>" if click else ""
+
+    def document(label, body):
+        tip = f'<span font_desc="{font}">{body}</span>' if body else ""
+        return f"<txt> {label} </txt><tool>{tip}</tool>{button}"
+
+    def fits(doc):
+        return len(doc.encode("utf-8")) + 1 <= byte_limit  # trailing newline
+
+    full = document(text, pango_markup(tooltip))
+    if fits(full):
+        return full
+
+    # Prefer a full unstyled tooltip over truncating Pango mid-tag.
+    plain = document(text, pango_markup(tooltip, plain=True))
+    if fits(plain):
+        return plain
+    short = document(text, "Tooltip is too long for Generic Monitor.")
+    if fits(short):
+        return short
+    return "<txt> ⚠ </txt><tool>Output is too long for Generic Monitor.</tool>"
 
 
-def terminator_path(env=os.environ):
-    base = env.get("XDG_CONFIG_HOME") or os.path.join(env.get("HOME", "~"), ".config")
-    return os.path.join(base, "terminator", "config")
+def is_executable(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-# Terminator's own defaults (terminatorlib/config.py), used for any key its
-# profile leaves out.
-TERMINATOR_DEFAULTS = {
-    "background_color": "#000000",
-    "foreground_color": "#aaaaaa",
-    "palette": "#2e3436:#cc0000:#4e9a06:#c4a000:#3465a4:#75507b:#06989a:#d3d7cf:"
-               "#555753:#ef2929:#8ae234:#fce94f:#729fcf:#ad7fa8:#34e2e2:#eeeeec",
-    "use_system_font": "True",
-    "font": "",
-}
-
-
-def parse_terminator_profile(text, profile="default"):
-    """Key/values of one `[[profile]]` under `[profiles]` in Terminator's
-    ConfigObj file, merged over Terminator's defaults. Deeper `[[[...]]]`
-    subsections are skipped."""
-    values = dict(TERMINATOR_DEFAULTS)
-    path = []  # section names, one per bracket depth
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        m = re.match(r"^(\[+)\s*([^\]]+?)\s*\]+$", line)
-        if m:
-            depth = len(m.group(1))
-            path = path[:depth - 1] + [m.group(2)]
-            continue
-        if path == ["profiles", profile] and "=" in line:
-            key, _, value = line.partition("=")
-            values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
-def terminator_style(text):
-    """Map a Terminator profile onto the widget's color names: its foreground
-    and background as-is, and the accents from its 16-color palette (bright
-    variants, so they read on a dark background)."""
-    t = parse_terminator_profile(text)
-    pal = [c for c in t["palette"].split(":") if HEX.match(c)]
-    style = {"colors": {}, "background": None, "font": None}
-    if len(pal) == 16:
-        style["colors"].update({
-            "bar_empty": pal[0], "orange": pal[3], "dim": pal[8], "red": pal[9],
-            "green": pal[10], "yellow": pal[11], "blue": pal[12],
-        })
-    if HEX.match(t["foreground_color"]):
-        style["colors"]["fg"] = t["foreground_color"]
-    if HEX.match(t["background_color"]):
-        style["background"] = t["background_color"]
-    if t["use_system_font"].lower() != "true" and t["font"]:
-        style["font"] = t["font"]
-    return style
-
-
-def resolve_style(config, read_terminator=None):
-    """Defaults, then a preset, then explicit keys. Returns (style, warnings);
-    a bad key is skipped with a warning rather than failing the reading."""
-    style, warnings = default_style(), []
-    preset = config.get("preset")
-    if preset == "terminator":
-        text = None
-        try:
-            text = read_terminator() if read_terminator else None
-        except OSError as e:
-            warnings.append(f"preset terminator: {e.strerror or e}")
-        if text is not None:
-            t = terminator_style(text)
-            style["colors"].update(t["colors"])
-            style["background"] = t["background"] or style["background"]
-            style["font"] = t["font"] or style["font"]
-    elif preset not in (None, "one-dark"):
-        warnings.append(f"unknown preset {preset!r} (use \"terminator\" or \"one-dark\")")
-
-    tooltip = config.get("tooltip", {})
-    if not isinstance(tooltip, dict):
-        warnings.append("[tooltip] must be a table")
-        tooltip = {}
-    bg = tooltip.get("background")
-    if bg is not None:
-        if bg in ("", "none", "theme"):
-            style["background"] = None
-        elif isinstance(bg, str) and HEX.match(bg):
-            style["background"] = bg
-        else:
-            warnings.append(f"tooltip.background {bg!r} is not #RRGGBB")
-    font = tooltip.get("font")
-    if font is not None:
-        if isinstance(font, str) and font.strip():
-            style["font"] = font.strip()
-        else:
-            warnings.append("tooltip.font must be a font name, e.g. \"Monospace 10\"")
-
-    colors = config.get("colors", {})
-    if not isinstance(colors, dict):
-        warnings.append("[colors] must be a table")
-        colors = {}
-    for name, value in colors.items():
-        if name not in THEME:
-            warnings.append(f"colors.{name}: unknown (one of {', '.join(THEME)})")
-        elif not (isinstance(value, str) and HEX.match(value)):
-            warnings.append(f"colors.{name} {value!r} is not #RRGGBB")
-        else:
-            style["colors"][name] = value
-    return style, warnings
-
-
-def load_style(env=os.environ):
-    path = config_path(env)
-    try:
-        with open(path, "rb") as f:
-            raw = f.read()
-    except FileNotFoundError:
-        return default_style(), []
-    except OSError as e:
-        return default_style(), [f"{path}: {e.strerror}"]
-    if tomllib is None:
-        return default_style(), ["xfce.toml needs Python 3.11+ (tomllib)"]
-    try:
-        config = tomllib.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
-        return default_style(), [f"xfce.toml: {e}"]
-
-    def read_terminator():
-        with open(terminator_path(env), encoding="utf-8") as f:
-            return f.read()
-
-    return resolve_style(config, read_terminator)
-
-
-def recolor(markup, colors):
-    """Swap the widget's palette values for the configured ones, in Pango
-    color attributes only, in one pass (so a swap never feeds another)."""
-    swap = {THEME[name].lower(): value for name, value in colors.items()
-            if THEME[name].lower() != value.lower()}
-    if not swap:
-        return markup
-
-    def sub(m):
-        new = swap.get(m.group(3).lower())
-        return f"{m.group(1)}={m.group(2)}{new}{m.group(2)}" if new else m.group(0)
-
-    return COLOR_ATTR.sub(sub, markup)
-
-
-SEARCH_DIRS = ("~/.local/bin", "~/.cargo/bin", "/usr/local/bin", "/usr/bin")
-
-
-def find_binary(name, override=None, which=shutil.which, isexec=None):
-    """Absolute path to `name`, or None. genmon's PATH is the panel's, which
-    often lacks ~/.local/bin and ~/.cargo/bin, so look there explicitly."""
-    isexec = isexec or (lambda p: os.path.isfile(p) and os.access(p, os.X_OK))
+def find_binary(name, override, dirs, isexec=is_executable):
+    """Resolve a binary independently of the PATH inherited from the panel."""
     if override:
-        return override if isexec(override) else None
-    found = which(name)
-    if found:
-        return found
-    for d in SEARCH_DIRS:
-        candidate = os.path.join(os.path.expanduser(d), name)
-        if isexec(candidate):
-            return candidate
-    return None
+        return override if os.path.isabs(override) and isexec(override) else None
+    return next((p for d in dirs if isexec(p := os.path.join(d, name))), None)
 
 
-def click_command(tui_path, which=shutil.which):
-    """The command genmon spawns on a left click: the TUI in a terminal.
-
-    genmon parses this with g_shell_parse_argv (no shell), so arguments are
-    sh-quoted. `x-terminal-emulator -e CMD` is the Debian/Ubuntu contract every
-    alternative honours; exo-open is XFCE's own preferred-terminal launcher.
-    """
-    if not tui_path:
+def click_command(tui, terminal, isexec=is_executable):
+    if not tui:
         return None
-    term = os.environ.get("AI_USAGEBAR_TERMINAL")
-    if term:
-        return f"{term} {shlex.quote(tui_path)}"
-    if which("x-terminal-emulator"):
-        return f"x-terminal-emulator -e {shlex.quote(tui_path)}"
-    if which("exo-open"):
-        return f"exo-open --launch TerminalEmulator {shlex.quote(tui_path)}"
-    return None
+    if terminal:
+        try:
+            argv = shlex.split(terminal)
+        except ValueError:
+            return None
+        if not argv or not os.path.isabs(argv[0]) or not isexec(argv[0]):
+            return None
+    else:
+        argv = next((args for args in TERMINALS if isexec(args[0])), None)
+        if not argv:
+            return None
+    # xfce_spawn_command_line parses argv via GLib. Quoting handles spaces;
+    # reject characters that would conflict with Genmon's outer raw tags.
+    command = shlex.join([*argv, tui])
+    return command if not any(ch in command for ch in "<>\n\r\0") else None
 
 
-def strip_genmon_tags(markup):
-    """genmon finds its tags with plain substring search, so a literal tag in
-    the payload would cut the document short. Pango-escaped text never holds a
-    raw `<txt>`, but a provider error string is not guaranteed to be escaped."""
-    for tag in ("txt", "tool", "img", "click", "txtclick", "bar", "icon",
-                "iconclick", "css"):
-        markup = markup.replace(f"<{tag}>", "").replace(f"</{tag}>", "")
-    return markup
+class OutputTooLarge(ValueError):
+    pass
 
 
-def escape(text):
-    return (text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+def read_widget(argv, env, timeout=TIMEOUT_SECS):
+    """Read one bounded reply. Never forward arbitrary widget stderr."""
+    data = bytearray()
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    chunk = os.read(proc.stdout.fileno(), 16 * 1024)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > MAX_WIDGET_BYTES:
+                        raise OutputTooLarge()
+            status = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except (subprocess.TimeoutExpired, OutputTooLarge, OSError):
+            # The child owns this session, so its provider helpers cannot
+            # keep our output pipe open after a failed/aborted refresh.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    if status:
+        raise subprocess.CalledProcessError(status, argv)
+    return json.loads(data.decode("utf-8"))
 
 
-def genmon_document(output, click=None, style=None, warnings=()):
-    """Render one Waybar `{text, tooltip, class}` object as genmon XML."""
-    style = style or default_style()
-    colors = style["colors"]
-    text = strip_genmon_tags(str(output.get("text", "")).strip()) or "⚠"
-    text = recolor(text, colors)
-    tooltip = strip_genmon_tags(str(output.get("tooltip", "")).rstrip())
-    tooltip = recolor(tooltip, colors)
-    if warnings:
-        note = "\n".join(escape(f"xfce.toml: {w}") for w in warnings)
-        note = f"<span foreground='{colors['red']}'>{note}</span>"
-        tooltip = f"{tooltip}\n{note}" if tooltip else note
-    name = CLASS_COLOR_NAMES.get(str(output.get("class", "")))
-    if name and "foreground=" not in text and "color=" not in text:
-        text = f'<span foreground="{colors[name]}">{text}</span>'
-    parts = [f"<txt> {text} </txt>"]
-    if tooltip:
-        # The background is not set here: a Pango span background only paints
-        # behind glyph runs, leaving see-through stripes between lines on a
-        # translucent theme. `install.sh --apply-style` sets it on the tooltip
-        # window itself, through gtk.css (see gtk_css below).
-        attrs = [f'font_desc="{escape(style["font"])}"']
-        if colors["fg"].lower() != THEME["fg"]:
-            attrs.append(f'foreground="{colors["fg"]}"')
-        parts.append(f'<tool><span {" ".join(attrs)}>{tooltip}</span></tool>')
-    if click:
-        parts.append(f"<txtclick>{click}</txtclick>")
-    return "".join(parts)
+def run(argv, env, byte_limit=MIN_PIPE_BYTES):
+    home = env.get("HOME", "")
+    dirs = SYSTEM_DIRS
+    if os.path.isabs(home):
+        dirs = (os.path.join(home, ".local", "bin"), os.path.join(home, ".cargo", "bin"), *dirs)
+    binary = find_binary("ai-usagebar", env.get("AI_USAGEBAR_BIN"), dirs)
+    tui = find_binary("ai-usagebar-tui", env.get("AI_USAGEBAR_TUI_BIN"), dirs)
+    click = click_command(tui, env.get("AI_USAGEBAR_TERMINAL"))
+    font = env.get("AI_USAGEBAR_XFCE_FONT", "monospace")
 
+    if not binary:
+        message = "ai-usagebar not found. Install it or set AI_USAGEBAR_BIN to its absolute path."
+    elif any(arg.partition("=")[0] == "--watch" for arg in argv):
+        message = "Use Generic Monitor's refresh period instead of --watch."
+    else:
+        try:
+            output = read_widget([binary, "--json", *argv], env)
+            if not isinstance(output, dict) or not isinstance(output.get("text"), str):
+                raise ValueError("not a widget reading")
+        except subprocess.TimeoutExpired:
+            message = f"ai-usagebar did not answer in {TIMEOUT_SECS}s."
+        except OutputTooLarge:
+            message = "ai-usagebar output is too large."
+        except (subprocess.CalledProcessError, OSError, ValueError, RecursionError):
+            message = "Could not read ai-usagebar. Verify the widget flags in a terminal."
+        else:
+            return genmon_document(output, click, font, byte_limit)
 
-GTK_CSS_BEGIN = "/* >>> ai-usagebar xfce tooltip (managed by xfce/install.sh) >>> */"
-GTK_CSS_END = "/* <<< ai-usagebar xfce tooltip <<< */"
-
-
-def gtk_css(style):
-    """The gtk.css block that makes tooltip windows solid. GTK cannot scope a
-    tooltip rule to one program, so this applies to every GTK3 tooltip — which
-    is why the installer writes it only when asked (--apply-style)."""
-    bg = style["background"]
-    if not bg:
-        return ""
-    fg, border = style["colors"]["fg"], style["colors"]["blue"]
-    return "\n".join([
-        GTK_CSS_BEGIN,
-        "tooltip, tooltip.background, tooltip decoration {",
-        f"  background-color: {bg};",
-        "  background-image: none;",
-        "  opacity: 1;",
-        "}",
-        "tooltip {",
-        f"  color: {fg};",
-        f"  border: 1px solid {border};",
-        "  text-shadow: none;",
-        "}",
-        "tooltip * { background-color: transparent; text-shadow: none; }",
-        GTK_CSS_END,
-        "",
-    ])
-
-
-def error_document(message, click=None, style=None):
-    return genmon_document(
-        {"text": "⚠", "tooltip": escape(message), "class": "critical"}, click, style
-    )
-
-
-def run(argv, env=os.environ, runner=subprocess.run, isexec=None):
-    style, warnings = load_style(env)
-    bin_path = find_binary("ai-usagebar", env.get("AI_USAGEBAR_BIN"), isexec=isexec)
-    tui_path = find_binary("ai-usagebar-tui", env.get("AI_USAGEBAR_TUI_BIN"),
-                           isexec=isexec)
-    click = click_command(tui_path)
-    if not bin_path:
-        return error_document(
-            "ai-usagebar not found. Install it in ~/.local/bin, ~/.cargo/bin, "
-            "/usr/local/bin or /usr/bin, or set AI_USAGEBAR_BIN.", click, style)
-    try:
-        proc = runner([bin_path, "--json", *argv], capture_output=True,
-                      text=True, timeout=TIMEOUT_SECS)
-    except subprocess.TimeoutExpired:
-        return error_document(f"ai-usagebar did not answer in {TIMEOUT_SECS}s",
-                              click, style)
-    except OSError as e:
-        return error_document(f"could not run ai-usagebar: {e}", click, style)
-    line = next((ln for ln in proc.stdout.splitlines() if ln.strip()), "")
-    try:
-        output = json.loads(line)
-        if not isinstance(output, dict):
-            raise ValueError("not an object")
-    except ValueError:
-        detail = (proc.stderr or proc.stdout or "no output").strip()[:400]
-        return error_document(f"unexpected ai-usagebar output: {detail}", click, style)
-    return genmon_document(output, click, style, warnings)
+    return genmon_document({"text": "⚠", "tooltip": message, "class": "critical"},
+                           click, font, byte_limit)
 
 
 def main():
-    if sys.argv[1:] == ["--xfce-gtk-css"]:  # for install.sh --apply-style
-        style, warnings = load_style()
-        for w in warnings:
-            print(f"xfce.toml: {w}", file=sys.stderr)
-        sys.stdout.write(gtk_css(style))
-        return 0
+    # Genmon waits for its child before reading the pipe. A document larger
+    # than the actual pipe capacity would stall the panel indefinitely.
     try:
-        print(run(sys.argv[1:]))
-    except Exception as e:  # never leave the panel blank
-        print(error_document(f"ai-usagebar-genmon: {e}"))
-    return 0
+        pipe_bytes = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETPIPE_SZ)
+    except (AttributeError, OSError):
+        pipe_bytes = MIN_PIPE_BYTES
+    try:
+        doc = run(sys.argv[1:], os.environ, min(pipe_bytes, MAX_DOCUMENT_BYTES))
+    except Exception:
+        doc = "<txt> ⚠ </txt><tool>Could not render the ai-usagebar widget.</tool>"
+    sys.stdout.buffer.write((doc + "\n").encode("utf-8"))
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()
