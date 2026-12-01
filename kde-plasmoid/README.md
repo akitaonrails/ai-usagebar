@@ -114,6 +114,48 @@ reads `~/.cache/ai-usagebar/active_vendor` — that file belongs to Waybar's
 `--cycle-next`. Two instances on one panel track two vendors, and scrolling one
 never moves the other.
 
+## Translations
+
+The applet's own words — the settings page, the popup chrome, the status
+sentences — go through `i18n()`, which Plasma resolves against one gettext
+domain per applet: `plasma_applet_` + `KPlugin.Id`, read from
+`contents/locale/<lang>/LC_MESSAGES/<domain>.mo` inside the package. Nothing in
+the QML has to change for a language to appear; the catalogues live in
+`kde-plasmoid/po/` and the compiled tree is generated, so it is built before
+install.
+
+```sh
+kde-plasmoid/build-translations.sh               # compile every po/*.po into the package
+kde-plasmoid/build-translations.sh --check       # validate the catalogues, write nothing
+kde-plasmoid/build-translations.sh --update-pot  # re-extract the template from the QML
+```
+
+`make install-plasmoid` builds them first, and `./install.sh` builds them too
+but only warns if that fails: gettext is a build-time dependency, so a missing
+`msgfmt` leaves the widget untranslated rather than uninstallable. Installing
+GNU `gettext` is what compiles a `.po`; `--update-pot` additionally needs
+`xgettext`. Neither is needed at runtime.
+
+Adding a language is one file — the domain and the install path both follow
+from the applet id, so the file name is the language:
+
+```sh
+cd kde-plasmoid/po
+msginit --no-translator -i plasma_applet_io.github.akitaonrails.ai-usagebar.pot -l de
+$EDITOR de.po
+```
+
+Run `--update-pot` whenever a QML file gains or changes an `i18n()` call, then
+`msgmerge -U pt_BR.po plasma_applet_io.github.akitaonrails.ai-usagebar.pot` for
+each catalogue so a new string arrives untranslated instead of disappearing.
+`build-translations.sh --check` fails on a malformed catalogue, and
+`msgfmt --statistics pt_BR.po` is how you see how many strings are still
+untranslated or fuzzy.
+
+Provider names, metric labels and the plan shown in the popup come from the
+`ai-usagebar` report rather than from these catalogues, so they are translated
+in the binary's own source.
+
 ## How it renders
 
 Scrolling the widget cycles the ring (up = next, as in the Waybar module's
