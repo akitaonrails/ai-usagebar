@@ -1,0 +1,250 @@
+# Brazilian Portuguese translation of the AI Usage Bar KDE plasmoid.
+# This file is distributed under the same license as the ai-usagebar package.
+# Report bugs at https://github.com/akitaonrails/ai-usagebar/issues
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: ai-usagebar\n"
+"Report-Msgid-Bugs-To: https://github.com/akitaonrails/ai-usagebar/issues\n"
+"POT-Creation-Date: 2026-12-01 13:15-0300\n"
+"PO-Revision-Date: 2026-12-01 13:15-0300\n"
+"Last-Translator: \n"
+"Language-Team: Portuguese (Brazil)\n"
+"Language: pt_BR\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#: package/contents/config/config.qml:12
+msgid "General"
+msgstr "Geral"
+
+#: package/contents/ui/FullRepresentation.qml:83
+#: package/contents/ui/UsageRows.qml:25 package/contents/ui/main.qml:95
+msgid "AI Usage Bar"
+msgstr "AI Usage Bar"
+
+#: package/contents/ui/FullRepresentation.qml:97
+msgid "%1 · cached"
+msgstr "%1 · em cache"
+
+#: package/contents/ui/FullRepresentation.qml:107
+#: package/contents/ui/main.qml:103
+msgid "Refresh now"
+msgstr "Atualizar agora"
+
+#: package/contents/ui/FullRepresentation.qml:117
+#: package/contents/ui/main.qml:108
+msgid "Open TUI"
+msgstr "Abrir a TUI"
+
+#: package/contents/ui/FullRepresentation.qml:212
+msgid "USAGE & BALANCE"
+msgstr "USO E SALDO"
+
+#: package/contents/ui/FullRepresentation.qml:237
+#: package/contents/ui/main.qml:147
+msgid "No configured provider reported usage."
+msgstr "Nenhum provedor configurado informou uso."
+
+#: package/contents/ui/VendorCards.qml:108
+msgid "cached"
+msgstr "em cache"
+
+#: package/contents/ui/VendorCards.qml:173
+msgid "— not reported"
+msgstr "— não informado"
+
+#: package/contents/ui/configGeneral.qml:143
+msgid "Vendors:"
+msgstr "Provedores:"
+
+#: package/contents/ui/configGeneral.qml:145
+msgid "Checking which vendors are configured…"
+msgstr "Verificando quais provedores estão configurados…"
+
+#: package/contents/ui/configGeneral.qml:146
+msgid ""
+"Tick the ones that appear as tabs (and that scroll cycles). Arrows set the "
+"tab order. Status comes from your config.toml."
+msgstr ""
+"Marque os que aparecem como abas (e que a rolagem percorre). As setas "
+"definem a ordem das abas. O status vem do seu config.toml."
+
+#: package/contents/ui/configGeneral.qml:204
+msgid "Move up"
+msgstr "Mover para cima"
+
+#: package/contents/ui/configGeneral.qml:224
+msgid "Move down"
+msgstr "Mover para baixo"
+
+#: package/contents/ui/configGeneral.qml:236
+msgid "Current vendor:"
+msgstr "Provedor atual:"
+
+#: package/contents/ui/configGeneral.qml:252
+msgid "Metrics:"
+msgstr "Métricas:"
+
+#: package/contents/ui/configGeneral.qml:253
+msgid ""
+"Choose which metrics appear in the popup, panel and tooltip. At least one "
+"stays visible per provider."
+msgstr ""
+"Escolha quais métricas aparecem no popup, no painel e na dica. Pelo menos "
+"uma continua visível por provedor."
+
+#: package/contents/ui/configGeneral.qml:297
+msgid "Refresh interval (s):"
+msgstr "Intervalo de atualização (s):"
+
+#: package/contents/ui/configGeneral.qml:309
+msgid "Command timeout (s):"
+msgstr "Tempo limite do comando (s):"
+
+#: package/contents/ui/configGeneral.qml:317
+msgid "Left click:"
+msgstr "Clique esquerdo:"
+
+#: package/contents/ui/configGeneral.qml:318
+msgid "Open the panel popup"
+msgstr "Abrir o popup do painel"
+
+#: package/contents/ui/configGeneral.qml:318
+msgid "Open the TUI"
+msgstr "Abrir a TUI"
+
+#: package/contents/ui/configGeneral.qml:325
+msgid "Popup layout:"
+msgstr "Layout do popup:"
+
+#: package/contents/ui/configGeneral.qml:326
+msgid "Provider tabs"
+msgstr "Abas de provedores"
+
+#: package/contents/ui/configGeneral.qml:326
+msgid "One card per vendor"
+msgstr "Um cartão por provedor"
+
+#: package/contents/ui/configGeneral.qml:333
+msgid "Terminal:"
+msgstr "Terminal:"
+
+#: package/contents/ui/configGeneral.qml:334
+msgid "Automatic (konsole, x-terminal-emulator…)"
+msgstr "Automático (konsole, x-terminal-emulator…)"
+
+#: package/contents/ui/configGeneral.qml:341
+msgid "Display:"
+msgstr "Exibição:"
+
+#: package/contents/ui/configGeneral.qml:342
+msgid "Show percentage/value"
+msgstr "Mostrar porcentagem/valor"
+
+#: package/contents/ui/configGeneral.qml:347
+msgid "Show bars (off = numbers only)"
+msgstr "Mostrar barras (desligado = só números)"
+
+#: package/contents/ui/configGeneral.qml:352
+msgid "Follow the Plasma colour scheme"
+msgstr "Seguir o esquema de cores do Plasma"
+
+#: package/contents/ui/configGeneral.qml:357
+msgid "Width of each bar (cells):"
+msgstr "Largura de cada barra (células):"
+
+#: package/contents/ui/configGeneral.qml:367
+msgid "Low (<50%):"
+msgstr "Baixo (<50%):"
+
+#: package/contents/ui/configGeneral.qml:373
+msgid "Medium (50-74%):"
+msgstr "Médio (50-74%):"
+
+#: package/contents/ui/configGeneral.qml:379
+msgid "High (75-89%):"
+msgstr "Alto (75-89%):"
+
+#: package/contents/ui/configGeneral.qml:385
+msgid "Critical (>=90%):"
+msgstr "Crítico (>=90%):"
+
+#: package/contents/ui/configGeneral.qml:391
+msgid "Empty (bar background):"
+msgstr "Vazio (fundo da barra):"
+
+#: package/contents/ui/configGeneral.qml:396
+msgid "Used when \"Follow the Plasma colour scheme\" is off"
+msgstr "Usado quando \"Seguir o esquema de cores do Plasma\" está desligado"
+
+#: package/contents/ui/configGeneral.qml:406
+msgid "Binary path (empty = auto):"
+msgstr "Caminho do binário (vazio = automático):"
+
+#: package/contents/ui/configGeneral.qml:407
+msgid "empty = look on PATH"
+msgstr "vazio = procurar no PATH"
+
+#: package/contents/ui/configGeneral.qml:411
+msgid ""
+"plasmashell does not inherit your shell PATH, so a cargo\n"
+"install may need the full path here."
+msgstr ""
+"o plasmashell não herda o PATH do seu shell, então um cargo\n"
+"install pode precisar do caminho completo aqui."
+
+#: package/contents/ui/main.qml:97
+msgid "Loading…"
+msgstr "Carregando…"
+
+#: package/contents/ui/main.qml:123
+msgid "Regenerates %1 in %2"
+msgstr "Regenera %1 em %2"
+
+#: package/contents/ui/main.qml:124
+msgid "Resets in %1"
+msgstr "Renova em %1"
+
+#: package/contents/ui/main.qml:126
+msgid "Reset due"
+msgstr "Renovação agora"
+
+#: package/contents/ui/main.qml:134
+msgid "Updated time unavailable"
+msgstr "Horário da atualização indisponível"
+
+#: package/contents/ui/main.qml:135
+msgid "Updated just now"
+msgstr "Atualizado agora"
+
+#: package/contents/ui/main.qml:136
+msgid "Updated %1 ago"
+msgstr "Atualizado há %1"
+
+#: package/contents/ui/main.qml:137
+msgid " · refreshing…"
+msgstr " · atualizando…"
+
+#: package/contents/ui/main.qml:151
+msgid "Cached data · the provider could not supply a fresh response."
+msgstr "Dados em cache · o provedor não enviou uma resposta nova."
+
+#: package/contents/ui/main.qml:224 package/contents/ui/main.qml:237
+#, javascript-format
+msgid "ai-usagebar took too long (>%1s)"
+msgstr "ai-usagebar demorou demais (>%1s)"
+
+#: package/contents/ui/main.qml:249
+msgid "ai-usagebar failed"
+msgstr "ai-usagebar falhou"
+
+#: package/contents/ui/main.qml:249
+msgid "ai-usagebar exited with %1"
+msgstr "ai-usagebar terminou com %1"
+
+#: package/contents/ui/main.qml:250
+msgid "invalid output"
+msgstr "saída inválida"
