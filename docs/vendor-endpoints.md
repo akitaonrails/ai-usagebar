@@ -169,9 +169,10 @@ The worst status among the provider's components wins. An open incident with
 none of the provider's components flagged (the page lists none for it, or
 already shows them operational again) contributes its declared impact on the
 same scale: `critical` red, `major` orange, `maintenance` blue, anything else
-yellow. The impact is not used otherwise, because it is often higher than what
-the page shows for the component. The title is the open incident's name, or the
-component and its status when the page lists no incident for it.
+yellow. A declared `none`, which the page draws in black, contributes nothing.
+The impact is not used otherwise, because it is often higher than what the page
+shows for the component. The title is the open incident's name, or the
+component and its status when no open incident for it flags anything.
 
 `url` is the status page's own address, a constant of the build, not a link
 taken from the response: the page shows its open incident first, and what a
