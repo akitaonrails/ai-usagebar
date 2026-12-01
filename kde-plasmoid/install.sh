@@ -14,6 +14,9 @@ if [ ! -f "$SRC/metadata.json" ]; then
     exit 1
 fi
 
+# Missing gettext is optional; a broken catalog must stop before relinking.
+"$HERE/build-translations.sh" --optional
+
 # Brand marks live in windows/popover/… — symlink them into the package so the
 # git tree does not ship a second copy (see sync-provider-icons.sh).
 "$HERE/sync-provider-icons.sh"

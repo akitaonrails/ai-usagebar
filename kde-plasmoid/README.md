@@ -74,6 +74,7 @@ The copy-based alternative, if you prefer it:
 
 ```sh
 ./sync-provider-icons.sh
+./build-translations.sh --optional
 kpackagetool6 --type Plasma/Applet --install ./package
 kpackagetool6 --type Plasma/Applet --upgrade ./package   # on re-runs
 ```
@@ -112,6 +113,43 @@ switching is a client-side re-pick rather than a refetch, and the widget never
 reads `~/.cache/ai-usagebar/active_vendor` — that file belongs to Waybar's
 `--cycle-next`. Two instances on one panel track two vendors, and scrolling one
 never moves the other.
+
+## Translations
+
+The applet's settings, popup controls, and status messages are available in
+Brazilian Portuguese. Plasma chooses the language and loads compiled catalogs
+from `contents/locale/<lang>/LC_MESSAGES/plasma_applet_<KPlugin.Id>.mo`.
+Source catalogs live in `kde-plasmoid/po/`.
+
+```sh
+kde-plasmoid/build-translations.sh               # compile every po/*.po into the package
+kde-plasmoid/build-translations.sh --check       # validate the catalogues, write nothing
+kde-plasmoid/build-translations.sh --update-pot  # re-extract the template from the QML
+```
+
+`make install-plasmoid` and `./install.sh` warn and install the widget in
+English when GNU gettext's `msgfmt` is missing. A broken catalog stops
+the install. Gettext isn't needed at runtime; regenerating the template
+requires `xgettext`.
+
+Adding a language is one file — the domain and the install path both follow
+from the applet id, so the file name is the language:
+
+```sh
+cd kde-plasmoid/po
+msginit --no-translator -i plasma_applet_io.github.akitaonrails.ai-usagebar.pot -l de
+$EDITOR de.po
+```
+
+Run `--update-pot` whenever a QML file gains or changes an `i18n()` call, then
+`msgmerge -U pt_BR.po plasma_applet_io.github.akitaonrails.ai-usagebar.pot` for
+each catalogue so a new string arrives untranslated instead of disappearing.
+`build-translations.sh --check` fails on a malformed catalogue, and
+`msgfmt --statistics -o /dev/null pt_BR.po` shows how many strings are still
+untranslated or fuzzy.
+
+Provider names, metric labels, and plan names come from the `ai-usagebar`
+report and are shown as reported. Duration units are not localized yet.
 
 ## How it renders
 

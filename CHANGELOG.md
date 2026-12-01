@@ -36,6 +36,12 @@
   users whose agreement with Google permits direct access. Named status-line
   accounts never make direct Cloud Code calls, including plan lookups.
 
+### Added
+
+- **KDE plasmoid in Brazilian Portuguese.** The settings, popup controls, and
+  status messages follow Plasma's language. Install GNU gettext before
+  building the plasmoid to include translations.
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed

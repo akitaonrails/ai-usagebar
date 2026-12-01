@@ -82,6 +82,11 @@ jobs:
           sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-gdkx11-3.0 gir1.2-xapp-1.0
           make mint-runtime-test
 
+      - name: Test KDE plasmoid translation packaging
+        run: |
+          sudo apt-get install -y gettext
+          make kde-i18n-test
+
       - name: Verify the opt-in Linux tray and WebKit bridge
         run: |
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb xauth dbus-x11
