@@ -1,9 +1,14 @@
 # Configuration reference
 
-The config file is `~/.config/ai-usagebar/config.toml`. All fields are optional.
-Claude, Codex, Z.AI, and OpenRouter are enabled by default; other providers are
-opt-in. The commented example shows the defaults and provider-specific
-settings.
+The config file is `$XDG_CONFIG_HOME/ai-usagebar/config.toml` on Linux
+(`~/.config/ai-usagebar/config.toml` when `XDG_CONFIG_HOME` is unset) and
+`~/Library/Application Support/ai-usagebar/config.toml` on macOS. If that file
+does not exist, an existing `~/.config/ai-usagebar/config.toml` is read
+instead; it is never moved. On Windows, use
+`%APPDATA%\ai-usagebar\config\config.toml`. All fields are optional.
+Claude, Codex, Z.AI, and
+OpenRouter are enabled by default; other providers are opt-in. The commented
+example shows the defaults and provider-specific settings.
 
 Muse Code subscription quotas use the official CLI's existing file-based
 OAuth login. Enable `[muse-code] enabled = true`, optionally with a

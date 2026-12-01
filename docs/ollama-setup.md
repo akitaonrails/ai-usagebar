@@ -23,7 +23,7 @@ The Ed25519 key in `~/.ollama/id_ed25519` is a **registry** credential
 ## Config
 
 Ollama Cloud is opt-in. Enable it in
-`~/.config/ai-usagebar/config.toml` (or `%APPDATA%/ai-usagebar/config/config.toml`):
+your [config file](configuration.md):
 
 ```toml
 [ui]

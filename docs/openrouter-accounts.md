@@ -7,7 +7,7 @@ the [API-key account guide](api-key-accounts.md) covers them.
 
 ## Add named accounts
 
-Add one entry per extra key to `~/.config/ai-usagebar/config.toml`:
+Add one entry per extra key to your [config file](configuration.md):
 
 ```toml
 [openrouter]

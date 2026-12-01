@@ -29,7 +29,7 @@ the [Claude account guide](claude-accounts.md) and `[[openai.accounts]]` in
 
 ## Add named accounts
 
-Add one entry per extra key to `~/.config/ai-usagebar/config.toml`:
+Add one entry per extra key to your [config file](configuration.md):
 
 ```toml
 [deepseek]

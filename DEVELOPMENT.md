@@ -89,8 +89,8 @@ Default config locations:
 
 | OS | Path |
 |---|---|
-| Linux | `~/.config/ai-usagebar/config.toml` |
-| macOS | `~/Library/Application Support/ai-usagebar/config.toml` (legacy `~/.config/…` still wins if present) |
+| Linux | `$XDG_CONFIG_HOME/ai-usagebar/config.toml` (`~/.config/…` when unset) |
+| macOS | `~/Library/Application Support/ai-usagebar/config.toml` (legacy `~/.config/…` is read only when this file does not exist) |
 | Windows | `%APPDATA%\ai-usagebar\config\config.toml` |
 
 ## Tests

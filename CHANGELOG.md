@@ -9,6 +9,13 @@
   cycle, and Overview fetched it twice. With named accounts and the setting at
   `false`, the entry is now left out, as in the TUI and the report (#697).
 
+- **The documented macOS config file is the one the binary reads.** On macOS
+  the default config is `~/Library/Application Support/ai-usagebar/config.toml`,
+  but the README and `docs/configuration.md` named only
+  `~/.config/ai-usagebar/config.toml`, which is read only when the Application
+  Support file does not exist. They now give both paths and the fallback, and
+  `DEVELOPMENT.md` no longer says the `~/.config` file wins when both exist.
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed
