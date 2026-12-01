@@ -94,10 +94,10 @@ mkdir -p "$DEST" && cp -r * "$DEST"/      # or: ln -s "$PWD" "$DEST"
 | Providers (widget) | all | comma-separated report ids, e.g. `anthropic,openai`; drawn in this order |
 | Show details (widget) | off | credits and other non-quota rows |
 | Corner | top right | corner of the primary monitor's work area |
-| Horizontal / vertical margin | 32 | distance from that corner |
-| Provider summary | bars and values | Menu only. Choose values only to hide the metric bars. |
-| Show provider icons | on | Menu only. Controls the selected provider's symbolic mark; providers without an asset omit it. |
-| Compact spacing | off | Menu only. Reduces panel and metric spacing without hiding data. |
+| Horizontal / vertical margin | 32 | distance from that corner, bounded by the monitor's work area |
+| Provider summary | bars and values | Menu and widget. Choose values only to hide the metric bars. |
+| Show provider icons | on | Menu and widget. Shows the selected provider's mark when available. |
+| Compact spacing | off | Menu and widget. Reduces spacing without hiding data. |
 
 ## Desktop widget
 
@@ -109,11 +109,12 @@ a denser layout. It works with or without top-bar indicators.
 - It sits above the wallpaper and desktop-icon windows and below every other
   window. Icons under the card cannot be clicked; move it to another corner.
 - Credits and other rows that are not quotas are hidden unless **Show details**
-  is on. A provider with no quota metric always shows its rows.
+  is on. Quota rows keep their window and group labels. Providers without
+  quota metrics still show their rows.
 - It runs `ai-usagebar usage --json` at the refresh interval, including while
   windows cover it. It does not request `--trend`, so it adds no samples.
-- The card has its own dark background. Bar colours, icons and summary style
-  follow the menu settings.
+- The card has its own dark background. Bar colours, icons, summary style
+  and compact spacing follow the menu settings.
 
 ## How it renders
 

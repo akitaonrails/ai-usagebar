@@ -32,8 +32,7 @@ const ROLE = 'ai-usagebar';
 const DIM = '#5c6370';
 const FG = '#abb2bf';
 const RED = '#e06c75';
-// FORMAT's final ignored literal sentinel receives a stale suffix, keeping the
-// preceding elapsed fields numeric. It and its field indexes live in marker-logic.
+
 function esc(s) {
     return String(s)
         .replace(/&/g, '&amp;')

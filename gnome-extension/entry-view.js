@@ -8,6 +8,7 @@ import Gio from 'gi://Gio';
 import Pango from 'gi://Pango';
 
 import {MARKER} from './marker-logic.js';
+import {compactRows} from './metric-context.js';
 
 // Newer shells gave St.BoxLayout an `orientation` property and deprecated
 // `vertical`. Shell 46 has only `vertical`, and GJS throws on a property the
@@ -170,8 +171,7 @@ export function entryBody(entry, colors, {showBars, barWidth = PANEL_BAR_W, deta
         body.add_child(new St.Label({text: 'USAGE & BALANCE', style_class: 'aiub-section'}));
     if (entry.error)
         body.add_child(wrappedLabel(entry.error, 'aiub-detail'));
-    const metrics = entry.rows.filter(row => row.type === 'metric');
-    const rows = details || metrics.length === 0 ? entry.rows : metrics;
+    const rows = details ? entry.rows : compactRows(entry.rows);
     for (const row of rows) {
         if (row.type === 'metric') {
             const box = verticalBox({x_expand: true, style_class: 'aiub-metric'});

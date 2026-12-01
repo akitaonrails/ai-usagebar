@@ -14,11 +14,12 @@ export function selectEntries(entries, list) {
 // larger than the area stays anchored at the area's top or left edge.
 export function cornerPosition(area, size, corner, marginX, marginY) {
     const [vertical, horizontal] = String(corner).split('-');
-    const x = horizontal === 'left'
-        ? area.x + marginX
-        : area.x + area.width - size.width - marginX;
-    const y = vertical === 'bottom'
-        ? area.y + area.height - size.height - marginY
-        : area.y + marginY;
-    return [Math.max(area.x, x), Math.max(area.y, y)];
+    const availableX = Math.max(0, area.width - size.width);
+    const availableY = Math.max(0, area.height - size.height);
+    const dx = Math.min(availableX, Math.max(0, marginX));
+    const dy = Math.min(availableY, Math.max(0, marginY));
+    return [
+        area.x + (horizontal === 'left' ? dx : availableX - dx),
+        area.y + (vertical === 'bottom' ? availableY - dy : dy),
+    ];
 }

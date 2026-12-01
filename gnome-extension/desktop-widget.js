@@ -143,17 +143,16 @@ export class DesktopWidget {
     // Keep the card just above the highest desktop window (desktop-icon
     // extensions cover the screen with one), or above the wallpaper.
     _restack() {
-        const desktop = global.get_window_actors().filter(actor =>
-            actor.get_parent() === global.window_group &&
-            actor.meta_window?.get_window_type() === Meta.WindowType.DESKTOP);
-        const children = global.window_group.get_children();
-        let below = Main.layoutManager._backgroundGroup;
-        for (const actor of desktop) {
-            if (children.indexOf(actor) > children.indexOf(below))
-                below = actor;
-        }
-        if (this._card.get_previous_sibling() !== below)
-            global.window_group.set_child_above_sibling(this._card, below);
+        const group = global.window_group;
+        const below = group.get_children().reverse().find(actor =>
+            actor instanceof Meta.BackgroundGroup ||
+            actor.meta_window?.get_window_type() === Meta.WindowType.DESKTOP) ?? null;
+        if (this._card.get_previous_sibling() === below)
+            return;
+        if (below)
+            group.set_child_above_sibling(this._card, below);
+        else
+            group.set_child_below_sibling(this._card, null);
     }
 
     // An actor must not be moved during allocation, so move it from idle.
@@ -169,7 +168,7 @@ export class DesktopWidget {
 
     _position() {
         const monitor = Main.layoutManager.primaryIndex;
-        if (monitor < 0)
+        if (monitor < 0 || !Main.layoutManager.primaryMonitor)
             return;
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const [, , width, height] = this._card.get_preferred_size();

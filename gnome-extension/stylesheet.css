@@ -148,6 +148,11 @@
     font-size: 0.9em;
 }
 
+.aiub-panel.aiub-desktop.aiub-compact {
+    padding: 10px;
+    spacing: 6px;
+}
+
 .aiub-desktop .aiub-tabs {
     padding-bottom: 6px;
 }
