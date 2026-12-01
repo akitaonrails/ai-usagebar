@@ -1,0 +1,200 @@
+#!/usr/bin/python3 -I
+"""Adapt an ai-usagebar widget reading to Xfce Generic Monitor output."""
+
+import contextlib
+import fcntl
+import html
+import json
+import os
+import re
+import selectors
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+TIMEOUT_SECS = 45
+MAX_WIDGET_BYTES = 256 * 1024
+MIN_PIPE_BYTES = 4096
+MAX_DOCUMENT_BYTES = 32 * 1024
+
+# Generic Monitor has no Waybar severity classes. Keep the theme's ordinary
+# label color for "low" and use the widget's default accents for plain text.
+CLASS_COLOR = {"mid": "#e5c07b", "high": "#d19a66", "critical": "#e06c75"}
+SYSTEM_DIRS = ("/usr/local/bin", "/usr/bin")
+TERMINALS = (("/usr/bin/xfce4-terminal", "--execute"),
+             ("/usr/bin/x-terminal-emulator", "-e"))
+
+# Genmon searches its protocol tags as raw substrings instead of parsing XML.
+# Preserve Pango's formatting tags and entities; escape everything else.
+PANGO_TAGS = "(?:span|b|big|i|s|sub|sup|small|tt|u)"
+PANGO_MARKUP = re.compile(
+    rf"""(?P<tag></{PANGO_TAGS}>|<{PANGO_TAGS}(?:\s+[a-zA-Z_][\w-]*=(?:"[^"<>]*"|'[^'<>]*'))*\s*/?>)"""
+    r"|&(?:amp|lt|gt|quot|apos|#[0-9]{1,7}|#x[0-9a-fA-F]{1,6});"
+)
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069"
+                     r"\ud800-\udfff\ufffe\uffff]")
+
+
+def pango_markup(value, *, plain=False):
+    pieces = []
+    end = 0
+    value = CONTROL.sub("", value)
+    for match in PANGO_MARKUP.finditer(value):
+        pieces.append(html.escape(value[end:match.start()], quote=False))
+        if not (plain and match["tag"]):
+            pieces.append(match[0])
+        end = match.end()
+    pieces.append(html.escape(value[end:], quote=False))
+    return "".join(pieces)
+
+
+def genmon_document(output, click=None, font="monospace", byte_limit=MIN_PIPE_BYTES):
+    def field(name):
+        value = output.get(name)
+        return value.strip() if isinstance(value, str) else ""
+
+    text = pango_markup(field("text")) or "⚠"
+    color = CLASS_COLOR.get(field("class"))
+    if color and "foreground=" not in text and "color=" not in text:
+        text = f'<span foreground="{color}">{text}</span>'
+    font = html.escape(CONTROL.sub("", font.strip())[:150] or "monospace")
+    tooltip = field("tooltip")
+    button = f"<txtclick>{click}</txtclick>" if click else ""
+
+    def document(label, body):
+        tip = f'<span font_desc="{font}">{body}</span>' if body else ""
+        return f"<txt> {label} </txt><tool>{tip}</tool>{button}"
+
+    def fits(doc):
+        return len(doc.encode("utf-8")) + 1 <= byte_limit  # trailing newline
+
+    full = document(text, pango_markup(tooltip))
+    if fits(full):
+        return full
+
+    # Prefer a full unstyled tooltip over truncating Pango mid-tag.
+    plain = document(text, pango_markup(tooltip, plain=True))
+    if fits(plain):
+        return plain
+    short = document(text, "Tooltip is too long for Generic Monitor.")
+    if fits(short):
+        return short
+    return "<txt> ⚠ </txt><tool>Output is too long for Generic Monitor.</tool>"
+
+
+def is_executable(path):
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def find_binary(name, override, dirs, isexec=is_executable):
+    """Resolve a binary independently of the PATH inherited from the panel."""
+    if override:
+        return override if os.path.isabs(override) and isexec(override) else None
+    return next((p for d in dirs if isexec(p := os.path.join(d, name))), None)
+
+
+def click_command(tui, terminal, isexec=is_executable):
+    if not tui:
+        return None
+    if terminal:
+        try:
+            argv = shlex.split(terminal)
+        except ValueError:
+            return None
+        if not argv or not os.path.isabs(argv[0]) or not isexec(argv[0]):
+            return None
+    else:
+        argv = next((args for args in TERMINALS if isexec(args[0])), None)
+        if not argv:
+            return None
+    # xfce_spawn_command_line parses argv via GLib. Quoting handles spaces;
+    # reject characters that would conflict with Genmon's outer raw tags.
+    command = shlex.join([*argv, tui])
+    return command if not any(ch in command for ch in "<>\n\r\0") else None
+
+
+class OutputTooLarge(ValueError):
+    pass
+
+
+def read_widget(argv, env, timeout=TIMEOUT_SECS):
+    """Read one bounded reply. Never forward arbitrary widget stderr."""
+    data = bytearray()
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, start_new_session=True) as proc:
+        try:
+            with selectors.DefaultSelector() as ready:
+                ready.register(proc.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    chunk = os.read(proc.stdout.fileno(), 16 * 1024)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > MAX_WIDGET_BYTES:
+                        raise OutputTooLarge()
+            status = proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except (subprocess.TimeoutExpired, OutputTooLarge, OSError):
+            # The child owns this session, so its provider helpers cannot
+            # keep our output pipe open after a failed/aborted refresh.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            raise
+    if status:
+        raise subprocess.CalledProcessError(status, argv)
+    return json.loads(data.decode("utf-8"))
+
+
+def run(argv, env, byte_limit=MIN_PIPE_BYTES):
+    home = env.get("HOME", "")
+    dirs = SYSTEM_DIRS
+    if os.path.isabs(home):
+        dirs = (os.path.join(home, ".local", "bin"), os.path.join(home, ".cargo", "bin"), *dirs)
+    binary = find_binary("ai-usagebar", env.get("AI_USAGEBAR_BIN"), dirs)
+    tui = find_binary("ai-usagebar-tui", env.get("AI_USAGEBAR_TUI_BIN"), dirs)
+    click = click_command(tui, env.get("AI_USAGEBAR_TERMINAL"))
+    font = env.get("AI_USAGEBAR_XFCE_FONT", "monospace")
+
+    if not binary:
+        message = "ai-usagebar not found. Install it or set AI_USAGEBAR_BIN to its absolute path."
+    elif any(arg.partition("=")[0] == "--watch" for arg in argv):
+        message = "Use Generic Monitor's refresh period instead of --watch."
+    else:
+        try:
+            output = read_widget([binary, "--json", *argv], env)
+            if not isinstance(output, dict) or not isinstance(output.get("text"), str):
+                raise ValueError("not a widget reading")
+        except subprocess.TimeoutExpired:
+            message = f"ai-usagebar did not answer in {TIMEOUT_SECS}s."
+        except OutputTooLarge:
+            message = "ai-usagebar output is too large."
+        except (subprocess.CalledProcessError, OSError, ValueError, RecursionError):
+            message = "Could not read ai-usagebar. Verify the widget flags in a terminal."
+        else:
+            return genmon_document(output, click, font, byte_limit)
+
+    return genmon_document({"text": "⚠", "tooltip": message, "class": "critical"},
+                           click, font, byte_limit)
+
+
+def main():
+    # Genmon waits for its child before reading the pipe. A document larger
+    # than the actual pipe capacity would stall the panel indefinitely.
+    try:
+        pipe_bytes = fcntl.fcntl(sys.stdout.fileno(), fcntl.F_GETPIPE_SZ)
+    except (AttributeError, OSError):
+        pipe_bytes = MIN_PIPE_BYTES
+    try:
+        doc = run(sys.argv[1:], os.environ, min(pipe_bytes, MAX_DOCUMENT_BYTES))
+    except Exception:
+        doc = "<txt> ⚠ </txt><tool>Could not render the ai-usagebar widget.</tool>"
+    sys.stdout.buffer.write((doc + "\n").encode("utf-8"))
+
+
+if __name__ == "__main__":
+    main()

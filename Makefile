@@ -10,7 +10,7 @@ PLASMOID_DIR = $(abspath $(DESTDIR)$(PREFIX))/share/plasma/plasmoids/$(PLASMOID_
 
 .PHONY: build install uninstall install-plasmoid uninstall-plasmoid \
 	plasmoid-i18n kde-i18n-test \
-	test desktop-test plugin-test omarchy-visual-test mint-test mint-runtime-test \
+	test desktop-test plugin-test omarchy-visual-test mint-test mint-runtime-test xfce-test \
 	macos-app macos-app-dist \
 	qml-lint qml-test mjs-probe smoke clippy fmt clean
 
@@ -81,6 +81,7 @@ test:
 	$(MAKE) desktop-test
 	$(MAKE) plugin-test
 	$(MAKE) mint-test
+	$(MAKE) xfce-test
 	$(MAKE) macos-package-test
 	$(MAKE) wsl-recipe-test
 
@@ -159,6 +160,11 @@ omarchy-visual-test:
 
 mint-test:
 	PYTHONPATH=linux-mint python3 -m unittest discover -s linux-mint -p 'test_tray_model.py'
+
+xfce-test:
+	@if [ "$$(uname -s)" = Linux ]; then \
+		python3 -m unittest discover -s xfce -p 'test_genmon.py'; \
+	fi
 
 mint-runtime-test:
 	PYTHONPATH=linux-mint /usr/bin/python3 -m unittest discover -s linux-mint -p 'test_tray_runtime.py'

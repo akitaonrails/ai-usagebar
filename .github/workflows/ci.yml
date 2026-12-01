@@ -76,6 +76,9 @@ jobs:
       - name: Test Linux Mint tray model
         run: make mint-test
 
+      - name: Test XFCE Generic Monitor adapter
+        run: make xfce-test
+
       - name: Test Linux Mint GTK and IPC regressions
         run: |
           sudo apt-get update -qq

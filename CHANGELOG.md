@@ -42,6 +42,11 @@
   status messages follow Plasma's language. Install GNU gettext before
   building the plasmoid to include translations.
 
+- **XFCE panel frontend** (`xfce/`). `ai-usagebar-genmon` adapts the widget's
+  JSON output to the Generic Monitor plugin: the panel shows the widget
+  label and a monospace tooltip, and can open the TUI on click. The installer
+  copies the adapter only; add the monitor in the XFCE panel's settings.
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed
