@@ -35,7 +35,7 @@ shows the report's `Session` and `Weekly` headings with one row per pool, and
 the **top bar** draws one segment per pool per window — see [Two-pool vendors](#two-pool-vendors).
 Quota is read locally first, from the app, IDE or an interactive `agy`
 session. If there is no local server or its `agy` session cannot be queried,
-the binary can use the saved sign-in via `agy` or the Cloud Code API. A
+the binary can use the saved sign-in via `agy`. A
 running product that is signed out reports that error instead. See the
 [modern GNOME extension notes](../gnome-extension/README.md#vendor-scope)
 for the shared fallback behavior.

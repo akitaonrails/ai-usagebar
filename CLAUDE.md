@@ -297,14 +297,16 @@ vendor's response shape drifts:
   OAuth session Antigravity saved in the OS keyring or the CLI file
   `~/.gemini/antigravity-cli/antigravity-oauth-token` (`credential.rs`:
   Credential Manager on Windows, `security` on macOS, `secret-tool` on
-  Linux; read-only) and asks the Cloud Code API (`cloud.rs`) for the same
-  quota summary. Before Google it asks `agy` itself when `agy` is installed:
+  Linux; read-only) to bind the fallback reading to the correct sign-in.
+  It asks `agy` itself when `agy` is installed:
   `agy -p "/quota" --output-format json` (`agy.rs`) is the reading `agy`'s own
   Models & Quota page shows, which the Cloud Code request cannot reproduce for
   an `agy` account (#450); it starts a process, so it runs at most every
   `agy::QUOTA_INTERVAL`, and when it gives no reading its last one is kept,
   stale, rather than replaced by the Cloud Code figure (`kept_agy_reading`).
-  A refreshed token goes to the vendor cache's
+  The Cloud Code API (`cloud.rs`) is only contacted when
+  `[antigravity] oauth_fallback = true`; named status-line entries never
+  use it, even for plan names. A refreshed token goes to the vendor cache's
   `oauth.json`, keyed by a fingerprint of the refresh token, never back to
   the keyring. The OAuth client that refresh needs is config-only.
   Tests must never probe `/proc`, `lsof`, the keyring, the CLI token file, Google or the wall

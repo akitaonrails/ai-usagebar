@@ -151,8 +151,7 @@ time. When none is found, or a running `agy` cannot be queried, it falls back
 to the Google session Antigravity saved at sign-in (the login Keychain, or the
 `agy` CLI's token file): it asks `agy -p "/quota"` first when `agy` is
 installed, keeps `agy`'s last reading (marked stale) when `agy` does not
-answer, and asks the Cloud Code API only when there is no `agy` reading to
-keep.
+answer. Direct Cloud Code requests are disabled by default.
 
 ## Requirements
 

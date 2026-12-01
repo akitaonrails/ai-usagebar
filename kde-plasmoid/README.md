@@ -30,17 +30,16 @@ One caveat worth knowing before you put a vendor in the scroll ring:
   session). When no local server is found, or a running `agy` cannot be
   queried, the binary falls back to the Google session Antigravity saved at
   sign-in: it asks `agy -p "/quota"` first when `agy` is installed, keeps
-  `agy`'s last reading (marked stale) when `agy` does not answer, and asks
-  the Cloud Code API only when there is no `agy` reading to keep. With no
-  saved session either, the entry reports an error and its tab is marked.
+  `agy`'s last reading (marked stale) when `agy` does not answer. Direct
+  Cloud Code requests are disabled by default. With no usable reading,
+  the entry reports an error and its tab is marked.
   That is correct, not a failure of the widget.
 
   With the
   [`agy` status-line integration](../README.md#multiple-antigravity-cli-accounts-macos-and-linux)
   set up, each account gets its own tab. Those tabs are refreshed only by a
-  local product or by `agy` signed in as that account; quota is never taken
-  from the Cloud Code API on that path (only the plan name may be looked up
-  there), and the status-line snapshot stands when neither answers.
+  local product or by `agy` signed in as that account. That path never
+  contacts Cloud Code, and the status-line snapshot stands when neither answers.
 
 ## Requirements
 

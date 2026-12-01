@@ -464,8 +464,7 @@ async fn orcarouter_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
 
 /// Antigravity authenticates through whichever local product is running (the
 /// 2.0 app, the `agy` CLI, or the IDE) — there is no API key to resolve. With
-/// none running, the Google session it saved is used instead; the config only
-/// supplies the OAuth client that session is refreshed with.
+/// none running, the CLI can provide quota. Direct Google OAuth is opt-in.
 async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
     let client = http_client()?;
     let cache = vendor_cache(cli, "antigravity")?;
@@ -473,13 +472,14 @@ async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> 
         config.antigravity.oauth_client_id.as_deref(),
         config.antigravity.oauth_client_secret.as_deref(),
     );
-    let outcome = match antigravity::fetch_snapshot(
+    let outcome = match antigravity::fetch::fetch_snapshot_with_policy(
         &client,
         &cache,
         DEFAULT_TTL,
         oauth.as_ref(),
         config.antigravity.agy_binary.as_deref(),
         config.antigravity.ide_language_server,
+        config.antigravity.oauth_fallback,
     )
     .await
     {

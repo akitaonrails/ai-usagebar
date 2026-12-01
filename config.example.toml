@@ -602,9 +602,7 @@ enabled = false
 enabled = false
 # With no local product — or when `agy` cannot supply its CSRF token — quota
 # comes from `agy` itself when it is installed (`agy -p "/quota"`, at most every
-# two minutes), and otherwise from Google's Cloud Code API using the session
-# Antigravity saved in the OS keyring or in
-# `~/.gemini/antigravity-cli/antigravity-oauth-token`.
+# two minutes). Otherwise the last usable reading is shown as stale.
 # By default `agy` is discovered on PATH and in ~/.local/bin. Pin the exact
 # executable when the refresh process must not trust the ambient PATH:
 # agy_binary = "~/.local/bin/agy"
@@ -620,6 +618,15 @@ enabled = false
 # effect on Windows, where the IDE's server cannot be told apart on disk.
 # Default: true.
 # ide_language_server = false
+# Set to true to opt in to falling back to Google's Cloud Code API using the
+# saved OAuth session (`cloudcode-pa.googleapis.com` and OAuth token refresh)
+# when no local source answers. Disabled by default so only local/official
+# sources are used (status line, loopback `language_server` RPC, and
+# `agy -p "/quota"`). When disabled and no local source answers, the last
+# cached reading is kept stale if available. Google restricts direct use of
+# these credentials in third-party software. Leave disabled unless your
+# agreement with Google expressly permits it. Default: false.
+# oauth_fallback = false
 
 # Cursor. No API key: usage is read from the session token the Cursor IDE
 # already wrote to its own local state database after you signed in there —
