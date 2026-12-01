@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Fixed
+
+- **macOS menu bar honors `[openai] show_default_account`.** The setting
+  arrived with Codex account switching (#246), but the menu bar kept listing
+  the unnamed Codex entry beside the named ones. After a switch that entry is
+  the active login, so it appeared twice in the provider menu and the vendor
+  cycle, and Overview fetched it twice. With named accounts and the setting at
+  `false`, the entry is now left out, as in the TUI and the report (#697).
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed

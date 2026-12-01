@@ -1490,7 +1490,10 @@ func testCodexAccounts() {
             enabled: enabled, configured: configured, needsCredential: true, env: "", login: "codex login")]
     }
     let ready = catalog(enabled: true, configured: true)
-    let entries = vendorEntries(active: "overview", catalog: ready, codexLabels: { labels })
+    // `[openai] show_default_account` comes from the test, never from the real config.
+    let unset: (String) -> String? = { _ in nil }
+    let entries = vendorEntries(active: "overview", catalog: ready, codexLabels: { labels },
+                                showDefaultSetting: unset)
     let ids = entries.map { $0.id }
     assertEqual(ids, ["openai", "openai@work", "openai@personal"], "selector includes default and named Codex accounts")
     assertEqual(entries.map { $0.name }, ["Codex", "Codex · work", "Codex · personal"], "names come from catalog")
@@ -1499,6 +1502,15 @@ func testCodexAccounts() {
                 ["openai@work", "openai@personal"], "named accounts need no default login")
     assertEqual(vendorEntries(active: "openai", catalog: catalog(enabled: true, configured: false),
                              codexLabels: { [] }).map { $0.id }, ["openai"], "active default remains visible")
+    // `show_default_account = false` leaves the unnamed entry out once there are
+    // named accounts, as Rust's tabs do, and is ignored without them (#697).
+    let hidden: (String) -> String? = { $0 == "openai" ? "false" : nil }
+    assertEqual(vendorEntries(active: "overview", catalog: ready, codexLabels: { labels },
+                              showDefaultSetting: hidden).map { $0.id },
+                ["openai@work", "openai@personal"], "show_default_account = false hides the default Codex entry")
+    assertEqual(vendorEntries(active: "overview", catalog: ready, codexLabels: { [] },
+                              showDefaultSetting: hidden).map { $0.id },
+                ["openai"], "show_default_account = false is ignored without named Codex accounts")
     let disabled = catalog(enabled: false, configured: true)
     assertEqual(vendorEntries(active: "openai@work", catalog: disabled, codexLabels: { labels }).count,
                 0, "disabled Codex exposes no accounts")
