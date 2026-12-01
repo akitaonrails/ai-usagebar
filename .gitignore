@@ -34,6 +34,10 @@ gnome-extension-legacy/schemas/gschemas.compiled
 # via kde-plasmoid/sync-provider-icons.sh (or make install-plasmoid). Not duplicated in git.
 kde-plasmoid/package/contents/icons/providers
 
+# KDE plasmoid translations — compiled from kde-plasmoid/po/*.po by
+# kde-plasmoid/build-translations.sh (or make install-plasmoid), never tracked.
+kde-plasmoid/package/contents/locale
+
 # Compiled macOS menu bar app (built by macos/build.sh)
 macos/ai-usagebar-menubar
 macos/__pycache__/

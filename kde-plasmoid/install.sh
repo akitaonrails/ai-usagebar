@@ -18,6 +18,13 @@ fi
 # git tree does not ship a second copy (see sync-provider-icons.sh).
 "$HERE/sync-provider-icons.sh"
 
+# The .mo catalogs are generated, not tracked. Build them first so a dev install
+# shows translations too; gettext is optional, so a missing msgfmt is a warning
+# here and never a reason to abort the install.
+if ! "$HERE/build-translations.sh"; then
+    echo "⚠ translations not built — install gettext" >&2
+fi
+
 echo "› Linking $DEST → $SRC"
 mkdir -p "$(dirname "$DEST")"
 rm -rf -- "$DEST"
