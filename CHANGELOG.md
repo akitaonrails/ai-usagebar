@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- **GNOME: an optional desktop widget.** The GNOME Shell 45–51 extension can
+  show usage on the desktop of the primary monitor, with the click menu's
+  provider tabs, header and metric rows in a denser card. Off by default; the
+  corner, margins, providers and detail rows are set in preferences.
+
 ## [1.55.2] — 2026-11-27
 
 ### Fixed

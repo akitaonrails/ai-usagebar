@@ -134,3 +134,32 @@
     font-size: 0.8em;
     color: #8b93a1;
 }
+
+/* Desktop widget: the menu gets its background from the Shell theme, the
+ * desktop has none, so the card brings its own. It is also denser than the
+ * menu, because it stays on screen. */
+.aiub-panel.aiub-desktop {
+    width: 280px;
+    background-color: rgba(24, 24, 28, 0.82);
+    color: #f2f2f2;
+    border-radius: 16px;
+    padding: 14px;
+    spacing: 10px;
+    font-size: 0.9em;
+}
+
+.aiub-desktop .aiub-tabs {
+    padding-bottom: 6px;
+}
+
+.aiub-desktop .aiub-tab {
+    padding: 2px 8px;
+}
+
+.aiub-desktop .aiub-body {
+    spacing: 12px;
+}
+
+.aiub-desktop .aiub-metric {
+    spacing: 5px;
+}
