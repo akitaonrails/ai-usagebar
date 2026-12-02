@@ -54,10 +54,13 @@ pub fn project(body: &Value, spec: &CustomProviderConfig) -> Result<CustomSnapsh
 
 fn project_metric(body: &Value, id: &str, spec: &CustomMetricSpec) -> Result<CustomMetric> {
     let (pct, footnote) = match (&spec.percent, &spec.used, &spec.limit) {
-        (Some(pointer), _, _) => (clamp_pct(read_number(body, id, pointer)?), String::new()),
+        (Some(pointer), _, _) => (
+            clamp_pct(read_scaled(body, id, pointer, spec.scale)?),
+            String::new(),
+        ),
         (None, Some(used_ptr), Some(limit_ptr)) => {
-            let used = read_number(body, id, used_ptr)?;
-            let limit = read_number(body, id, limit_ptr)?;
+            let used = read_scaled(body, id, used_ptr, spec.scale)?;
+            let limit = read_scaled(body, id, limit_ptr, spec.scale)?;
             if limit <= 0.0 {
                 return Err(AppError::Schema(format!(
                     "custom {id}: {limit_ptr} must be greater than zero"
@@ -94,12 +97,10 @@ fn project_metric(body: &Value, id: &str, spec: &CustomMetricSpec) -> Result<Cus
 }
 
 fn project_text(body: &Value, id: &str, spec: &CustomTextSpec) -> Result<CustomText> {
-    let value = match spec.currency.as_deref() {
-        Some(currency) => {
-            let amount = read_number(body, id, &spec.value)?;
-            money(amount, currency)
-        }
-        None => match lookup(body, id, &spec.value)? {
+    let value = match (spec.currency.as_deref(), spec.scale) {
+        (Some(currency), scale) => money(read_scaled(body, id, &spec.value, scale)?, currency),
+        (None, Some(_)) => format_number(read_scaled(body, id, &spec.value, spec.scale)?),
+        (None, None) => match lookup(body, id, &spec.value)? {
             Value::String(s) => clean(s),
             Value::Number(n) => format_json_number(n, id, &spec.value)?,
             Value::Bool(b) => b.to_string(),
@@ -164,6 +165,18 @@ fn read_number(body: &Value, id: &str, pointer: &str) -> Result<f64> {
         }),
         other => Err(wrong_type(id, pointer, "a number", other)),
     }
+}
+
+/// [`read_number`] in the unit the user asked for. The product is checked
+/// again because two finite numbers can still overflow.
+fn read_scaled(body: &Value, id: &str, pointer: &str, scale: Option<f64>) -> Result<f64> {
+    let scaled = read_number(body, id, pointer)? * scale.unwrap_or(1.0);
+    if !scaled.is_finite() {
+        return Err(AppError::Schema(format!(
+            "custom {id}: {pointer} is too large for its `scale`"
+        )));
+    }
+    Ok(scaled)
 }
 
 /// `str::parse::<f64>` accepts "inf", "nan" and "infinity"; a quota is none
@@ -470,11 +483,13 @@ mod tests {
                 label: "Spend".into(),
                 value: "/spend".into(),
                 currency: Some("USD".into()),
+                ..CustomTextSpec::default()
             },
             CustomTextSpec {
                 label: "Cost String".into(),
                 value: "/cost_str".into(),
                 currency: Some("EUR".into()),
+                ..CustomTextSpec::default()
             },
             text("Plain", "/plain"),
         ];
@@ -499,6 +514,68 @@ mod tests {
                 .contains("/spend is a string that does not hold a number"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn scale_converts_used_and_limit_without_moving_the_percentage() {
+        let mut metric_spec = metric("Key limit", "/used", "/limit");
+        metric_spec.scale = Some(0.000_002);
+        let body = json!({"used": 20_000_000, "limit": 80_000_000});
+
+        let plain = only_metric(&spec(vec![metric_spec.clone()], vec![]), &body);
+        assert_eq!((plain.pct, plain.footnote.as_str()), (25, "40 of 160"));
+
+        metric_spec.currency = Some("USD".into());
+        let money = only_metric(&spec(vec![metric_spec], vec![]), &body);
+        assert_eq!(
+            (money.pct, money.footnote.as_str()),
+            (25, "$40.00 of $160.00")
+        );
+    }
+
+    #[test]
+    fn scale_turns_a_fraction_into_a_percentage() {
+        let mut metric_spec = pct_metric("Quota", "/fraction");
+        metric_spec.scale = Some(100.0);
+        let m = only_metric(&spec(vec![metric_spec], vec![]), &json!({"fraction": 0.71}));
+        assert_eq!(m.pct, 71);
+    }
+
+    #[test]
+    fn scale_converts_text_values_and_requires_a_number() {
+        let scaled = |currency: Option<&str>| CustomTextSpec {
+            scale: Some(0.01),
+            currency: currency.map(Into::into),
+            ..text("Balance", "/cents")
+        };
+        let provider_spec = spec(
+            vec![],
+            vec![
+                scaled(Some("USD")),
+                CustomTextSpec {
+                    label: "Plain".into(),
+                    ..scaled(None)
+                },
+            ],
+        );
+        let snap = project(&json!({"cents": 1250}), &provider_spec).unwrap();
+        let values: Vec<&str> = snap.texts.iter().map(|t| t.value.as_str()).collect();
+        assert_eq!(values, ["$12.50", "12.5"]);
+
+        let err = project(&json!({"cents": true}), &provider_spec).unwrap_err();
+        assert!(err.to_string().contains("/cents is a boolean"), "{err}");
+    }
+
+    #[test]
+    fn a_scaled_value_that_overflows_is_a_schema_error() {
+        let mut metric_spec = metric("Spend", "/used", "/limit");
+        metric_spec.scale = Some(1e300);
+        let err = project(
+            &json!({"used": 1e300, "limit": 1}),
+            &spec(vec![metric_spec], vec![]),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("/used"), "{err}");
     }
 
     #[test]
