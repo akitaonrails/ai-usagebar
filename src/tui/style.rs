@@ -6,50 +6,9 @@ use ratatui_bubbletea_theme::{BubbleTheme, Palette, Symbols};
 use crate::pacing::PaceSeverity;
 use crate::theme::Theme;
 
-/// Use Omarchy's resolver so custom themes inherit the same aliases and
-/// derived colors as the terminal. Older installations use the TOML reader.
+/// Resolve only the TUI's colors from Omarchy's current palette.
 pub fn active_theme() -> Theme {
-    let Some(path) = crate::theme::omarchy_theme_path() else {
-        return Theme::default();
-    };
-    let mut theme = Theme::default().merged_with_omarchy_file(&path);
-    let Ok(output) = std::process::Command::new("omarchy-theme-color")
-        .arg("--file")
-        .arg(path)
-        .arg("--all")
-        .output()
-    else {
-        return theme;
-    };
-    if output.status.success() {
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let Some((key, value)) = line.split_once('\t') else {
-                continue;
-            };
-            let slot = match key {
-                "accent" => &mut theme.blue,
-                "foreground" => &mut theme.fg,
-                "muted" => &mut theme.dim,
-                "selection" => &mut theme.bar_empty,
-                "green" => &mut theme.green,
-                "yellow" => &mut theme.yellow,
-                "orange" => &mut theme.orange,
-                "red" => &mut theme.red,
-                _ => continue,
-            };
-            if color(value).is_some() {
-                value.clone_into(slot);
-            }
-        }
-    }
-    theme
-}
-
-// Omarchy can replace the active directory while preserving file timestamps.
-pub fn active_theme_stamp() -> Option<(String, bool)> {
-    let path = crate::theme::omarchy_theme_path()?;
-    let contents = crate::theme::read_omarchy_text(&path)?;
-    Some((contents, path.with_file_name("light.mode").is_file()))
+    crate::theme::active_tui_theme()
 }
 
 /// Build a Charm/Bubble Tea-style theme while preserving this app's configured

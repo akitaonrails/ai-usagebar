@@ -20,7 +20,7 @@ use ai_usagebar::tui::app::{
     ANTHROPIC_REFRESH_STAGGER, App, FooterAction, Freshness, REFRESH_INTERVAL, TabId, TabState,
     all_tabs_with_desktop, refresh_one, refresh_stagger, tabs_with_desktop,
 };
-use ai_usagebar::tui::style::{active_theme, active_theme_stamp};
+use ai_usagebar::tui::style::active_theme;
 use ai_usagebar::tui::view::draw;
 use ai_usagebar::vendor::HTTP_CLIENT_TIMEOUT;
 use ratatui::Terminal;
@@ -313,7 +313,6 @@ where
     let mut config_poll = tokio::time::interval(CONFIG_POLL_INTERVAL);
     config_poll.tick().await; // consume the immediate tick.
     let mut last_config_stamp = config_stamp();
-    let mut last_theme_stamp = active_theme_stamp();
 
     loop {
         terminal.draw(|f| draw(f, app))?;
@@ -343,11 +342,7 @@ where
             // Hot-reload config.toml when it changes on disk (external editor,
             // `ai-usagebar account add`, etc.), preserving the current tab.
             _ = config_poll.tick() => {
-                let theme_stamp = active_theme_stamp();
-                if theme_stamp != last_theme_stamp {
-                    app.theme = active_theme();
-                    last_theme_stamp = theme_stamp;
-                }
+                app.theme = active_theme();
                 let now = config_stamp();
                 if now != last_config_stamp
                     && reload_config(app, config, client, &tx, false)
