@@ -7,6 +7,15 @@
   An explicit `[copilot] gh_binary` still pins the only executable tried
   (#708).
 
+- **macOS: the System theme follows the OS again after Light or Dark (#709).**
+  Picking an explicit theme pinned the popover window's appearance, and the
+  page then read that pin back as the OS preference, so switching to System
+  kept the last choice. System now unpins the window.
+
+- **Linux tray: System follows the desktop theme again after a manual choice.**
+  The popover no longer feeds its own color preference back into GTK when
+  switching from Light or Dark to System.
+
 ### Changed
 
 - The TUI follows live Omarchy palette changes and keeps the active provider

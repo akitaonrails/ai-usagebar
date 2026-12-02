@@ -72,6 +72,7 @@ import {
   metricCount,
   sendCommand,
   resolvedTheme,
+  themeCommand,
   emptyPayload,
   pace,
   paceText,
@@ -1854,6 +1855,28 @@ assert.equal(resolvedTheme('light'), 'light');
 }
 // without a window, "system" resolves to light
 assert.equal(resolvedTheme('system'), 'light');
+
+// --- themeCommand ---------------------------------------------
+// The macOS host pins the window's appearance to `theme`, and WKWebView reads
+// prefers-color-scheme from that window. Once pinned, "system" resolved to the
+// pin forever, so System must say so and let the host unpin.
+{
+  let received;
+  globalThis.window = {
+    matchMedia: () => ({ matches: true }),
+    ipc: { postMessage: (json) => { received = JSON.parse(json); } },
+  };
+  try {
+    assert.deepEqual(themeCommand('light'), { theme: 'light', system: false });
+    assert.deepEqual(themeCommand('dark'), { theme: 'dark', system: false });
+    assert.deepEqual(themeCommand('system'), { theme: 'dark', system: true });
+    assert.deepEqual(themeCommand('bogus'), { theme: 'dark', system: true });
+    sendCommand('resize', { ...themeCommand('system'), style: 'classic' });
+    assert.deepEqual(received, { cmd: 'resize', theme: 'dark', system: true, style: 'classic' });
+  } finally {
+    delete globalThis.window;
+  }
+}
 
 {
   const layout = emptyLayout();

@@ -7,6 +7,9 @@ own look — on macOS, one provider at a time behind tabs of logos and values,
 over AppKit glass). Both draw the same provider card: metrics, reset times,
 pace notes, the reset popover, the row menu and account switching.
 
+**Settings → Appearance → Theme** applies to both styles. **System** follows
+macOS appearance changes; **Light** and **Dark** keep the selected appearance.
+
 Install **AI Usage.app** in `/Applications` from the macOS release archive; see
 [INSTALL.md](INSTALL.md) for release and source-build instructions. Its stable
 bundle identity lets menu-bar managers recognize the app, including Hidden Bar

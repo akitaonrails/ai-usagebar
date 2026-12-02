@@ -107,6 +107,8 @@ enum WorkerCmd {
 enum Theme {
     Light,
     Dark,
+    /// No pin: the window, and so WKWebView's prefers-color-scheme, follows the OS.
+    System,
 }
 
 /// Cache key for the native provider-logo image; only visible strip inputs matter.
@@ -131,6 +133,18 @@ impl Theme {
             "light" => Some(Self::Light),
             "dark" => Some(Self::Dark),
             _ => None,
+        }
+    }
+
+    /// The appearance a resize command asks for. System never pins the scheme
+    /// the page resolved: WKWebView reads prefers-color-scheme from this
+    /// window, so a pin left by Light or Dark would answer for the OS forever (#709).
+    fn from_resize(value: &Value) -> Option<Self> {
+        let theme = Self::parse(value.get("theme")?.as_str()?)?;
+        if value.get("system").and_then(Value::as_bool) == Some(true) {
+            Some(Self::System)
+        } else {
+            Some(theme)
         }
     }
 }
@@ -178,7 +192,6 @@ struct TrayState {
     popover_height: f64,
     /// `[tray] width`; `None` is each style's own width.
     popover_width: Option<u16>,
-    theme: Theme,
     /// Last style the page reported; the AppKit material view shows only for `Native`.
     style: PopoverStyle,
     /// The AppKit material behind WKWebView, hidden while the style is Classic.
@@ -274,7 +287,6 @@ fn run_loop() -> Result<(), String> {
     let menu_bar_look = MenuBarLook::from_style(config.tray.menu_bar_style.as_deref());
     let tray = build_tray()?;
 
-    let theme = Theme::Light;
     let webview = build_webview(&window, proxy.clone()).ok();
     // #249: when the WKWebView could not be built there is no popover, and an
     // accessory app shows no app menu — attach the emergency menu so the status
@@ -306,7 +318,6 @@ fn run_loop() -> Result<(), String> {
         last_anchor: None,
         popover_height: WINDOW_HEIGHT,
         popover_width: config.tray.width,
-        theme,
         style: PopoverStyle::Classic,
         native_background,
         facts,
@@ -1343,12 +1354,10 @@ fn handle_ipc(state: &mut TrayState, body: &str, control_flow: &mut ControlFlow)
     }
 }
 
+/// `{"cmd":"resize","height":<logical px>,"theme":"light"|"dark","system":bool,"style":…}`.
+/// `system: true` unpins the window appearance; see [`Theme::from_resize`].
 fn handle_resize(state: &mut TrayState, value: &Value) {
-    if let Some(theme) = value
-        .get("theme")
-        .and_then(Value::as_str)
-        .and_then(Theme::parse)
-    {
+    if let Some(theme) = Theme::from_resize(value) {
         apply_theme(state, theme);
     }
     let mut resize = false;
@@ -1393,21 +1402,21 @@ fn resize_popover(state: &TrayState) {
     }
 }
 
-fn apply_theme(state: &mut TrayState, theme: Theme) {
-    state.theme = theme;
+fn apply_theme(state: &TrayState, theme: Theme) {
     let ptr = state.window.ns_window() as *mut NSWindow;
     if let Some(window) = unsafe { ptr.as_ref() } {
         // SAFETY: AppKit exports these immutable appearance names for the
         // lifetime of the process.
         let name = unsafe {
             match theme {
-                Theme::Light => NSAppearanceNameAqua,
-                Theme::Dark => NSAppearanceNameDarkAqua,
+                Theme::Light => Some(NSAppearanceNameAqua),
+                Theme::Dark => Some(NSAppearanceNameDarkAqua),
+                Theme::System => None,
             }
         };
-        if let Some(appearance) = NSAppearance::appearanceNamed(name) {
-            window.setAppearance(Some(&appearance));
-        }
+        // `None` clears the pin, so the window inherits the OS appearance.
+        let appearance = name.and_then(NSAppearance::appearanceNamed);
+        window.setAppearance(appearance.as_deref());
     }
 }
 
@@ -2307,5 +2316,34 @@ mod account_switch_tests {
         assert!(!account_switch_allowed(&accounts, "anthropic", "two"));
         accounts[0].switching = true;
         assert!(!account_switch_allowed(&accounts, DESKTOP_VENDOR, "two"));
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+
+    #[test]
+    fn an_explicit_theme_pins_the_window_appearance() {
+        let light = json!({"cmd": "resize", "theme": "light", "system": false});
+        let dark = json!({"cmd": "resize", "theme": "dark"});
+        assert!(Theme::from_resize(&light) == Some(Theme::Light));
+        assert!(Theme::from_resize(&dark) == Some(Theme::Dark));
+    }
+
+    #[test]
+    fn the_system_theme_unpins_whatever_the_page_resolved() {
+        // ASSERT: the resolved scheme is ignored. WKWebView reads it from the
+        // pinned window, so a pin left from Light resolves System to light.
+        for resolved in ["light", "dark"] {
+            let value = json!({"cmd": "resize", "theme": resolved, "system": true});
+            assert!(Theme::from_resize(&value) == Some(Theme::System));
+        }
+    }
+
+    #[test]
+    fn a_resize_without_a_theme_leaves_the_appearance_alone() {
+        assert!(Theme::from_resize(&json!({"cmd": "resize", "height": 400})).is_none());
+        assert!(Theme::from_resize(&json!({"theme": "sepia", "system": false})).is_none());
     }
 }
