@@ -532,6 +532,7 @@ label = "Requests"
 used = "/usage/requests/used"    # numbers or numeric strings
 limit = "/usage/requests/limit"  # or percent = "/usage/pct" instead of used + limit
 currency = "USD"                 # optional; formats used and limit as money
+# scale = 0.01                   # optional; multiplies the numbers read, e.g. cents to dollars
 resets_at = "/usage/requests/reset_at"   # RFC 3339, epoch seconds or epoch ms
 window_secs = 86400              # window length; reported as `window_secs` for pacing
 
@@ -539,12 +540,15 @@ window_secs = 86400              # window length; reported as `window_secs` for 
 label = "Balance"
 value = "/balance"               # string, number or boolean
 currency = "USD"                 # optional; when set, value must be numeric
+# scale = 0.01                   # optional; same as above, and value must be numeric
 ```
 
 Each metric renders as a meter with the usual severity colours; texts render
 as one-line rows. `currency` accepts a three-letter uppercase code. Known
 currencies use their symbol; other codes follow the amount (for example,
 `3.50 SEK`). A metric cannot combine `currency` with a ready-made `percent`.
+`scale` converts the numbers a row reads; see
+[Converting units with `scale`](#converting-units-with-scale).
 `brand` lets supporting frontends, currently the Omarchy
 widget, draw a built-in vendor's mark for the custom entry; omit it to keep the
 `short_name` tag. The cache under `<cache>/ai-usagebar/custom/<id>` holds the
@@ -559,6 +563,71 @@ requests; no scripting. Custom providers appear in the TUI, in `usage --json`,
 and in every frontend that reads `usage --json`, but not in the Waybar
 widget's `--vendor` list, the TUI Settings overlay, `[ui] primary`, or the
 `vendors` catalog.
+
+#### Converting units with `scale`
+
+A custom row shows the number the API sent. That is wrong to read when the API
+counts in something other than the unit you think in: cents, internal quota
+units, or a percentage written as a fraction. `currency` does not help there,
+because it only adds the symbol and two decimals: 1250 cents with
+`currency = "USD"` reads `$1250.00`. `scale` multiplies the number first.
+
+| The API sends | Row settings | Without `scale` | With `scale` |
+|-|-|-|-|
+| `1250` (cents) | `currency = "USD"`, `scale = 0.01` | `$1250.00` | `$12.50` |
+| `0.71` (a fraction) | `percent = "/fraction"`, `scale = 100` | 1% | 71% |
+| `42397597` (tokens) | a text row, `scale = 0.000001` | `42397597` | `42.4` |
+
+For example, a balance in cents:
+
+```toml
+[[custom.texts]]
+label = "Balance"
+value = "/balance_cents"
+currency = "USD"
+scale = 0.01
+```
+
+**Example: a [new-api](https://github.com/QuantumNous/new-api) gateway.** It
+reports a key's quota in internal units. The server publishes how many make one
+US dollar as `quota_per_unit` in `/api/status`, 500,000 by default, so the
+scale is 1 / 500000 = `0.000002`:
+
+```toml
+[[custom]]
+id = "gateway"
+name = "My Gateway"
+short_name = "gwy"
+enabled = true
+url = "https://gateway.example.com/api/usage/token/"
+api_key_env = "GATEWAY_API_KEY"
+plan_path = "/data/name"
+
+[[custom.metrics]]
+label = "Key limit"
+used = "/data/total_used"
+limit = "/data/total_granted"
+currency = "USD"
+scale = 0.000002
+```
+
+With 20,000,000 of 80,000,000 units used, the row reads 25% and
+`$40.00 of $160.00` instead of `$20000000.00 of $80000000.00`. To show another
+currency, multiply by the exchange rate and change `currency`: at 6.15 reais per
+dollar, 6.15 / 500000 = `0.0000123` with `currency = "BRL"` reads
+`R$246.00 of R$984.00`. A key without a limit reports a limit of 0, which a
+metric rejects; use a text row on `/data/total_used` for it.
+
+Rules:
+
+- On a metric, `scale` applies to `used` and `limit` alike, so it changes the
+  amounts and not the percentage. With `percent`, it applies to that number.
+- On a text row, the value must be a number or a numeric string.
+- It must be positive and finite. Omit it to show numbers as they arrive.
+- It is a fixed factor. An exchange rate written into it does not follow the
+  market, so update it when the rate changes.
+- It never applies to `resets_at`, which already accepts seconds and
+  milliseconds.
 
 ### Credential resolution order (for API-key vendors)
 
