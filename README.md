@@ -401,9 +401,10 @@ and changing accounts cannot reuse another account's figures.
 
 Command Code meters spend rather than tokens, so its two rolling windows are
 priced in dollars: `$1.23 of $14.00` for the 5-hour window and `$5.24 of $35.00`
-for the weekly one. The monthly credit allowance renders as a third window with
-the derived spend against the plan's pool and a reset countdown from the
-subscription's billing period end.
+for the weekly one. When the plan allowance and monthly balance are known,
+the third window shows spend against the plan's monthly credits. Purchased
+and free credits still count toward the total balance, but never toward
+monthly spend. The subscription's billing period end supplies the reset.
 
 **There is no key to enter, and no key field in the settings panel.**
 Command Code appears in the provider selector but not in the key list, the same

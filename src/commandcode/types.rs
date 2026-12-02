@@ -170,7 +170,7 @@ pub fn parse_credits(value: &Value) -> Result<Snapshot, String> {
         });
 
     let credits = ledger.map(|ledger| Credits {
-        monthly: finite(ledger.get("monthlyCredits")).unwrap_or(0.0),
+        monthly: monthly_credits(value).unwrap_or(0.0),
         purchased: finite(ledger.get("purchasedCredits")).unwrap_or(0.0),
         free: finite(ledger.get("freeCredits")).unwrap_or(0.0),
     });
@@ -192,6 +192,12 @@ pub fn parse_credits(value: &Value) -> Result<Snapshot, String> {
         return Err("Command Code credits response has no windows or ledger".to_string());
     }
     Ok(snapshot)
+}
+
+/// Unlike a missing pool in the summed balance, an omitted monthly value
+/// must not be treated as an exhausted allowance.
+pub(super) fn monthly_credits(value: &Value) -> Option<f64> {
+    finite(value.get("credits")?.get("monthlyCredits"))
 }
 
 /// Fold `/alpha/billing/subscriptions` into a snapshot: plan label and the
