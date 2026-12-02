@@ -16,6 +16,13 @@
   The popover no longer feeds its own color preference back into GTK when
   switching from Light or Dark to System.
 
+- **Command Code monthly spend no longer shrinks when you hold extra credits.**
+  Purchased and free credits were counted as unspent plan allowance, so $5 of
+  purchased credit hid $5 of monthly use. Only the plan's own monthly balance
+  is compared with its allowance now; the credit balance still sums every pool.
+  When the service omits the monthly balance, the monthly window is unavailable
+  rather than shown as fully spent.
+
 ### Changed
 
 - The TUI follows live Omarchy palette changes and keeps the active provider

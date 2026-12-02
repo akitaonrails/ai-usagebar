@@ -83,10 +83,12 @@ impl Snapshot {
             .unwrap_or(0)
     }
 
-    /// Fraction of the monthly allowance already spent, when both are known.
+    /// Dollars of the monthly allowance already spent, when both are known.
+    /// Purchased and free credits are separate pools, not part of the plan's
+    /// allowance, so only the monthly balance counts against it.
     pub fn credits_spent(&self) -> Option<f64> {
         let pool = self.credit_pool?;
-        let remaining = self.credits.as_ref()?.remaining();
+        let remaining = self.credits.as_ref()?.monthly;
         Some((pool - remaining).max(0.0))
     }
 
@@ -168,7 +170,7 @@ pub fn parse_credits(value: &Value) -> Result<Snapshot, String> {
         });
 
     let credits = ledger.map(|ledger| Credits {
-        monthly: finite(ledger.get("monthlyCredits")).unwrap_or(0.0),
+        monthly: monthly_credits(value).unwrap_or(0.0),
         purchased: finite(ledger.get("purchasedCredits")).unwrap_or(0.0),
         free: finite(ledger.get("freeCredits")).unwrap_or(0.0),
     });
@@ -190,6 +192,12 @@ pub fn parse_credits(value: &Value) -> Result<Snapshot, String> {
         return Err("Command Code credits response has no windows or ledger".to_string());
     }
     Ok(snapshot)
+}
+
+/// Unlike a missing pool in the summed balance, an omitted monthly value
+/// must not be treated as an exhausted allowance.
+pub(super) fn monthly_credits(value: &Value) -> Option<f64> {
+    finite(value.get("credits")?.get("monthlyCredits"))
 }
 
 /// Fold `/alpha/billing/subscriptions` into a snapshot: plan label and the
@@ -421,6 +429,25 @@ mod tests {
             snapshot.period_end.expect("period end").to_rfc3339(),
             "2026-09-19T16:39:05+00:00"
         );
+    }
+
+    #[test]
+    fn purchased_and_free_credits_do_not_hide_monthly_spend() {
+        let mut snapshot = parse_credits(&serde_json::json!({
+            "credits": {"monthlyCredits": 60.0, "purchasedCredits": 5.0, "freeCredits": 2.0},
+        }))
+        .unwrap();
+
+        apply_subscription(
+            &mut snapshot,
+            &serde_json::json!({"data": {"planId": "individual-goat"}}),
+        );
+
+        // $10 of the $70 allowance is gone; the other pools are not part of it.
+        assert_eq!(snapshot.credits_spent(), Some(10.0));
+        assert_eq!(snapshot.monthly_window().unwrap().used, 10.0);
+        // The balance still sums every pool.
+        assert_eq!(snapshot.credits.unwrap().remaining(), 67.0);
     }
 
     #[test]

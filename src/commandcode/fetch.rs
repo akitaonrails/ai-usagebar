@@ -18,7 +18,7 @@ use crate::cache::{Cache, acquire_lock_async};
 use crate::error::{AppError, Result};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
 
-use super::types::{Snapshot, apply_subscription, parse_credits};
+use super::types::{Snapshot, apply_subscription, monthly_credits, parse_credits};
 
 pub const BASE_URL: &str = "https://api.commandcode.ai";
 
@@ -131,6 +131,9 @@ async fn fetch_live(
         get_json(client, token, &endpoints.url(SUBSCRIPTIONS_PATH), &scope).await
     {
         apply_subscription(&mut snapshot, &subscription);
+        if monthly_credits(&credits).is_none() {
+            snapshot.credit_pool = None;
+        }
     }
 
     Ok(snapshot)
@@ -200,6 +203,7 @@ fn snapshot_repr(snapshot: &Snapshot) -> Value {
     serde_json::json!({
         "plan": snapshot.plan,
         "creditPool": snapshot.credit_pool,
+        "monthlySpendKnown": snapshot.credits_spent().is_some(),
         "periodEnd": snapshot.period_end.map(|at| at.timestamp_millis()),
         "credits": snapshot.credits.as_ref().map(|c| serde_json::json!({
             "monthlyCredits": c.monthly,
@@ -230,7 +234,16 @@ fn parse_cache(bytes: &[u8], target: &str) -> Result<Snapshot> {
         .get("plan")
         .and_then(Value::as_str)
         .map(str::to_string);
-    snapshot.credit_pool = response.get("creditPool").and_then(Value::as_f64);
+    if let Some(monthly) = monthly_credits(response)
+        && response
+            .get("monthlySpendKnown")
+            .and_then(Value::as_bool)
+            // Older caches normalized missing and invalid balances to zero.
+            // An unmarked zero is ambiguous until the next successful fetch.
+            .unwrap_or(monthly != 0.0)
+    {
+        snapshot.credit_pool = response.get("creditPool").and_then(Value::as_f64);
+    }
     // Older caches predate the field; a missing entry simply clears it and
     // the next live refresh restores it.
     snapshot.period_end = response
@@ -451,6 +464,81 @@ mod tests {
         whoami.assert_async().await;
         assert_eq!(first.snapshot, second.snapshot);
         assert_eq!(second.snapshot.plan.as_deref(), Some("GOAT"));
+    }
+
+    #[tokio::test]
+    async fn monthly_spend_requires_a_reported_monthly_balance_live_and_cached() {
+        for (reported, expected_spent, expected_balance) in [
+            (None, None, 7.0),
+            (Some(serde_json::json!("unavailable")), None, 7.0),
+            (Some(serde_json::json!(0)), Some(70.0), 7.0),
+            (Some(serde_json::json!(60)), Some(10.0), 67.0),
+        ] {
+            let mut ledger = serde_json::json!({"purchasedCredits": 5, "freeCredits": 2});
+            if let Some(monthly) = reported {
+                ledger["monthlyCredits"] = monthly;
+            }
+            let mut server = mockito::Server::new_async().await;
+            let whoami = server
+                .mock("GET", WHOAMI_PATH)
+                .expect(1)
+                .with_body("{}")
+                .create_async()
+                .await;
+            let credits = server
+                .mock("GET", CREDITS_PATH)
+                .expect(1)
+                .with_body(serde_json::json!({"credits": ledger}).to_string())
+                .create_async()
+                .await;
+            let subscription = server
+                .mock("GET", SUBSCRIPTIONS_PATH)
+                .expect(1)
+                .with_body(SUBSCRIPTION_BODY)
+                .create_async()
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let cache = cache_in(dir.path());
+            let endpoints = endpoints(&server);
+            let client = reqwest::Client::new();
+
+            // The second call must keep the same interpretation from disk.
+            for _ in 0..2 {
+                let outcome =
+                    fetch_snapshot(&client, "tok", &cache, &endpoints, Duration::from_secs(600))
+                        .await
+                        .unwrap();
+                let snapshot = outcome.snapshot;
+                assert_eq!(snapshot.plan.as_deref(), Some("GOAT"));
+                assert!(snapshot.period_end.is_some());
+                assert_eq!(snapshot.credits_spent(), expected_spent);
+                assert_eq!(
+                    snapshot.monthly_window().map(|window| window.used),
+                    expected_spent
+                );
+                assert_eq!(snapshot.credits.unwrap().remaining(), expected_balance);
+            }
+            whoami.assert_async().await;
+            credits.assert_async().await;
+            subscription.assert_async().await;
+        }
+    }
+
+    #[test]
+    fn a_legacy_cache_does_not_claim_an_ambiguous_monthly_zero() {
+        for (balance, expected_spent) in [(0.0, None), (60.0, Some(10.0))] {
+            let entry = serde_json::json!({
+                "target": "same",
+                "response": {
+                    "credits": {"monthlyCredits": balance, "purchasedCredits": 7},
+                    "creditPool": 70,
+                    "plan": "GOAT"
+                }
+            });
+            let snapshot = parse_cache(&serde_json::to_vec(&entry).unwrap(), "same").unwrap();
+            assert_eq!(snapshot.credits_spent(), expected_spent);
+            assert_eq!(snapshot.credits.unwrap().remaining(), balance + 7.0);
+        }
     }
 
     #[tokio::test]

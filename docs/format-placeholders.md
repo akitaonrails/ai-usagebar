@@ -551,11 +551,12 @@ elapsed or pace placeholders.
 
 The rolling windows are priced in dollars, so the `*_used` and `*_cap`
 placeholders expand to money rather than counts. The monthly family describes
-the plan's credit allowance as a window: `{cc_monthly_used}` is the spend
-derived from the credit ledger against the plan pool, and
-`{cc_monthly_reset}` is the subscription's billing period end, when the
-ledger refills. A plan the release does not know, or a response without the
-credit ledger, leaves the monthly family and `{cc_credits_reset}` at `—`.
+the plan's credit allowance as a window: `{cc_monthly_used}` and
+`{cc_credits_spent}` reflect only the plan's monthly pool. `{cc_credits}`
+sums the spendable monthly, purchased, and free credits. An unknown plan or
+missing monthly balance leaves the monthly spend and window at `—`.
+The window resets at the subscription's billing period end, which is also
+shown separately as `{cc_credits_reset}` when available.
 `{session_pct}` and `{weekly_pct}` alias the 5-hour and weekly windows.
 
 
