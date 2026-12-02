@@ -316,10 +316,12 @@ fn run_loop(lock: Option<SingleInstance>) -> Result<(), String> {
         .with_resizable(false)
         .with_focused(false)
         .with_skip_taskbar(true)
+        // Avoid Tao's synchronous portal lookup during window creation.
+        .with_theme(Some(tao::window::Theme::Light))
         .build(&event_loop)
         .map_err(|error| error.to_string())?;
 
-    // Start with the GTK session preference, not Tao's initial portal snapshot.
+    // Drop the builder's placeholder before the WebView reads the session theme.
     if let Some(settings) = gtk::Settings::default() {
         apply_gtk_theme(&settings, None);
     }
