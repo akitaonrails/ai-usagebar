@@ -260,7 +260,7 @@ impl Theme {
 
 /// Resolve the path to the active Omarchy theme. `None` on non-Omarchy systems
 /// or when `$HOME` isn't set.
-fn omarchy_theme_path() -> Option<PathBuf> {
+pub(crate) fn omarchy_theme_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     omarchy_theme_path_in(Path::new(&home))
 }

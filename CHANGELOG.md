@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Changed
+
+- The TUI follows live Omarchy palette changes and keeps the active provider
+  visible in compact layouts. Metric values now sit beside their labels,
+  and Settings shows the current scroll position.
+
 ## [1.56.0] — 2026-12-01
 
 ### Added

@@ -11,7 +11,7 @@
 
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -3068,7 +3068,7 @@ fn push_window(
 }
 
 /// Render the given sections into `area`. Lays them out vertically; metric
-/// rows take 2 lines (label+gauge / footnote), text and spacer rows take 1.
+/// rows take 3 lines (label and value, gauge, footnote), text and spacer rows take 1.
 ///
 /// The trailing "Updated …" footer is detected (the last `Text` section)
 /// and pinned to the bottom of the area, with the slack absorbed *between*
@@ -3137,8 +3137,11 @@ fn render_section(f: &mut Frame, area: Rect, theme: &Theme, bubble: &BubbleTheme
                 format!("  {} {left}", bubble.symbols.selected),
                 bubble.title,
             ));
+            let title_width = left_line.width();
             f.render_widget(Paragraph::new(left_line), area);
-            if let Some(rt) = right {
+            if let Some(rt) = right
+                && title_width + crate::display::text_width(rt) + 3 <= usize::from(area.width)
+            {
                 let right_line =
                     Line::from(Span::styled(format!("{rt}  "), bubble.muted)).right_aligned();
                 f.render_widget(Paragraph::new(right_line), area);
@@ -3176,12 +3179,14 @@ fn render_section(f: &mut Frame, area: Rect, theme: &Theme, bubble: &BubbleTheme
             }
             let mut spans = Vec::new();
             if !label.is_empty() {
-                spans.push(Span::styled(
-                    format!("  {label}  "),
-                    bubble.text.add_modifier(Modifier::BOLD),
-                ));
+                spans.push(Span::styled(format!("  {label}  "), bubble.muted));
             }
-            spans.push(Span::styled(value.clone(), bubble.muted));
+            let value_style = if label.is_empty() {
+                bubble.muted
+            } else {
+                bubble.text.add_modifier(Modifier::BOLD)
+            };
+            spans.push(Span::styled(value.clone(), value_style));
             f.render_widget(Paragraph::new(Line::from(spans)), area);
         }
         Section::Block { label, body } => render_block(f, area, bubble, label, body),
@@ -3227,42 +3232,31 @@ fn render_metric(
         ])
         .split(area);
 
-    // Row 1: label
-    let label_line = Line::from(Span::styled(
-        format!("  {label}"),
-        bubble.text.add_modifier(Modifier::BOLD),
-    ));
-    f.render_widget(Paragraph::new(label_line), inner[0]);
+    let inset = Margin::new(2, 0);
+    let heading = inner[0].inner(inset);
+    let value_width =
+        crate::display::text_width(value_label).min(usize::from(heading.width)) as u16;
+    let [label_area, value_area] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(value_width)]).areas(heading);
+    let label_line = Line::styled(label, bubble.text.add_modifier(Modifier::BOLD));
+    let label_area = Rect {
+        width: label_area.width.saturating_sub(1),
+        ..label_area
+    };
+    f.render_widget(label_line, label_area);
+    let value = Line::styled(
+        value_label,
+        Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
+    )
+    .right_aligned();
+    f.render_widget(value, value_area);
 
-    // Row 2: gauge spanning most of the width + value annotation on the right
-    let row = inner[1];
-    let value_w = crate::display::text_width(value_label) as u16 + 2;
-    let gauge_area = Rect {
-        x: row.x + 2,
-        y: row.y,
-        width: row.width.saturating_sub(value_w + 4),
-        height: 1,
-    };
-    let value_area = Rect {
-        x: gauge_area.x + gauge_area.width + 1,
-        y: row.y,
-        width: value_w,
-        height: 1,
-    };
     let progress_theme = progress_theme(*bubble, bar_color, bar_empty);
     let progress = Progress::from_percent(pct)
         .theme(progress_theme)
         .show_percentage(false);
-    f.render_widget(&progress, gauge_area);
-    let value = Paragraph::new(Line::from(Span::styled(
-        value_label.to_string(),
-        Style::default().fg(bar_color).add_modifier(Modifier::BOLD),
-    )));
-    f.render_widget(value, value_area);
-
-    // Row 3: footnote (dim)
-    let foot = Line::from(Span::styled(format!("    {footnote}"), bubble.muted));
-    f.render_widget(Paragraph::new(foot), inner[2]);
+    f.render_widget(&progress, inner[1].inner(inset));
+    f.render_widget(Line::styled(footnote, bubble.muted), inner[2].inner(inset));
 }
 
 fn render_block(f: &mut Frame, area: Rect, bubble: &BubbleTheme, label: &str, body: &[String]) {

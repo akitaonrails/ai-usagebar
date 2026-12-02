@@ -405,7 +405,7 @@ impl App {
     pub fn new(tabs_meta: Vec<TabId>) -> Self {
         // Production: resolve the palette from the environment (Omarchy theme
         // if present, else One Dark).
-        Self::with_theme(tabs_meta, Theme::default().merged_with_omarchy())
+        Self::with_theme(tabs_meta, crate::tui::style::active_theme())
     }
 
     /// Like [`App::new`] but with an explicit theme. Lets tests build an `App`

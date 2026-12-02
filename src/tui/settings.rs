@@ -28,7 +28,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use ratatui_bubbletea_theme::BubbleTheme;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, value};
@@ -1705,7 +1705,7 @@ pub fn render(
     theme: &Theme,
     hits: &mut Vec<(SettingsRow, Rect)>,
 ) {
-    let modal = centered_rect(74, 88, area);
+    let modal = settings_rect(area);
     f.render_widget(Clear, modal);
 
     let bubble = bubble_theme(theme);
@@ -1728,6 +1728,21 @@ pub fn render(
     let total = layout.rows + usize::from(!state.status.is_empty());
     let scroll = follow_focus_scroll(focus_line(state), total, chunks[0].height, state.scroll);
     state.scroll = scroll;
+    let visible = usize::from(chunks[0].height);
+    if total > visible && visible > 0 && modal.width >= 2 {
+        let rail = Rect::new(modal.right() - 1, chunks[0].y, 1, chunks[0].height);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .track_style(bubble.border)
+            .thumb_symbol("┃")
+            .thumb_style(bubble.accent);
+        let mut position = ScrollbarState::new(total - visible + 1)
+            .viewport_content_length(visible)
+            .position(usize::from(scroll));
+        f.render_stateful_widget(scrollbar, rail, &mut position);
+    }
 
     // A row's on-screen y is the body top plus its line index minus the scroll
     // offset (each rendered line is exactly one row). Recorded alongside each
@@ -2321,10 +2336,10 @@ fn save_line(focused: bool, theme: &BubbleTheme) -> Line<'static> {
     ])
 }
 
-/// Center a rectangle of `percent_x * percent_y` over `r`.
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_h = (r.height * percent_y) / 100;
-    let popup_w = (r.width * percent_x) / 100;
+/// Keep the settings controls usable on small terminals and near each other on wide ones.
+fn settings_rect(r: Rect) -> Rect {
+    let popup_h = (u32::from(r.height) * 88 / 100) as u16;
+    let popup_w = r.width.saturating_sub(2).min(88);
     Rect {
         x: r.x + (r.width - popup_w) / 2,
         y: r.y + (r.height - popup_h) / 2,
