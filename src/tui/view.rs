@@ -205,11 +205,9 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
             .unwrap_or_else(|| "no vendor".to_string())
     };
     let line = Line::from(vec![
-        theme.accent("  Usage dashboard"),
+        theme.accent(format!(" {active}")),
         theme.muted(" · "),
         theme.span(format!("{} tabs", app.tabs_meta.len())),
-        theme.muted(" · "),
-        theme.span(format!("active {active}")),
         theme.muted(" · "),
         theme.muted(header_refresh_text(app)),
     ]);
@@ -278,58 +276,57 @@ fn draw_sidebar(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(block, area);
 
     // The Overview is the virtual first entry, before the per-vendor tabs.
-    let mut items = vec![ListItem::new("Overview").description("all vendors")];
-    items.extend(app.tabs_meta.iter().enumerate().map(|(index, tab)| {
-        // The tab's own status stays: during an incident is exactly when
-        // "error" and "refreshing" matter, and the mark and colour already
-        // carry the incident.
-        let label = with_incident_mark(
-            tab_label(tab, app.anthropic_default_label.as_deref()),
-            app.tab_incident(index),
-        );
-        ListItem::new(label).description(tab_status(
-            app.tabs.get(index),
-            app.tab_is_refreshing(index),
-        ))
-    }));
+    let selected = if app.overview { 0 } else { app.active + 1 };
+    let start = (selected + 1).saturating_sub(usize::from(inner.height));
+    let mut items = Vec::new();
+    let mut hits = Vec::new();
+    let mut incident_rows = Vec::new();
+    for (row, entry) in (0..=app.tabs_meta.len())
+        .skip(start)
+        .take(usize::from(inner.height))
+        .enumerate()
+    {
+        let y = inner.y + row as u16;
+        let (item, target) = if entry == 0 {
+            (
+                ListItem::new("Overview").description("all vendors"),
+                NavTarget::Overview,
+            )
+        } else {
+            let index = entry - 1;
+            let incident = app.tab_incident(index);
+            let label = with_incident_mark(
+                tab_label(
+                    &app.tabs_meta[index],
+                    app.anthropic_default_label.as_deref(),
+                ),
+                incident,
+            );
+            if let Some(incident) = incident {
+                let columns =
+                    (crate::display::text_width(&label) + 2).min(usize::from(inner.width));
+                incident_rows.push((y, columns as u16, incident_fg(&app.theme, &theme, incident)));
+            }
+            (
+                ListItem::new(label).description(tab_status(
+                    app.tabs.get(index),
+                    app.tab_is_refreshing(index),
+                )),
+                NavTarget::Tab(index),
+            )
+        };
+        items.push(item);
+        hits.push((target, Rect::new(inner.x, y, inner.width, 1)));
+    }
     let mut list = SelectList::new(items).theme(theme);
-    list.select(Some(if app.overview { 0 } else { app.active + 1 }));
+    list.select(Some(selected.saturating_sub(start)));
     f.render_widget(&list, inner);
 
-    // Each list row is exactly one line; the Overview is row 0, tab i is
-    // row i+1. SelectList truncates to inner.height without scrolling, so
-    // only the rows the panel renders get a click target — the rest would
-    // cover the border and the footer below.
-    let bottom = inner.y.saturating_add(inner.height);
-    let mut hits: Vec<(NavTarget, ratatui::layout::Rect)> = Vec::new();
-    if inner.y < bottom {
-        hits.push((
-            NavTarget::Overview,
-            ratatui::layout::Rect::new(inner.x, inner.y, inner.width, 1),
-        ));
-    }
-    for (index, tab) in app.tabs_meta.iter().enumerate() {
-        let y = inner.y + 1 + index as u16;
-        if y >= bottom {
-            break;
+    let buffer = f.buffer_mut();
+    for (y, columns, fg) in incident_rows {
+        for x in inner.x..inner.x + columns {
+            buffer[(x, y)].set_fg(fg);
         }
-        if let Some(inc) = app.tab_incident(index) {
-            let fg = incident_fg(&app.theme, &theme, inc);
-            let label = with_incident_mark(
-                tab_label(tab, app.anthropic_default_label.as_deref()),
-                Some(inc),
-            );
-            let label_cols = (crate::display::text_width(&label) as u16).saturating_add(2);
-            let max_x = inner.x.saturating_add(inner.width.min(label_cols));
-            let buf = f.buffer_mut();
-            for x in inner.x..max_x {
-                buf[(x, y)].set_fg(fg);
-            }
-        }
-        hits.push((
-            NavTarget::Tab(index),
-            ratatui::layout::Rect::new(inner.x, y, inner.width, 1),
-        ));
     }
     app.hit.borrow_mut().nav_entries = hits;
 }
@@ -369,18 +366,35 @@ fn draw_top_nav(f: &mut Frame, app: &App, area: Rect) {
         ));
     }
 
+    // Keep the active entry visible when the strip cannot fit every provider.
+    let selected = entries.iter().position(|entry| entry.2).unwrap_or(0);
+    let available = usize::from(inner.width.saturating_sub(1));
+    let mut width = crate::display::text_width(&entries[selected].1) + 2;
+    let mut start = selected;
+    while start > 0 {
+        let previous = crate::display::text_width(&entries[start - 1].1) + 4;
+        if width + previous > available {
+            break;
+        }
+        width += previous;
+        start -= 1;
+    }
     let mut spans = vec![theme.muted(" ")];
     let mut hits: Vec<(NavTarget, ratatui::layout::Rect)> = Vec::new();
-    let mut x = inner.x + 1; // after the leading muted space
+    let mut x = inner.x.saturating_add(1); // after the leading muted space
     let mut first = true;
-    for (target, label, selected, inc) in entries {
+    for (target, label, selected, inc) in entries.into_iter().skip(start) {
         // Column width, not character count: a CJK glyph is two cells and a
         // combining mark is zero, so a char count misplaces every later rect.
-        let label_w = crate::display::text_width(&label) as u16;
+        let entry_width = crate::display::text_width(&label).saturating_add(2);
         if !first {
             spans.push(theme.muted("  "));
-            x += 2;
+            x = x.saturating_add(2);
         }
+        if x >= inner.right() || inner.height == 0 {
+            break;
+        }
+        let visible_width = entry_width.min(usize::from(inner.right() - x)) as u16;
         let marker = if selected {
             theme.symbols.selected
         } else {
@@ -398,9 +412,9 @@ fn draw_top_nav(f: &mut Frame, app: &App, area: Rect) {
         // Marker + gap + label is the clickable region (symbols are one cell).
         hits.push((
             target,
-            ratatui::layout::Rect::new(x, inner.y, label_w + 2, inner.height),
+            ratatui::layout::Rect::new(x, inner.y, visible_width, inner.height),
         ));
-        x += label_w + 2;
+        x += visible_width;
         first = false;
     }
     f.render_widget(Paragraph::new(Line::from(spans)), inner);
@@ -1031,6 +1045,29 @@ mod tests {
             assert!(
                 rect.y + rect.height <= 6,
                 "{target:?} escapes the sidebar's inner area: {rect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_navigation_keeps_the_active_provider_visible_and_clickable() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+
+        let mut app = app_with(vec![TabState::Loading, TabState::Loading]);
+        app.overview = false;
+        app.active = 1;
+        for (width, height) in [(100, 8), (16, 12)] {
+            let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let hit = app.hit.borrow();
+            let (target, rect) = hit.nav_entries.last().unwrap();
+            assert_eq!(*target, NavTarget::Tab(1));
+            assert!(rect.right() < width);
+            assert!(rect.bottom() < height);
+            assert!(
+                (rect.x..rect.right())
+                    .any(|x| terminal.backend().buffer()[(x, rect.y)].symbol() == "O")
             );
         }
     }

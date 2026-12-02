@@ -277,6 +277,58 @@ fn omarchy_theme_path_in(home: &Path) -> Option<PathBuf> {
     .find(|path| path.is_file())
 }
 
+pub(crate) fn active_tui_theme() -> Theme {
+    std::env::var_os("HOME")
+        .map(|home| tui_theme_in(Path::new(&home)))
+        .unwrap_or_default()
+}
+
+fn tui_theme_in(home: &Path) -> Theme {
+    let Some(palette) = omarchy_theme_path_in(home)
+        .as_deref()
+        .and_then(read_omarchy_toml::<toml::Table>)
+    else {
+        return Theme::default();
+    };
+
+    // Omarchy's semantic names come before the legacy short and ANSI aliases.
+    // Read the handful of TUI colors directly; the theme itself is data.
+    let resolve = |keys: &[&str]| {
+        keys.iter().find_map(|&key| {
+            let value = palette.get(key)?.as_str()?;
+            parse_hex_rgb(value).map(|_| value)
+        })
+    };
+    let mut theme = Theme::default();
+    let foreground = resolve(&["foreground", "fg", "color7"]);
+    let background = resolve(&["background", "bg", "color0"]);
+    if let (Some(fg), Some(bg)) = (foreground, background)
+        && let Some(dim) = hex_blend(fg, bg)
+    {
+        theme.marker = dim.clone();
+        theme.dim = dim;
+    }
+    let yellow = resolve(&["yellow", "color3"]);
+    let red = resolve(&["red", "color1"]);
+    let muted = resolve(&["muted", "color8", "dark_foreground", "dark_fg"]);
+    let selection = resolve(&["selection", "selection_background", "color8"]).or(background);
+    for (target, value) in [
+        (&mut theme.blue, resolve(&["accent"])),
+        (&mut theme.fg, foreground),
+        (&mut theme.dim, muted),
+        (&mut theme.bar_empty, selection),
+        (&mut theme.green, resolve(&["green", "color2"])),
+        (&mut theme.yellow, yellow),
+        (&mut theme.orange, resolve(&["orange"]).or(yellow).or(red)),
+        (&mut theme.red, red),
+    ] {
+        if let Some(value) = value {
+            value.clone_into(target);
+        }
+    }
+    theme
+}
+
 /// Average two `#RRGGBB` strings into a midpoint color. Returns `None` if
 /// either input isn't parseable. Mirrors claudebar's `hex_blend()`
 /// (claudebar:105-110).
@@ -328,6 +380,52 @@ mod tests {
         assert_eq!(t.green, ONE_DARK_GREEN);
         assert_eq!(t.red, ONE_DARK_RED);
         assert_eq!(t.bar_empty, ONE_DARK_BAR_EMPTY);
+    }
+
+    #[test]
+    fn tui_reads_semantic_and_legacy_palettes_after_theme_switches() {
+        let home = tempfile::tempdir().unwrap();
+        let legacy = home
+            .path()
+            .join(".config/omarchy/current/theme/colors.toml");
+        let active = home
+            .path()
+            .join(".local/state/omarchy/current/theme/colors.toml");
+        let write_theme = |path: &Path, colors: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, colors).unwrap();
+        };
+        assert_eq!(tui_theme_in(home.path()), Theme::default());
+        write_theme(
+            &legacy,
+            "color1 = '#101112'\ncolor7 = '#555555'\ncolor8 = '#777777'",
+        );
+        let theme = tui_theme_in(home.path());
+        assert_eq!(theme.red, "#101112");
+        assert_eq!(theme.fg, "#555555");
+        assert_eq!(theme.dim, "#777777");
+        assert_eq!(theme.bar_empty, "#777777");
+
+        write_theme(
+            &active,
+            "accent = '#111111'\nselection_background = '#222222'\n\
+             foreground = '#444444'\nfg = '#555555'\n\
+             red = 'invalid'\ncolor1 = '#666666'\n\
+             yellow = '#bcbcbc'\norange = '#aaaaaa'\n\
+             muted = '#333333'\ndark_fg = '#888888'",
+        );
+        let theme = tui_theme_in(home.path());
+        assert_eq!(theme.blue, "#111111");
+        assert_eq!(theme.bar_empty, "#222222");
+        assert_eq!(theme.dim, "#333333");
+        assert_eq!(theme.fg, "#444444");
+        assert_eq!(theme.red, "#666666");
+        assert_eq!(theme.yellow, "#bcbcbc");
+        assert_eq!(theme.orange, "#aaaaaa");
+        write_theme(&active, "accent = '#999999'");
+        assert_eq!(tui_theme_in(home.path()).blue, "#999999");
+        std::fs::remove_file(&active).unwrap();
+        assert_eq!(tui_theme_in(home.path()).red, "#101112");
     }
 
     #[test]

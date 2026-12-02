@@ -28,7 +28,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use ratatui_bubbletea_theme::BubbleTheme;
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, value};
@@ -1705,7 +1705,7 @@ pub fn render(
     theme: &Theme,
     hits: &mut Vec<(SettingsRow, Rect)>,
 ) {
-    let modal = centered_rect(74, 88, area);
+    let modal = settings_rect(area);
     f.render_widget(Clear, modal);
 
     let bubble = bubble_theme(theme);
@@ -1728,6 +1728,21 @@ pub fn render(
     let total = layout.rows + usize::from(!state.status.is_empty());
     let scroll = follow_focus_scroll(focus_line(state), total, chunks[0].height, state.scroll);
     state.scroll = scroll;
+    let visible = usize::from(chunks[0].height);
+    if total > visible && visible > 0 && modal.width >= 2 {
+        let rail = Rect::new(modal.right() - 1, chunks[0].y, 1, chunks[0].height);
+        let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .track_style(bubble.border)
+            .thumb_symbol("┃")
+            .thumb_style(bubble.accent);
+        let mut position = ScrollbarState::new(total - visible + 1)
+            .viewport_content_length(visible)
+            .position(usize::from(scroll));
+        f.render_stateful_widget(scrollbar, rail, &mut position);
+    }
 
     // A row's on-screen y is the body top plus its line index minus the scroll
     // offset (each rendered line is exactly one row). Recorded alongside each
@@ -1740,6 +1755,7 @@ pub fn render(
         (y >= top && y < bottom).then_some(Rect::new(inner.x, y, inner.width, 1))
     };
 
+    let body_hits_start = hits.len();
     // — Primary vendor + API keys header —
     let mut lines: Vec<Line> = vec![
         section_header("Primary vendor", "shown first on the bar / TUI", &bubble),
@@ -1887,6 +1903,11 @@ pub fn render(
     // The view follows the focus ring; `scroll` was computed (and persisted
     // into the state) before the hit rects were recorded.
     f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), chunks[0]);
+    // Some controls start beyond the visible text in a narrow modal.
+    for (_, rect) in &mut hits[body_hits_start..] {
+        *rect = rect.intersection(chunks[0]);
+    }
+    hits.retain(|(_, rect)| !rect.is_empty());
 
     // Context-aware hint footer.
     /// One hint segment: the key label, its description, and the synthetic key a
@@ -1976,6 +1997,7 @@ pub fn render(
             .saturating_add(crate::display::text_width(desc) as u16);
         if let Some((code, mods)) = action
             && x < right
+            && chunks[1].height > 0
         {
             let visible = width.min(right.saturating_sub(x));
             if visible > 0 {
@@ -2010,17 +2032,22 @@ fn render_primary_picker(
         return;
     }
     let pad = primary_name_pad(state) as usize;
-    let width = u16::try_from(pad + 6).unwrap_or(u16::MAX).min(body.width);
-    if width < 4 {
+    let offset_x = if body.width >= 6 { 2 } else { 0 };
+    let offset_y = if body.height >= 5 { 2 } else { 0 };
+    let width = u16::try_from(pad + 6)
+        .unwrap_or(u16::MAX)
+        .min(body.width - offset_x);
+    let height = u16::try_from(count + 2)
+        .unwrap_or(u16::MAX)
+        .min(body.height - offset_y);
+    if width < 4 || height < 3 {
         return;
     }
-    // Anchor under the radio row (body line 1), capped to the body bottom.
-    let height = (count as u16 + 2)
-        .min(body.bottom().saturating_sub(body.y + 2))
-        .max(3);
+    // Anchor under the radio row when the body has room. On a short body,
+    // overlay that row too so the picker cannot spill through the footer.
     let area = Rect::new(
-        body.x.saturating_add(2),
-        body.y.saturating_add(2),
+        body.x.saturating_add(offset_x),
+        body.y.saturating_add(offset_y),
         width,
         height,
     );
@@ -2321,10 +2348,10 @@ fn save_line(focused: bool, theme: &BubbleTheme) -> Line<'static> {
     ])
 }
 
-/// Center a rectangle of `percent_x * percent_y` over `r`.
-fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_h = (r.height * percent_y) / 100;
-    let popup_w = (r.width * percent_x) / 100;
+/// Keep the settings controls usable on small terminals and near each other on wide ones.
+fn settings_rect(r: Rect) -> Rect {
+    let popup_h = (u32::from(r.height) * 88 / 100) as u16;
+    let popup_w = r.width.saturating_sub(2).min(88);
     Rect {
         x: r.x + (r.width - popup_w) / 2,
         y: r.y + (r.height - popup_h) / 2,
@@ -4050,6 +4077,35 @@ enabled = true
 
     /// The focused primary radio renders ◀ name ▶: those arrow cells become
     /// click targets that step the vendor radio both ways.
+    #[test]
+    fn narrow_settings_do_not_make_clipped_provider_switches_clickable() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut state = blank_state(VendorId::Anthropic);
+        state.focus = Focus::Vendor(0);
+        let mut terminal = Terminal::new(TestBackend::new(16, 12)).unwrap();
+        let mut hits = Vec::new();
+        terminal
+            .draw(|frame| {
+                render(
+                    frame,
+                    frame.area(),
+                    &mut state,
+                    &Theme::default(),
+                    &mut hits,
+                )
+            })
+            .unwrap();
+        assert!(hits.iter().any(|(row, rect)| {
+            matches!(row, SettingsRow::Focus(Focus::Vendor(0))) && rect.width > 0
+        }));
+        assert!(
+            !hits
+                .iter()
+                .any(|(row, _)| { matches!(row, SettingsRow::Switch(Focus::Vendor(0), _, _)) })
+        );
+    }
+
     #[test]
     fn render_records_primary_arrow_cells_when_focused() {
         use ratatui::Terminal;

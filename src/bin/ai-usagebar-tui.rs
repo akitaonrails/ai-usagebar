@@ -20,6 +20,7 @@ use ai_usagebar::tui::app::{
     ANTHROPIC_REFRESH_STAGGER, App, FooterAction, Freshness, REFRESH_INTERVAL, TabId, TabState,
     all_tabs_with_desktop, refresh_one, refresh_stagger, tabs_with_desktop,
 };
+use ai_usagebar::tui::style::active_theme;
 use ai_usagebar::tui::view::draw;
 use ai_usagebar::vendor::HTTP_CLIENT_TIMEOUT;
 use ratatui::Terminal;
@@ -341,6 +342,7 @@ where
             // Hot-reload config.toml when it changes on disk (external editor,
             // `ai-usagebar account add`, etc.), preserving the current tab.
             _ = config_poll.tick() => {
+                app.theme = active_theme();
                 let now = config_stamp();
                 if now != last_config_stamp
                     && reload_config(app, config, client, &tx, false)
@@ -929,7 +931,17 @@ mod tests {
         ] {
             let rows = provider_row_positions(&terminal, label);
             assert_eq!(rows.len(), 1, "{label} must render exactly once");
-            let _ = handle_mouse(&mut app, &click_at(30, rows[0]));
+            let buffer = terminal.backend().buffer();
+            let row = rows[0];
+            let column = (buffer.area.left()..buffer.area.right())
+                .find(|&x| {
+                    label.chars().enumerate().all(|(offset, ch)| {
+                        let col = x + offset as u16;
+                        col < buffer.area.right() && buffer[(col, row)].symbol() == ch.to_string()
+                    })
+                })
+                .expect("provider label must be visible");
+            let _ = handle_mouse(&mut app, &click_at(column, row));
             assert_eq!(
                 app.settings.as_ref().unwrap().focus,
                 SFocus::Vendor(expected),

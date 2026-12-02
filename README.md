@@ -1529,6 +1529,7 @@ After saving:
 
 - One Dark palette by default.
 - Auto-merges with the active Omarchy theme at `~/.local/state/omarchy/current/theme/colors.toml` (the older `~/.config/omarchy/current/theme/colors.toml` location is still read when that file is absent).
+- The TUI picks up palette changes while open, using Omarchy's accent, selection, and status colors. Older theme color names still work.
 - Per-color overrides: `--color-low`, `--color-mid`, `--color-high`, `--color-critical` (claudebar-compatible).
 
 ## Changelog

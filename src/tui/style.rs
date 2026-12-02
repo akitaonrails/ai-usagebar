@@ -6,6 +6,11 @@ use ratatui_bubbletea_theme::{BubbleTheme, Palette, Symbols};
 use crate::pacing::PaceSeverity;
 use crate::theme::Theme;
 
+/// Resolve only the TUI's colors from Omarchy's current palette.
+pub fn active_theme() -> Theme {
+    crate::theme::active_tui_theme()
+}
+
 /// Build a Charm/Bubble Tea-style theme while preserving this app's configured
 /// foreground, dim, and health colors where possible.
 pub fn bubble_theme(theme: &Theme) -> BubbleTheme {
@@ -13,7 +18,7 @@ pub fn bubble_theme(theme: &Theme) -> BubbleTheme {
     let palette = Palette {
         foreground: color(&theme.fg).unwrap_or(charm.foreground),
         muted: color(&theme.dim).unwrap_or(charm.muted),
-        accent: charm.accent,
+        accent: color(&theme.blue).unwrap_or(charm.accent),
         success: color(&theme.green).unwrap_or(charm.success),
         warning: color(&theme.yellow).unwrap_or(charm.warning),
         error: color(&theme.red).unwrap_or(charm.error),
