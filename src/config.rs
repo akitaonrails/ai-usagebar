@@ -2608,7 +2608,7 @@ impl Default for AnthropicApiConfig {
 /// key to the wrong host. The `id` doubles as the cache directory name and the
 /// `--vendor` selector, so it is held to the character class of the built-in
 /// slugs.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default, remote = "Self")]
 pub struct CustomProviderConfig {
     /// `[a-z0-9][a-z0-9_-]{0,31}`; unique, and never a built-in vendor's slug.
@@ -2705,7 +2705,7 @@ impl Serialize for CustomProviderConfig {
 /// One percentage row. Either `percent` alone, or `used` and `limit`
 /// together — never a mix, so a row cannot show a percentage from one field
 /// and a footnote from another.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct CustomMetricSpec {
     pub label: String,
@@ -2718,16 +2718,21 @@ pub struct CustomMetricSpec {
     pub window_secs: Option<u64>,
     /// Three-letter uppercase currency code used to format `used` and `limit` as money.
     pub currency: Option<String>,
+    /// Multiplies every number this row reads (`used` and `limit`, or
+    /// `percent`), for an API that reports its own units. Positive and finite.
+    pub scale: Option<f64>,
 }
 
 /// One free-text row: a string, number, or boolean at `value`.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct CustomTextSpec {
     pub label: String,
     pub value: String,
     /// Three-letter uppercase currency code used to format numeric values as money.
     pub currency: Option<String>,
+    /// Multiplies the value, which must then be numeric. Positive and finite.
+    pub scale: Option<f64>,
 }
 
 impl CustomProviderConfig {
@@ -2914,6 +2919,9 @@ impl CustomProviderConfig {
             if let Some(currency) = &metric.currency {
                 validate_currency(&section, &format!("metric {:?}", metric.label), currency)?;
             }
+            if let Some(scale) = metric.scale {
+                validate_scale(&section, &format!("metric {:?}", metric.label), scale)?;
+            }
             for (field, pointer) in [
                 ("used", &metric.used),
                 ("limit", &metric.limit),
@@ -2942,6 +2950,9 @@ impl CustomProviderConfig {
             validate_pointer(&section, "value", &text.value)?;
             if let Some(currency) = &text.currency {
                 validate_currency(&section, &format!("text {:?}", text.label), currency)?;
+            }
+            if let Some(scale) = text.scale {
+                validate_scale(&section, &format!("text {:?}", text.label), scale)?;
             }
         }
         Ok(())
@@ -2983,6 +2994,15 @@ fn validate_currency(section: &str, context: &str, currency: &str) -> Result<()>
     if currency.len() != 3 || !currency.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(AppError::Other(format!(
             "{section}: {context} currency {currency:?} must be a 3-letter uppercase code (e.g. \"USD\")"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_scale(section: &str, context: &str, scale: f64) -> Result<()> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(AppError::Other(format!(
+            "{section}: {context} scale must be a positive, finite number, got {scale}"
         )));
     }
     Ok(())
@@ -7527,6 +7547,32 @@ url = "https://example.test/u"
         let config = Config::load_from(write_toml(&toml).path()).unwrap();
         assert_eq!(config.custom[0].metrics[0].currency.as_deref(), Some("USD"));
         assert_eq!(config.custom[0].texts[0].currency.as_deref(), Some("EUR"));
+    }
+
+    #[test]
+    fn custom_metric_and_text_parse_scale() {
+        // A TOML integer is as good as a float here.
+        let toml = custom_with("window_secs = 3600\n", "window_secs = 3600\nscale = 100\n")
+            .replace("value = \"/tier\"\n", "value = \"/tier\"\nscale = 0.01\n");
+        let config = Config::load_from(write_toml(&toml).path()).unwrap();
+        assert_eq!(config.custom[0].metrics[0].scale, Some(100.0));
+        assert_eq!(config.custom[0].texts[0].scale, Some(0.01));
+    }
+
+    #[test]
+    fn custom_rejects_a_scale_that_is_not_positive_and_finite() {
+        for scale in ["0", "-1.5", "inf", "nan"] {
+            let metric = custom_with(
+                "window_secs = 3600\n",
+                &format!("window_secs = 3600\nscale = {scale}\n"),
+            );
+            assert_custom_rejected(&metric, "metric \"Requests\" scale must be");
+            let text = custom_with(
+                "value = \"/tier\"\n",
+                &format!("value = \"/tier\"\nscale = {scale}\n"),
+            );
+            assert_custom_rejected(&text, "text \"Tier\" scale must be");
+        }
     }
 
     #[test]

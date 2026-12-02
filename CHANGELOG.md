@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- **`scale` for `[[custom]]` providers.** A metric or text row can multiply the
+  numbers it reads, so an API that reports cents, its own quota units, or a
+  percentage as a fraction shows the right figure. Rows without it are
+  unchanged. The README explains when to use it, with examples.
+
 ## [1.57.0] — 2026-12-02
 
 ### Added
