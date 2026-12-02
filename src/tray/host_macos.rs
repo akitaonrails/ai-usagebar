@@ -192,7 +192,6 @@ struct TrayState {
     popover_height: f64,
     /// `[tray] width`; `None` is each style's own width.
     popover_width: Option<u16>,
-    theme: Theme,
     /// Last style the page reported; the AppKit material view shows only for `Native`.
     style: PopoverStyle,
     /// The AppKit material behind WKWebView, hidden while the style is Classic.
@@ -288,7 +287,6 @@ fn run_loop() -> Result<(), String> {
     let menu_bar_look = MenuBarLook::from_style(config.tray.menu_bar_style.as_deref());
     let tray = build_tray()?;
 
-    let theme = Theme::Light;
     let webview = build_webview(&window, proxy.clone()).ok();
     // #249: when the WKWebView could not be built there is no popover, and an
     // accessory app shows no app menu — attach the emergency menu so the status
@@ -320,7 +318,6 @@ fn run_loop() -> Result<(), String> {
         last_anchor: None,
         popover_height: WINDOW_HEIGHT,
         popover_width: config.tray.width,
-        theme,
         style: PopoverStyle::Classic,
         native_background,
         facts,
@@ -1405,8 +1402,7 @@ fn resize_popover(state: &TrayState) {
     }
 }
 
-fn apply_theme(state: &mut TrayState, theme: Theme) {
-    state.theme = theme;
+fn apply_theme(state: &TrayState, theme: Theme) {
     let ptr = state.window.ns_window() as *mut NSWindow;
     if let Some(window) = unsafe { ptr.as_ref() } {
         // SAFETY: AppKit exports these immutable appearance names for the

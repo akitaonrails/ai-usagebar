@@ -1861,14 +1861,18 @@ assert.equal(resolvedTheme('system'), 'light');
 // prefers-color-scheme from that window. Once pinned, "system" resolved to the
 // pin forever, so System must say so and let the host unpin.
 {
-  // ARRANGE: an OS that prefers dark
-  globalThis.window = { matchMedia: () => ({ matches: true }) };
+  let received;
+  globalThis.window = {
+    matchMedia: () => ({ matches: true }),
+    ipc: { postMessage: (json) => { received = JSON.parse(json); } },
+  };
   try {
-    // ACT / ASSERT: an explicit choice pins; System asks the host to follow the OS
     assert.deepEqual(themeCommand('light'), { theme: 'light', system: false });
     assert.deepEqual(themeCommand('dark'), { theme: 'dark', system: false });
     assert.deepEqual(themeCommand('system'), { theme: 'dark', system: true });
     assert.deepEqual(themeCommand('bogus'), { theme: 'dark', system: true });
+    sendCommand('resize', { ...themeCommand('system'), style: 'classic' });
+    assert.deepEqual(received, { cmd: 'resize', theme: 'dark', system: true, style: 'classic' });
   } finally {
     delete globalThis.window;
   }
