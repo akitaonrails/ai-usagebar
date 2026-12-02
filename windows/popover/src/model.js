@@ -2532,6 +2532,13 @@ export function resolvedTheme(theme) {
   return dark ? "dark" : "light";
 }
 
+// The theme fields of a resize command. `system` lets the macOS host unpin its
+// window: WKWebView reads prefers-color-scheme from that window, so pinning the
+// resolved scheme would freeze System on the last explicit choice.
+export function themeCommand(theme) {
+  return { theme: resolvedTheme(theme), system: normalizeTheme(theme) === "system" };
+}
+
 export function applyTheme(theme) {
   if (typeof document === "undefined") return;
   const value = normalizeTheme(theme);

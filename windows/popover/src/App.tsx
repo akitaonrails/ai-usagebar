@@ -36,6 +36,7 @@ import {
   providerGroups,
   providerIconId,
   resolvedTheme,
+  themeCommand,
   rowKey,
   saveLayout,
   seedStars,
@@ -222,7 +223,7 @@ export default function App() {
     // including a System theme flipping with the OS, which moves no height to report.
     const apply = () => {
       applyTheme(layout.theme);
-      sendCommand("resize", { theme: resolvedTheme(layout.theme), style: layout.popoverStyle });
+      sendCommand("resize", { ...themeCommand(layout.theme), style: layout.popoverStyle });
     };
     apply();
     const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -366,7 +367,7 @@ export default function App() {
       const height = measured > 0 ? Math.max(measured, 360) : measured;
       if (height <= 0 || height === last) return;
       last = height;
-      sendCommand("resize", { height, theme: resolvedTheme(layout.theme), style: layout.popoverStyle });
+      sendCommand("resize", { height, ...themeCommand(layout.theme), style: layout.popoverStyle });
     };
     const schedule = () => {
       if (frame === 0) frame = window.setTimeout(report, 0);

@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: the System theme follows the OS again after Light or Dark (#709).**
+  Picking an explicit theme pinned the popover window's appearance, and the
+  page then read that pin back as the OS preference, so switching to System
+  kept the last choice. System now unpins the window.
+
 ## [1.56.0] — 2026-12-01
 
 ### Added
