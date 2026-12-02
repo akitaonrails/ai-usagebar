@@ -540,17 +540,23 @@ fn quota_window(
         .get("remaining_fraction")?
         .as_f64()
         .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))?;
-    let resets_at = data
+    let raw_reset_time = data
         .get("reset_time")
         .and_then(serde_json::Value::as_str)
         .and_then(|reset| DateTime::parse_from_rfc3339(reset).ok())
-        .map(|reset| reset.with_timezone(&Utc))
-        .or_else(|| {
-            data.get("reset_in_seconds")
-                .and_then(serde_json::Value::as_i64)
-                .filter(|seconds| *seconds >= 0)
-                .and_then(|seconds| now.checked_add_signed(Duration::seconds(seconds)))
-        });
+        .map(|reset| reset.with_timezone(&Utc));
+    // `agy` sends `"1970-01-01T00:00:00Z"` with `reset_in_seconds: 0` for
+    // untouched buckets (#712); treat the epoch-0 sentinel as unreported
+    // instead of falling back to `now + 0s`.
+    let resets_at = match raw_reset_time {
+        Some(reset) if reset.timestamp() > 0 => Some(reset),
+        Some(_) => None,
+        None => data
+            .get("reset_in_seconds")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|seconds| *seconds > 0)
+            .and_then(|seconds| now.checked_add_signed(Duration::seconds(seconds))),
+    };
     Some(SnapshotWindow {
         utilization_pct: ((1.0 - remaining) * 100.0).round() as i32,
         resets_at,
@@ -1066,6 +1072,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(snapshot.weekly.unwrap().resets_at, None);
+    }
+
+    #[test]
+    fn epoch_zero_reset_is_treated_as_unreported() {
+        let snapshot = snapshot_from_payload(
+            &payload(
+                "test@example.com",
+                json!({
+                    "3p-5h": {
+                        "remaining_fraction": 1.0,
+                        "reset_time": "1970-01-01T00:00:00Z",
+                        "reset_in_seconds": 0
+                    },
+                    "gemini-5h": {
+                        "remaining_fraction": 0.5,
+                        "reset_in_seconds": 0
+                    },
+                    "gemini-weekly": {
+                        "remaining_fraction": 0.8,
+                        "reset_in_seconds": 3600
+                    }
+                }),
+            ),
+            42,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.third_party_session.unwrap().resets_at, None);
+        assert_eq!(snapshot.session.unwrap().resets_at, None);
+        assert_eq!(
+            snapshot.weekly.unwrap().resets_at,
+            Some(now() + Duration::seconds(3600))
+        );
     }
 
     /// Per-model pools sort ahead of the shared buckets in key order; the
