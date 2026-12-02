@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+## [1.57.0] — 2026-12-02
+
+### Added
+
+- **The TUI follows live Omarchy palette changes.** It reloads the palette
+  while open, including in Settings, without launching a theme helper (#707).
+
+### Changed
+
+- Compact TUI layouts keep the active provider visible. Metric values sit
+  beside their labels, and Settings shows the current scroll position (#707).
+
+- Update the transitive `pin-project-lite` dependency to 0.2.19 to replace
+  the yanked 0.2.17 release.
+
 ### Fixed
 
 - **The macOS tray can find Homebrew's GitHub CLI.** When `gh` is missing
@@ -21,13 +36,7 @@
   purchased credit hid $5 of monthly use. Only the plan's own monthly balance
   is compared with its allowance now; the credit balance still sums every pool.
   When the service omits the monthly balance, the monthly window is unavailable
-  rather than shown as fully spent.
-
-### Changed
-
-- The TUI follows live Omarchy palette changes and keeps the active provider
-  visible in compact layouts. Metric values now sit beside their labels,
-  and Settings shows the current scroll position.
+  rather than shown as fully spent (#711).
 
 ## [1.56.0] — 2026-12-01
 
@@ -5973,7 +5982,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.56.0...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.0...HEAD
+[1.57.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.2...v1.56.0
 [1.55.2]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.1...v1.55.2
 [1.55.1]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.0...v1.55.1
