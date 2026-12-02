@@ -310,9 +310,9 @@ enabled = true
 # Set GITHUB_COPILOT_TOKEN only as an optional explicit environment override.
 # In Omarchy Settings, select GitHub Copilot as Primary Provider to enable it.
 enabled = false
-# Path to the official GitHub CLI. Unset looks `gh` up on PATH, which is how it
-# is normally installed; set this to pin the executable that runs on every
-# refresh.
+# Path to the official GitHub CLI. Unset checks PATH, then the standard
+# Homebrew locations on macOS. Set this to pin an executable (no fallback),
+# including for a custom install path.
 # gh_binary = "/usr/bin/gh"
 # Several GitHub accounts, each with its own Copilot plan. `gh` already keeps
 # more than one login for a host; these entries just name them, so ai-usagebar

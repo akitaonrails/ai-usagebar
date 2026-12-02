@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- **The macOS tray can find Homebrew's GitHub CLI.** When `gh` is missing
+  from the app's `PATH`, Copilot tries the standard Homebrew locations.
+  An explicit `[copilot] gh_binary` still pins the only executable tried
+  (#708).
+
 ## [1.56.0] — 2026-12-01
 
 ### Added

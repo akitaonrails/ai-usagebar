@@ -1462,8 +1462,8 @@ impl Default for OpenAiConfig {
 #[serde(default)]
 pub struct CopilotConfig {
     pub enabled: bool,
-    /// Path to the official GitHub CLI. Unset looks `gh` up on `PATH`, which
-    /// is how `gh` is normally installed; set it to pin the executable.
+    /// Path to the official GitHub CLI. Unset tries `PATH`, then standard
+    /// Homebrew locations on macOS. Set it to pin one executable.
     pub gh_binary: Option<PathBuf>,
     /// Extra Copilot accounts beyond whichever one `gh` has active, each
     /// selected with `--account <label>` (issue #378). Empty by default, so an
