@@ -498,6 +498,11 @@ stores, editor state, or browser state, and never writes the token to config or
 cache. `GITHUB_COPILOT_TOKEN` is an optional explicit environment override and
 takes precedence over GitHub CLI OAuth.
 
+On macOS, if `gh` is not found on the app's `PATH`, ai-usagebar tries the
+standard Homebrew locations. For a custom install, set `[copilot] gh_binary`
+to the full executable path; a configured path takes precedence and is the
+only one tried.
+
 ### Custom providers (static token)
 
 A service ai-usagebar does not know can still get a TUI tab and a

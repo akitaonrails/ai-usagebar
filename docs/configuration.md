@@ -636,6 +636,12 @@ credential stores and never writes the OAuth token to its config or cache.
 The helper runs asynchronously with a five-second deadline, so a slow or
 wedged OS credential store cannot freeze the TUI.
 
+If `gh` can't be found on `PATH` on macOS, ai-usagebar also checks
+`/opt/homebrew/bin/gh` and `/usr/local/bin/gh`, preferring the prefix for the
+app's architecture. This lets the tray find Homebrew without a shell's
+environment. Set `[copilot] gh_binary` to a full path to use only that
+executable, including when Homebrew is installed in a custom location.
+
 `GITHUB_COPILOT_TOKEN` is an optional explicit environment override. It takes
 precedence over `gh auth token`, which can be useful for a managed runtime that
 provides its own short-lived token. Do not put that token in `config.toml`.
