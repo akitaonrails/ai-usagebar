@@ -1082,6 +1082,8 @@ On Hyprland the popover opens next to the bar on the monitor you clicked
 `[tray] hyprctl_binary` sets that executable's absolute path (default
 `/usr/bin/hyprctl`, `~` expanded, never searched on `PATH`) for NixOS or other
 installs outside `/usr/bin`.
+In **Settings → Appearance → Theme**, **System** uses the session's GTK
+appearance. **Light** and **Dark** override it for this tray app only.
 The tray item's id is `ai-usagebar-tray`, which is what Omarchy's tray uses to
 remember a pinned icon. Not available yet on Linux: a global shortcut, Open TUI, and
 self-update (install new releases the way you installed this one).

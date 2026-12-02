@@ -34,6 +34,7 @@ use std::time::{Duration, Instant};
 use fs2::FileExt;
 use gdk::prelude::MonitorExt;
 use gdk_pixbuf::prelude::PixbufLoaderExt;
+use gtk::prelude::GtkSettingsExt;
 use serde_json::Value;
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event::{Event, StartCause, WindowEvent};
@@ -99,9 +100,8 @@ const ICON_INK: Ink = Ink::White;
 /// StatusNotifierItem id; also the binary name, so a pin by id reads clearly.
 const TRAY_ID: &str = "ai-usagebar-tray";
 
-/// What the page said it is told on `resize`; tao is the only place a theme
-/// reaches the window.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// The resolved color scheme for the opaque WebView backdrop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Theme {
     Light,
     Dark,
@@ -123,11 +123,22 @@ impl Theme {
         }
     }
 
-    fn window_theme(self) -> tao::window::Theme {
-        match self {
-            Self::Light => tao::window::Theme::Light,
-            Self::Dark => tao::window::Theme::Dark,
-        }
+    fn from_resize(value: &Value) -> Option<(Self, Option<Self>)> {
+        let scheme = Self::parse(value.get("theme")?.as_str()?)?;
+        let system = value.get("system").and_then(Value::as_bool) == Some(true);
+        Some((scheme, (!system).then_some(scheme)))
+    }
+}
+
+/// WebKitGTK uses this GTK preference for `prefers-color-scheme`. Follow the
+/// session in System mode: reapplying the page's resolved scheme would pin the
+/// same value it is trying to read. Tao's `set_theme(None)` writes a preference
+/// as well; only resetting the GTK property removes the override.
+fn apply_gtk_theme(settings: &gtk::Settings, override_theme: Option<Theme>) {
+    if let Some(theme) = override_theme {
+        settings.set_gtk_application_prefer_dark_theme(theme == Theme::Dark);
+    } else {
+        settings.reset_property("gtk-application-prefer-dark-theme");
     }
 }
 
@@ -217,6 +228,7 @@ struct TrayState {
     /// Releases the captured clicks in the order they were made.
     click_order: ClickOrder<(TrayIconEvent, Option<hypr::Anchor>)>,
     theme: Theme,
+    gtk_theme_override: Option<Theme>,
     style: PopoverStyle,
     /// Last valid CSS/logical height reported by the page.
     popover_height: f64,
@@ -304,9 +316,13 @@ fn run_loop(lock: Option<SingleInstance>) -> Result<(), String> {
         .with_resizable(false)
         .with_focused(false)
         .with_skip_taskbar(true)
-        .with_theme(Some(Theme::Light.window_theme()))
         .build(&event_loop)
         .map_err(|error| error.to_string())?;
+
+    // Start with the GTK session preference, not Tao's initial portal snapshot.
+    if let Some(settings) = gtk::Settings::default() {
+        apply_gtk_theme(&settings, None);
+    }
 
     let facts: SharedFacts = Arc::new(Mutex::new(host_facts(&config)));
     let (cmd_tx, cmd_rx) = mpsc::channel();
@@ -392,6 +408,7 @@ fn run_loop(lock: Option<SingleInstance>) -> Result<(), String> {
         show_deadline: None,
         click_order: ClickOrder::default(),
         theme: Theme::Light,
+        gtk_theme_override: None,
         style: PopoverStyle::Classic,
         popover_height: panel::WINDOW_HEIGHT,
         facts,
@@ -1299,14 +1316,11 @@ fn handle_ipc(state: &mut TrayState, body: &str, control_flow: &mut ControlFlow)
 
 /// `{"cmd":"resize","height":<logical px>,"theme":"light"|"dark","style":"classic"|"native"}`.
 /// `theme` and `style` are optional; a missing or malformed `height` is ignored.
-/// The page also sends `"system":true|false`; only the macOS host reads it.
+/// `"system":true` leaves the GTK theme unpinned while the backdrop follows
+/// the page's resolved scheme.
 fn handle_resize(state: &mut TrayState, value: &Value) {
-    if let Some(theme) = value
-        .get("theme")
-        .and_then(Value::as_str)
-        .and_then(Theme::parse)
-    {
-        apply_theme(state, theme);
+    if let Some((theme, override_theme)) = Theme::from_resize(value) {
+        apply_theme(state, theme, override_theme);
     }
     let mut resize = false;
     if let Some(style) = value
@@ -1343,12 +1357,19 @@ fn handle_resize(state: &mut TrayState, value: &Value) {
     }
 }
 
-fn apply_theme(state: &mut TrayState, theme: Theme) {
+fn apply_theme(state: &mut TrayState, theme: Theme, override_theme: Option<Theme>) {
+    // Switching from explicit to System often leaves the same resolved color
+    // on the first resize, so unpin before comparing the backdrop colors.
+    if state.gtk_theme_override != override_theme {
+        state.gtk_theme_override = override_theme;
+        if let Some(settings) = gtk::Settings::default() {
+            apply_gtk_theme(&settings, override_theme);
+        }
+    }
     if state.theme == theme {
         return;
     }
     state.theme = theme;
-    state.window.set_theme(Some(theme.window_theme()));
     if let Some(webview) = state.webview.as_ref() {
         let _ = webview.set_background_color(theme.background());
     }
@@ -2639,6 +2660,26 @@ mod tests {
     // --- Popover protocol ---------------------------------------------------
 
     #[test]
+    fn resize_keeps_the_resolved_color_separate_from_the_gtk_override() {
+        assert_eq!(
+            Theme::from_resize(&serde_json::json!({"theme": "dark", "system": true})),
+            Some((Theme::Dark, None))
+        );
+        assert_eq!(
+            Theme::from_resize(&serde_json::json!({"theme": "dark", "system": false})),
+            Some((Theme::Dark, Some(Theme::Dark)))
+        );
+        assert_eq!(
+            Theme::from_resize(&serde_json::json!({"theme": "light"})),
+            Some((Theme::Light, Some(Theme::Light)))
+        );
+        assert_eq!(
+            Theme::from_resize(&serde_json::json!({"height": 400})),
+            None
+        );
+    }
+
+    #[test]
     #[ignore = "requires WebKitGTK and a private X11 display"]
     fn webkit_loads_the_bundled_popover_and_blocks_frames() {
         use gtk::prelude::WidgetExt;
@@ -2690,6 +2731,46 @@ mod tests {
             )
             .expect("request an inert frame");
         wait_for("csp-frame-blocked");
+
+        // Use Adwaita's plain name so a theme name ending in "-dark" does not
+        // independently opt WebKit into dark mode. The private X11 session
+        // supplies the baseline preference; we do not change its settings.
+        let settings = gtk::Settings::default().expect("GTK settings");
+        settings.set_gtk_theme_name(Some("Adwaita"));
+        let session_is_dark = settings.is_gtk_application_prefer_dark_theme();
+        let (session, explicit) = if session_is_dark {
+            ("webkit-dark", Theme::Light)
+        } else {
+            ("webkit-light", Theme::Dark)
+        };
+        let pinned = if session_is_dark {
+            "webkit-light"
+        } else {
+            "webkit-dark"
+        };
+        webview
+            .evaluate_script(
+                r#"
+            {
+                const media = window.matchMedia("(prefers-color-scheme: dark)");
+                const report = () => window.ipc.postMessage(JSON.stringify({
+                    cmd: media.matches ? "webkit-dark" : "webkit-light",
+                }));
+                media.addEventListener("change", report);
+                report();
+            }
+        "#,
+            )
+            .expect("observe the WebKit color scheme");
+        wait_for(session);
+        apply_gtk_theme(&settings, Some(explicit));
+        wait_for(pinned);
+        apply_gtk_theme(&settings, None);
+        assert_eq!(
+            settings.is_gtk_application_prefer_dark_theme(),
+            session_is_dark
+        );
+        wait_for(session);
     }
 
     #[test]

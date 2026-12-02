@@ -1036,7 +1036,7 @@ fn handle_ipc(state: &mut TrayState, body: &str, control_flow: &mut ControlFlow)
 
 /// `{"cmd":"resize","height":<logical px>,"theme":"light"|"dark","style":"classic"|"native"}`.
 /// `theme` and `style` are optional; a missing or malformed `height` is ignored.
-/// The page also sends `"system":true|false`; only the macOS host reads it.
+/// The page also sends `"system":true|false`; Windows uses only the resolved scheme.
 fn handle_resize(state: &mut TrayState, value: &Value) {
     if let Some(theme) = value
         .get("theme")

@@ -7,6 +7,10 @@
   page then read that pin back as the OS preference, so switching to System
   kept the last choice. System now unpins the window.
 
+- **Linux tray: System follows the desktop theme again after a manual choice.**
+  The popover no longer feeds its own color preference back into GTK when
+  switching from Light or Dark to System.
+
 ## [1.56.0] — 2026-12-01
 
 ### Added
