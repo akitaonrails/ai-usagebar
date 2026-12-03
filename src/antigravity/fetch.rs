@@ -1456,10 +1456,7 @@ fn parse_reset(value: &serde_json::Value, field: &str) -> Result<Option<DateTime
     match value {
         serde_json::Value::Null => Ok(None),
         serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s)
-            .map(|dt| {
-                let utc = dt.with_timezone(&Utc);
-                (utc.timestamp() > 0).then_some(utc)
-            })
+            .map(|dt| super::reported_reset(dt.with_timezone(&Utc)))
             .map_err(|_| AppError::Schema(format!("antigravity: invalid {field}"))),
         _ => Err(AppError::Schema(format!(
             "antigravity: {field} must be a timestamp or null"
