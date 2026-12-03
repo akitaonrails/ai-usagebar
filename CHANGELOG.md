@@ -5,6 +5,10 @@
 - The macOS Swift test runner isolates the harness's home and runtime
   environment, so local account preferences no longer make its tests fail.
 
+- Saving or enabling a provider in the macOS TUI no longer runs an unsupported
+  Waybar refresh signal. Best-effort Waybar refresh failures stay silent
+  instead of overwriting the terminal UI.
+
 ## [1.57.0] — 2026-12-02
 
 ### Added

@@ -1525,6 +1525,7 @@ After saving:
 
 - TUI tabs fetch again immediately.
 - Waybar modules configured with `signal: 13` refresh through `SIGRTMIN+13`.
+- Waybar refresh signaling is skipped on macOS and Windows.
 - Other Waybar modules refresh on their next interval. Run
   `pkill -SIGUSR2 waybar` to force a full reload.
 
