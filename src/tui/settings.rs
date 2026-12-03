@@ -604,6 +604,31 @@ fn saved_status() -> String {
     )
 }
 
+/// Insert a complete terminal paste only into the focused credential field.
+/// Reject invalid input atomically, without executing any pasted control keys.
+pub fn handle_paste(state: &mut SettingsState, text: &str) {
+    const REJECTED: &str = "paste rejected: use a single-line key of at most 16 KiB";
+    if state.picker.is_some() || text.is_empty() {
+        return;
+    }
+    let Some(input) = state.focused_key_mut() else {
+        return;
+    };
+    if text.chars().any(char::is_control)
+        || text.len() > MAX_API_KEY_BYTES.saturating_sub(input.buf.len())
+    {
+        state.status = REJECTED.into();
+        return;
+    }
+    let byte_idx = input.char_to_byte(input.cursor);
+    input.buf.insert_str(byte_idx, text);
+    input.cursor += text.chars().count();
+    input.dirty = true;
+    if state.status == REJECTED {
+        state.status.clear();
+    }
+}
+
 /// Key map. Returns the action to perform after the keypress.
 pub fn handle_key(state: &mut SettingsState, code: KeyCode, mods: KeyModifiers) -> Action {
     // The vendor picker consumes every key while open (Ctrl-C stays global),
@@ -3506,6 +3531,114 @@ api_key_env = "OPENROUTER_WORK_API_KEY"
         assert!(s.keys[key_index(VendorId::Grok)].dirty);
         // No other field was touched.
         assert!(s.keys[key_index(VendorId::Zai)].buf.is_empty());
+    }
+
+    #[test]
+    fn paste_inserts_at_unicode_cursor_without_revealing_or_changing_other_fields() {
+        let mut s = blank_state(VendorId::Anthropic);
+        let i = key_index(VendorId::Grok);
+        s.focus = Focus::Key(i);
+        s.keys[i] = KeyInput::from_config(Some("α尾"));
+        s.keys[i].move_left();
+        handle_paste(&mut s, "test-🔑");
+        assert_eq!(s.keys[i].buf, "αtest-🔑尾");
+        assert_eq!(s.keys[i].cursor, 7);
+        assert!(s.keys[i].dirty);
+        assert_eq!(s.keys[i].display(), "•".repeat(8));
+        assert!(
+            s.keys
+                .iter()
+                .enumerate()
+                .all(|(j, key)| j == i || !key.dirty)
+        );
+        assert!(s.vendors.iter().all(|vendor| !vendor.dirty));
+        assert!(s.status.is_empty());
+
+        // Explicit reveal remains controlled by the existing Ctrl-V binding.
+        handle_key(&mut s, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        handle_paste(&mut s, "z");
+        assert!(s.keys[i].revealed);
+        assert_eq!(s.keys[i].buf, "αtest-🔑z尾");
+    }
+
+    #[test]
+    fn paste_rejects_empty_controls_and_oversized_values_atomically() {
+        let mut s = blank_state(VendorId::Anthropic);
+        s.focus = Focus::Key(0);
+        for text in [
+            "",
+            "test\nkey",
+            "test\r\n",
+            "test\tkey",
+            "test\0key",
+            "\u{1b}q",
+            "\u{7f}",
+            "\u{85}",
+        ] {
+            s.keys[0] = KeyInput::from_config(Some("keep"));
+            s.keys[0].move_left();
+            s.status.clear();
+            handle_paste(&mut s, text);
+            assert_eq!(s.keys[0].buf, "keep");
+            assert_eq!(s.keys[0].cursor, 3);
+            assert!(!s.keys[0].dirty);
+            if text.is_empty() {
+                assert!(s.status.is_empty());
+            } else {
+                assert!(s.status.starts_with("paste rejected:"));
+                assert!(!s.status.contains(text));
+            }
+        }
+
+        s.keys[0] = KeyInput::from_config(Some("é"));
+        handle_paste(&mut s, &"x".repeat(MAX_API_KEY_BYTES - 1));
+        assert_eq!(s.keys[0].buf, "é", "the limit counts existing UTF-8 bytes");
+        assert!(!s.keys[0].dirty);
+        assert!(s.status.starts_with("paste rejected:"));
+        handle_paste(&mut s, &"x".repeat(MAX_API_KEY_BYTES - 2));
+        assert_eq!(s.keys[0].buf.len(), MAX_API_KEY_BYTES);
+        assert!(
+            s.status.is_empty(),
+            "a valid paste clears its rejection feedback"
+        );
+        let cursor = s.keys[0].cursor;
+        handle_paste(&mut s, "x");
+        assert_eq!(s.keys[0].buf.len(), MAX_API_KEY_BYTES);
+        assert_eq!(s.keys[0].cursor, cursor);
+
+        s.keys[0] = KeyInput::default();
+        s.status = "save failed: fixture error".into();
+        handle_paste(&mut s, "test-key");
+        assert_eq!(s.status, "save failed: fixture error");
+    }
+
+    #[test]
+    fn paste_is_ignored_outside_key_fields_and_while_picker_is_open() {
+        let mut s = blank_state(VendorId::Anthropic);
+        for focus in [
+            Focus::Primary,
+            Focus::Vendor(0),
+            Focus::Account(0),
+            Focus::NotifyEnabled,
+            Focus::NotifyThreshold,
+            Focus::Save,
+            Focus::Key(usize::MAX),
+        ] {
+            s.focus = focus;
+            handle_paste(&mut s, "sqrc 12");
+        }
+        s.focus = Focus::Key(0);
+        s.picker = Some(PrimaryPicker::default());
+        handle_paste(&mut s, "test-key");
+        assert!(s.picker.is_some());
+        assert!(s.keys.iter().all(|key| key.buf.is_empty() && !key.dirty));
+        assert_eq!(s.primary, VendorId::Anthropic);
+        assert!(s.vendors.iter().all(|vendor| !vendor.dirty));
+        assert!(s.notify_enabled);
+        assert!(!s.notify_enabled_dirty);
+        assert_eq!(s.notify_threshold.buf, "97");
+        assert!(!s.notify_threshold.dirty);
+        assert!(s.status.is_empty());
     }
 
     #[test]
