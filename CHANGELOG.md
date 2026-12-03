@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- **OpenRouter keeps cached balances and usage tied to the resolved API key.**
+  Replacing the default key or a named account's key no longer displays the
+  previous key's reading or inherits its known rate-limit backoff. Failures
+  with the same key still retain its last good reading, marked stale.
+
 ## [1.57.0] — 2026-12-02
 
 ### Added
