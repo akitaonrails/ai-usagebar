@@ -131,9 +131,14 @@ impl Cache {
     /// Age of the payload (`None` if it doesn't exist). Used by the widget to
     /// decide whether the 60s cache window applies.
     pub fn payload_age(&self) -> Option<Duration> {
-        let meta = fs::metadata(self.payload_path()).ok()?;
-        let mtime = meta.modified().ok()?;
-        SystemTime::now().duration_since(mtime).ok()
+        let modified = self.payload_modified_at()?;
+        SystemTime::now().duration_since(modified).ok()
+    }
+
+    /// The exact timestamp of the cached reading. Relative reset counters
+    /// must be anchored here rather than at the time a consumer reads them.
+    pub fn payload_modified_at(&self) -> Option<SystemTime> {
+        fs::metadata(self.payload_path()).ok()?.modified().ok()
     }
 
     /// Returns the cached payload only if it is younger than `ttl`. Used as

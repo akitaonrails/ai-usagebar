@@ -151,6 +151,11 @@ selects — most of the time both are `0`.
 Session and weekly families are empty when the API omits that window. The
 default widget automatically uses weekly values for a weekly-only response.
 
+When a response supplies only a relative reset interval, cached readings keep
+the deadline anchored to their original timestamp. Reusing them during the
+cache TTL, rate-limit backoff, or a failed refresh does not restart the countdown.
+An explicit reset timestamp from the API takes priority.
+
 `{oai_resets_available}` is the number of banked rate-limit reset credits —
 the ones Codex lets you redeem by hand, not the automatic window rollover in
 `{oai_session_reset}`. `{oai_resets}` is the compact count (`2 resets
