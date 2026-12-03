@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## [1.57.1] — 2026-12-03
+
+### Changed
+
+- Update Clap to 4.6.10, rmcp to 3.12.1, and Wry to 0.57.4. Update the
+  pinned release action used to install `cross` (#715–#718).
+
 ### Fixed
 
 - The macOS Swift test runner isolates the harness's home and runtime
@@ -6013,7 +6020,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.0...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.1...HEAD
+[1.57.1]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.0...v1.57.1
 [1.57.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.56.0...v1.57.0
 [1.56.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.2...v1.56.0
 [1.55.2]: https://github.com/akitaonrails/ai-usagebar/compare/v1.55.1...v1.55.2
