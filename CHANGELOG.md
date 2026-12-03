@@ -20,6 +20,13 @@
 - The TUI keeps readings visible during refresh, but shows the provider error
   when the provider no longer considers those readings usable (#720).
 
+- **OpenRouter keeps cached balances and usage tied to the resolved API key.**
+  Replacing the default key or a named account's key no longer displays the
+  previous key's reading or inherits its known rate-limit backoff. Failures
+  with the same key still retain its last good reading, marked stale.
+  Changing or removing the optional management key stops showing its
+  previously cached recent models (#721).
+
 ## [1.57.0] — 2026-12-02
 
 ### Added
