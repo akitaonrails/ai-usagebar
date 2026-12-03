@@ -1,9 +1,12 @@
 //! OpenRouter fetch — combines `/api/v1/credits` and `/api/v1/key` under
 //! the shared cache + flock primitives.
 
-use std::time::Duration;
+use std::fmt::Write as _;
+use std::time::{Duration, SystemTime};
 
-use crate::cache::{Cache, acquire_lock_async, atomic_write, fingerprint_of, human_backoff};
+use sha2::{Digest, Sha256};
+
+use crate::cache::{Cache, acquire_lock_async, atomic_write, human_backoff};
 use crate::error::{AppError, Result};
 use crate::usage::OpenRouterSnapshot;
 
@@ -30,6 +33,31 @@ impl Default for Endpoints {
     }
 }
 
+struct CacheScope {
+    core: String,
+    activity: Option<String>,
+}
+
+impl CacheScope {
+    fn new(api_key: &str, management_key: Option<&str>, endpoints: &Endpoints) -> Self {
+        // Hash structured inputs so neither credentials nor potentially
+        // sensitive endpoint overrides need to be written to disk.
+        fn identity(fields: &[&str]) -> String {
+            let digest = Sha256::digest(serde_json::json!(fields).to_string());
+            let mut fingerprint = String::with_capacity(digest.len() * 2);
+            for byte in digest {
+                let _ = write!(fingerprint, "{byte:02x}");
+            }
+            fingerprint
+        }
+
+        Self {
+            core: identity(&[api_key, &endpoints.credits, &endpoints.key]),
+            activity: management_key.map(|key| identity(&[key, &endpoints.activity])),
+        }
+    }
+}
+
 /// This vendor's [`Outcome`](crate::outcome::Outcome) — the shared shape,
 /// specialised to its snapshot.
 pub type FetchOutcome = crate::outcome::Outcome<OpenRouterSnapshot>;
@@ -49,17 +77,25 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    let target = fingerprint_of(api_key);
-    bind_cache_key(cache, &target)?;
+    let scope = CacheScope::new(api_key, management_key, endpoints);
+    bind_cache_scope(cache, &scope.core)?;
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, cache, false, &target)
+    let now = SystemTime::now();
+    let backoff = cache.backoff_remaining_at(now);
+    if let Some(bytes) = cache.fresh_payload_at(cache_ttl, now)?
+        // A changed activity scope should refresh without waiting out the
+        // TTL, but it cannot invalidate core data or bypass its backoff.
+        && let Ok(snap) = parse_cache(&bytes, &scope, backoff.is_none())
     {
-        return Ok(outcome);
+        return Ok(crate::outcome::Outcome::cached(
+            snap,
+            cache,
+            backoff.is_some(),
+        ));
     }
     // A legacy or damaged payload must not bypass an existing backoff when
-    // its key cannot be established. Only a known key change clears it.
-    if let Some(remaining) = cache.backoff_remaining() {
+    // its source cannot be established. Only a known source change clears it.
+    if let Some(remaining) = backoff {
         return Err(AppError::Http {
             status: 429,
             body: format!("rate limited; next attempt in {}", human_backoff(remaining)),
@@ -71,32 +107,33 @@ pub async fn fetch_snapshot(
             let snap = combine(credits, key, recent_models);
             // Serialize back to JSON for the cache.
             let cache_repr = serde_json::json!({
-                "target": target,
+                "target": scope.core,
+                "activity_target": scope.activity,
                 "snapshot": serde_repr(&snap),
             });
             let bytes = serde_json::to_vec(&cache_repr)?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
-        Err(e) if e.is_transient() => fallback_silent(cache, &target, e),
+        Err(e) if e.is_transient() => fallback(cache, None, &scope, e),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
-            fallback_with_error(cache, last_error, &target, AppError::Http { status, body })
+            fallback(cache, last_error, &scope, AppError::Http { status, body })
         }
         Err(e) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &e.to_string()));
-            fallback_with_error(cache, last_error, &target, e)
+            fallback(cache, last_error, &scope, e)
         }
     }
 }
 
 /// Called under the fetch lock, before either reuse or a network request. The
 /// target-only envelope records ownership even when the first request fails:
-/// a different key must not inherit that key's 429 or authentication error.
+/// a different source must not inherit that source's 429 or auth error.
 /// It cannot parse as a reading, and Cache::forget removes it normally.
-fn bind_cache_key(cache: &Cache, target: &str) -> Result<()> {
+fn bind_cache_scope(cache: &Cache, target: &str) -> Result<()> {
     let bytes = cache.maybe_payload()?;
     let previous_target = bytes
         .as_deref()
@@ -105,13 +142,13 @@ fn bind_cache_key(cache: &Cache, target: &str) -> Result<()> {
     if previous_target.as_deref() == Some(target) {
         return Ok(());
     }
-    // Older caches carry no identity. Do not claim their backoff belongs to
-    // this key, or discard it merely because its payload cannot be reused.
+    // Older caches carry no identity. Do not assign their backoff to the
+    // current source, or discard it just because the payload cannot be reused.
     if previous_target.is_none() && cache.backoff_remaining().is_some() {
         return Ok(());
     }
     // Invalidate first: a failed cleanup or binding write must never make
-    // the previous snapshot eligible under the replacement key.
+    // the previous snapshot eligible under the replacement source.
     cache
         .try_forget()
         .map_err(|error| AppError::io_at(cache.dir(), error))?;
@@ -121,34 +158,35 @@ fn bind_cache_key(cache: &Cache, target: &str) -> Result<()> {
     )
 }
 
-fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, target))
-}
-
-fn fallback_with_error(
+fn fallback(
     cache: &Cache,
     last_error: Option<(u16, String)>,
-    target: &str,
+    scope: &CacheScope,
     original: AppError,
 ) -> Result<FetchOutcome> {
     crate::outcome::fallback(cache, last_error, original, |bytes| {
-        parse_cache(bytes, target)
+        parse_cache(bytes, scope, false)
     })
-}
-
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(&bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 /// Cached money is required, not optional: a truncated or half-written payload
 /// must be refetched rather than rendered as $0.00 with a free-tier badge.
 /// `limit`/`limit_remaining` stay optional — the API itself returns them null.
-fn parse_cache(bytes: &[u8], target: &str) -> Result<OpenRouterSnapshot> {
+fn parse_cache(
+    bytes: &[u8],
+    scope: &CacheScope,
+    require_activity_match: bool,
+) -> Result<OpenRouterSnapshot> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
-    if v.get("target").and_then(serde_json::Value::as_str) != Some(target) {
+    if v["target"].as_str() != Some(&scope.core) {
         return Err(AppError::Schema(
-            "OpenRouter cache belongs to a different key or has no key identity".into(),
+            "OpenRouter cache belongs to a different or unidentified usage source".into(),
+        ));
+    }
+    let activity_matches = v["activity_target"].as_str() == scope.activity.as_deref();
+    if require_activity_match && !activity_matches {
+        return Err(AppError::Schema(
+            "OpenRouter activity source changed".into(),
         ));
     }
     let s = v
@@ -200,8 +238,8 @@ fn parse_cache(bytes: &[u8], target: &str) -> Result<OpenRouterSnapshot> {
             .ok_or_else(|| AppError::Schema("openrouter cache missing 'is_free_tier'".into()))?,
         limit: optional_money("limit", true)?,
         limit_remaining: optional_money("limit_remaining", false)?,
-        recent_models: s
-            .get("recent_models")
+        recent_models: (activity_matches && scope.activity.is_some())
+            .then(|| &s["recent_models"])
             .and_then(serde_json::Value::as_array)
             .map(|arr| {
                 arr.iter()
@@ -250,7 +288,16 @@ async fn fetch_live(
     };
     let (credits, key, activity) = tokio::join!(credits_fut, key_fut, activity_fut);
     let recent_models = match activity {
-        Some(Ok(items)) => extract_recent_models(items),
+        Some(Ok(mut items)) => {
+            if let Some(key) = management_key {
+                items.retain(|item| {
+                    item.model
+                        .as_deref()
+                        .is_none_or(|model| crate::display::redact_secret(model, key) == model)
+                });
+            }
+            extract_recent_models(items)
+        }
         _ => Vec::new(),
     };
     Ok((credits?, key?, recent_models))
@@ -556,7 +603,8 @@ mod tests {
         assert!(cache.backoff_remaining().is_some());
         let binding = cache.maybe_payload().unwrap().unwrap();
         assert!(!String::from_utf8_lossy(&binding).contains("limited-key"));
-        assert!(parse_cache(&binding, &fingerprint_of("limited-key")).is_err());
+        let scope = CacheScope::new("limited-key", None, &endpoints);
+        assert!(parse_cache(&binding, &scope, true).is_err());
         // A different key gets its own first request, despite the previous
         // key's backoff and the absence of any successful snapshot.
         seed_first_account(&mut server, &client, &cache, &endpoints).await;
@@ -655,7 +703,8 @@ mod tests {
         seed_first_account(&mut server, &client, &cache, &endpoints).await;
         assert!(cache.backoff_remaining().is_none());
         let migrated = cache.maybe_payload().unwrap().unwrap();
-        assert!(parse_cache(&migrated, &fingerprint_of("first-account-key")).is_ok());
+        let scope = CacheScope::new("first-account-key", None, &endpoints);
+        assert!(parse_cache(&migrated, &scope, true).is_ok());
     }
 
     #[tokio::test]
@@ -856,15 +905,23 @@ mod tests {
         let personal_bytes = caches[1].maybe_payload().unwrap().unwrap();
         assert_ne!(work_bytes, personal_bytes);
         assert_eq!(
-            parse_cache(&work_bytes, &fingerprint_of("work-key"))
-                .unwrap()
-                .label,
+            parse_cache(
+                &work_bytes,
+                &CacheScope::new("work-key", None, &endpoints),
+                true
+            )
+            .unwrap()
+            .label,
             "OpenRouter — work"
         );
         assert_eq!(
-            parse_cache(&personal_bytes, &fingerprint_of("personal-key"))
-                .unwrap()
-                .label,
+            parse_cache(
+                &personal_bytes,
+                &CacheScope::new("personal-key", None, &endpoints),
+                true,
+            )
+            .unwrap()
+            .label,
             "OpenRouter — home"
         );
     }
@@ -964,9 +1021,10 @@ mod tests {
             .await;
 
         let (_td, cache) = cache_fixture();
+        let endpoints = endpoints_for(&server);
         // Seed cache with a "snapshot" repr.
         let seed = serde_json::json!({
-            "target": fingerprint_of("k"),
+            "target": CacheScope::new("k", None, &endpoints).core,
             "snapshot": {
                 "label":"OpenRouter — seed","total_credits": 50.0,
                 "total_usage": 10.0,"usage_daily":1.0,"usage_weekly":3.0,
@@ -977,11 +1035,6 @@ mod tests {
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            credits: format!("{}/api/v1/credits", server.url()),
-            key: format!("{}/api/v1/key", server.url()),
-            activity: format!("{}/api/v1/activity", server.url()),
-        };
         let out = fetch_snapshot(
             &client,
             "k",
@@ -1067,6 +1120,98 @@ mod tests {
             ]
         );
         activity.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn changing_activity_settings_keeps_only_core_usage_during_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        mock_credits_and_key(&mut server).await;
+        let activity = server
+            .mock("GET", "/api/v1/activity")
+            .match_header("authorization", "Bearer sk-or-mgmt")
+            .with_body(r#"{"data":[{"model":"example/model-a","usage":1.25,"requests":42}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let client = reqwest::Client::new();
+        let endpoints = endpoints_for(&server);
+        let (_td, cache) = cache_fixture();
+        let initial = fetch_snapshot(
+            &client,
+            "sk-or-test",
+            Some("sk-or-mgmt"),
+            &cache,
+            &endpoints,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(initial.snapshot.recent_models.len(), 1);
+        activity.assert_async().await;
+        cache.write_last_error(429, "rate limited");
+        let request = server
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+
+        let mut edited_activity = endpoints.clone();
+        edited_activity.activity.push_str("?edited=true");
+        for (management_key, endpoints, expect_activity) in [
+            (Some("sk-or-mgmt"), &endpoints, true),
+            (Some("sk-or-new-mgmt"), &endpoints, false),
+            (None, &endpoints, false),
+            (Some("sk-or-mgmt"), &edited_activity, false),
+        ] {
+            let out = fetch_snapshot(
+                &client,
+                "sk-or-test",
+                management_key,
+                &cache,
+                endpoints,
+                Duration::from_secs(60),
+            )
+            .await
+            .unwrap();
+            assert!(out.stale);
+            assert_eq!(
+                out.last_error.as_ref().map(|(status, _)| *status),
+                Some(429)
+            );
+            assert_eq!(out.snapshot.total_usage, initial.snapshot.total_usage);
+            if expect_activity {
+                assert_eq!(out.snapshot.recent_models, initial.snapshot.recent_models);
+            } else {
+                assert!(out.snapshot.recent_models.is_empty());
+            }
+        }
+        request.assert_async().await;
+        request.remove_async().await;
+
+        // Once live requests are allowed again, a changed management key
+        // refreshes normally instead of waiting for the old snapshot's TTL.
+        std::fs::write(cache.retry_after_path(), "0").unwrap();
+        let replacement = server
+            .mock("GET", "/api/v1/activity")
+            .match_header("authorization", "Bearer sk-or-new-mgmt")
+            .with_body(r#"{"data":[{"model":"example/model-b","usage":0.5,"requests":5}]}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let out = fetch_snapshot(
+            &client,
+            "sk-or-test",
+            Some("sk-or-new-mgmt"),
+            &cache,
+            &endpoints,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        assert!(!out.stale);
+        assert_eq!(out.snapshot.total_usage, initial.snapshot.total_usage);
+        assert_eq!(out.snapshot.recent_models, ["model-b ($0.50 · 5 reqs)"]);
+        replacement.assert_async().await;
     }
 
     #[tokio::test]

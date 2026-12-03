@@ -53,11 +53,17 @@ The default account keeps the original
 `~/.cache/ai-usagebar/openrouter/` cache. Named accounts use
 `~/.cache/ai-usagebar/openrouter/<label>/`.
 
-Each cache is also bound to a one-way fingerprint of the resolved API key.
+Each cache is also bound to a one-way fingerprint of the resolved API key
+and the endpoints that report balances and usage.
 Replacing a key through the environment, configuration, TUI, or an existing
 Keychain item requires a new reading; the previous key's balance and usage
 cannot become the replacement's stale fallback. A failure with the same key
 still keeps its own last good reading, marked stale. Cache paths do not change.
+
+Recent models are tied separately to the optional management key and its
+activity endpoint. Changing or removing that key clears the old recent
+models from the display without clearing a balance or usage rate-limit
+backoff.
 
 Older caches without a key fingerprint are refetched once. If one already has
 an active HTTP 429 backoff, the app waits for that deadline without displaying
