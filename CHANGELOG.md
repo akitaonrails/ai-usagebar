@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- Saving or enabling a provider in the macOS TUI no longer runs an unsupported
+  Waybar refresh signal. Best-effort Waybar refresh failures stay silent
+  instead of overwriting the terminal UI.
+
 ## [1.57.0] — 2026-12-02
 
 ### Added
