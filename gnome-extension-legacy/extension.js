@@ -270,6 +270,8 @@ class AiUsageBarIndicator extends PanelMenu.Button {
         titles.add_child(new St.Label({text: entry.title, style_class: 'aiub-title'}));
         if (entry.plan)
             titles.add_child(new St.Label({text: entry.plan.toUpperCase(), style_class: 'aiub-plan'}));
+        if (entry.stale)
+            titles.add_child(new St.Label({text: 'Cached', style_class: 'aiub-detail'}));
         header.add_child(titles);
         const pcts = entry.rows.filter(r => r.type === 'metric' && Number.isFinite(r.percent)).map(r => r.percent);
         if (pcts.length) {
@@ -371,11 +373,11 @@ class AiUsageBarIndicator extends PanelMenu.Button {
         return body;
     }
 
-    _updatedAgo() {
+    _checkedAgo() {
         if (!this._reportAt)
             return '';
         const mins = Math.floor((Date.now() - this._reportAt) / 60000);
-        return `Updated ${mins < 1 ? 'just now' : `${mins}m ago`}`;
+        return `Checked ${mins < 1 ? 'just now' : `${mins}m ago`}`;
     }
 
     _paintReport(report) {
@@ -399,7 +401,7 @@ class AiUsageBarIndicator extends PanelMenu.Button {
         if (entries.length > 1)
             panel.add_child(this._tabs(entries, entry.id));
         panel.add_child(this._entryBody(entry, this._colors()));
-        const ago = this._updatedAgo();
+        const ago = this._checkedAgo();
         if (ago)
             panel.add_child(new St.Label({text: ago, style_class: 'aiub-footer',
                 x_align: Clutter.ActorAlign.CENTER}));

@@ -156,11 +156,11 @@ class AiUsageBarIndicator extends PanelMenu.Button {
         });
     }
 
-    _updatedAgo() {
+    _checkedAgo() {
         if (!this._reportAt)
             return '';
         const mins = Math.floor((Date.now() - this._reportAt) / 60000);
-        return `Updated ${mins < 1 ? 'just now' : `${mins}m ago`}`;
+        return `Checked ${mins < 1 ? 'just now' : `${mins}m ago`}`;
     }
 
     _paintReport(report) {
@@ -183,7 +183,7 @@ class AiUsageBarIndicator extends PanelMenu.Button {
             panel.add_child(this._tabs(entries, entry.id));
         panel.add_child(entryBody(entry, this._colors(),
             {showBars: this._settings.get_string('menu-summary-style') === 'bars'}));
-        const ago = this._updatedAgo();
+        const ago = this._checkedAgo();
         if (ago)
             panel.add_child(new St.Label({text: ago, style_class: 'aiub-footer',
                 x_align: Clutter.ActorAlign.CENTER}));

@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- GNOME menus and the desktop widget label cached provider results. Menus say
+  when they last checked for usage rather than implying the data was refreshed
+  (#719).
+
 ## [1.57.0] — 2026-12-02
 
 ### Added
