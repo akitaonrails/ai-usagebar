@@ -516,19 +516,10 @@ impl App {
         let Some(index) = self.tabs_meta.iter().position(|current| current == tab) else {
             return false;
         };
-        let was_refreshing = self.refreshing_tabs.remove(tab);
-        // If revalidation fails after a successful snapshot, preserve the
-        // useful data but make the failure explicit. Initial failures still
-        // become the normal Error state because there is no data to preserve.
-        if was_refreshing
-            && let TabState::Ready(ready) = &mut self.tabs[index]
-            && let TabState::Error { message, .. } = state
-        {
-            ready.stale = true;
-            ready.last_error = Some((0, message));
-        } else {
-            self.tabs[index] = state;
-        }
+        self.refreshing_tabs.remove(tab);
+        // The provider decides whether cached usage can still be displayed.
+        // It returns a stale Ready state when fallback is allowed.
+        self.tabs[index] = state;
         true
     }
 
@@ -2147,29 +2138,42 @@ mod tests {
     }
 
     #[test]
-    fn failed_revalidation_preserves_snapshot_with_visible_warning() {
+    fn completed_refresh_error_replaces_the_snapshot_but_in_flight_keeps_it() {
         let tab = TabId::vendor(VendorId::Openrouter);
         let fetched_at = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
         let mut app = App::with_theme(vec![tab.clone()], Theme::default());
         app.tabs[0] = ready_at(fetched_at);
 
         assert!(app.begin_refresh(&tab));
-        assert!(app.apply_refresh(app.tab_generation, &tab, TabState::error("refresh failed"),));
+        assert!(matches!(&app.tabs[0], TabState::Ready(ready)
+            if ready.fetched_at == Some(fetched_at)));
+
+        let failed = TabState::error_with_plan("refresh failed", Some("Pro".into()));
+        assert!(app.apply_refresh(app.tab_generation, &tab, failed));
         assert!(!app.is_refreshing(&tab));
-        match &app.tabs[0] {
-            TabState::Ready(ready) => {
-                assert_eq!(ready.fetched_at, Some(fetched_at));
-                assert!(ready.stale);
-                assert_eq!(ready.last_error, Some((0, "refresh failed".into())));
-            }
-            other => panic!("last successful snapshot was lost: {other:?}"),
-        }
-        let sections = crate::tui::panels::sections_for(&app.tabs[0], Utc::now(), 5);
-        assert!(sections.iter().any(|section| matches!(
-            section,
-            crate::tui::panels::Section::Text { label, value }
-                if label == "Warning" && value == "refresh failed"
-        )));
+        assert!(matches!(&app.tabs[0], TabState::Error { message, plan }
+            if message == "refresh failed" && plan.as_deref() == Some("Pro")));
+    }
+
+    #[test]
+    fn backend_approved_stale_snapshot_still_replaces_in_flight_state() {
+        let tab = TabId::vendor(VendorId::Openrouter);
+        let earlier = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
+        let cached = Utc.with_ymd_and_hms(2026, 5, 23, 12, 1, 0).unwrap();
+        let mut app = App::with_theme(vec![tab.clone()], Theme::default());
+        app.tabs[0] = ready_at(earlier);
+        assert!(app.begin_refresh(&tab));
+
+        let TabState::Ready(mut ready) = ready_at(cached) else {
+            unreachable!();
+        };
+        ready.stale = true;
+        ready.last_error = Some((401, crate::error::AUTH_FAILURE_MESSAGE.into()));
+        assert!(app.apply_refresh(app.tab_generation, &tab, TabState::Ready(ready)));
+        assert!(!app.is_refreshing(&tab));
+        assert!(matches!(&app.tabs[0], TabState::Ready(ready)
+            if ready.stale && ready.fetched_at == Some(cached)
+                && ready.last_error.as_ref().map(|(status, _)| *status) == Some(401)));
     }
 
     #[test]

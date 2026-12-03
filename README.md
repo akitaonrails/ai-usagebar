@@ -1417,8 +1417,8 @@ make clippy                                        # cargo clippy -D warnings
 - `q` / `Esc` / `Ctrl-C` — quit
 
 The TUI refreshes every 60 seconds. During a refresh it keeps the current values
-visible with a `↻` marker. If the request fails, the last snapshot remains on
-screen and is marked stale.
+visible with a `↻` marker. If the request fails, usable cached data is marked
+stale. If the provider cannot use its cache, the TUI shows the error.
 
 OpenRouter uses the same layout for balance, usage by period, and account tier:
 
