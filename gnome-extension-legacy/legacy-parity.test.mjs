@@ -178,6 +178,9 @@ assert.equal(extensionSource.includes('destroy_all_children'), false,
 class Widget {
     clutter_text = {};
     children = [];
+    constructor(props) {
+        Object.assign(this, props);
+    }
     add_child(child) {
         this.children.push(child);
     }
@@ -187,6 +190,7 @@ const extensionContext = vm.createContext({
         gi: {
             GObject: {Object: {find_property: () => null}, registerClass: value => value},
             St: {BoxLayout: Widget, Label: Widget},
+            Clutter: {ActorAlign: {}},
             Pango: {WrapMode: {}, EllipsizeMode: {}},
         },
         misc: {extensionUtils: {getCurrentExtension: () => ({
@@ -198,28 +202,58 @@ const extensionContext = vm.createContext({
         })}},
         ui: {panelMenu: {Button: class {}}},
     },
+    Date: {now: () => 120000},
 });
 const Indicator = new vm.Script(extensionSource + '\nIndicator').runInContext(extensionContext);
 const received = [];
-const view = {
-    _settings: {get_boolean: () => false},
+let panel;
+const texts = actor => [actor.text, ...actor.children.flatMap(texts)].filter(Boolean);
+const view = Object.assign(Object.create(Indicator.prototype), {
+    _settings: {get_boolean: key => key === 'menu-compact', get_string: () => ''},
     _configuredVendors: new Set(['openai']),
     _tab: 'openai@work',
-    _header: entry => entry.id,
-    _tabs: (entries, active) => received.push([Array.from(entries, e => e.id), active]),
-    _entryBody: () => null,
-    _colors: () => ({}),
-    _updatedAgo: () => '',
-    _swapPanel: () => {},
-};
+    _reportAt: 120000,
+    _tabs: (entries, active) => {
+        received.push([Array.from(entries, e => e.id), active]);
+        return new Widget();
+    },
+    _iconButton: () => new Widget(),
+    _swapPanel: value => { panel = value; },
+});
 const expectedIds = ['openai@home', 'openai@work', 'custom:example@lab'];
 const ready = legacyReport.parseReport(JSON.stringify({
-    entries: expectedIds.map(id => ({id, name: id, sections: []})),
+    entries: [
+        {id: expectedIds[0], display_name: 'Home', stale: false, sections: []},
+        {id: expectedIds[1], display_name: 'Work', plan: 'Pro', stale: true,
+            sections: [{type: 'metric', label: 'Quota', percent: 42}]},
+        {id: expectedIds[2], display_name: 'Lab', error: 'No API key', sections: []},
+    ],
 }), NOW);
-Indicator.prototype._paintReport.call(view, ready);
+const header = () => panel.children.find(child => child.style_class === 'aiub-header');
+view._paintReport(ready);
 assert.deepEqual(received, [[expectedIds, 'openai@work']]);
-Indicator.prototype._paintReport.call(view, {ok: false, error: 'failed', entries: []});
-assert.equal(received.length, 1, 'a failed report must not populate account tabs');
+assert.match(panel.style_class, /\baiub-compact\b/);
+assert.deepEqual(texts(header()), ['Work', 'PRO', 'Cached', '42%']);
+view._panelError = 'Could not refresh';
+view._paintReport(ready);
+assert.ok(texts(panel).includes('Top bar: Could not refresh'));
+assert.ok(texts(header()).includes('Cached'));
+view._panelError = '';
+assert.ok(texts(panel).includes('Checked just now'));
+view._reportAt = 60000;
+view._tab = 'openai@home';
+view._paintReport(ready);
+assert.deepEqual(texts(header()), ['Home']);
+assert.ok(texts(panel).includes('Checked 1m ago'));
+view._reportAt = 0;
+view._tab = 'custom:example@lab';
+view._paintReport(ready);
+assert.deepEqual(texts(header()), ['Lab']);
+assert.ok(texts(panel).includes('No API key'));
+assert.equal(panel.children.some(child => child.style_class === 'aiub-footer'), false);
+view._paintReport({ok: false, error: 'failed', entries: []});
+assert.deepEqual(texts(panel), ['failed']);
+assert.equal(received.length, 4, 'a failed report must not populate account tabs');
 
 const metadata = JSON.parse(readFileSync(join(here, 'metadata.json'), 'utf8'));
 assert.deepEqual(metadata['shell-version'], ['42', '43', '44']);

@@ -144,7 +144,7 @@ export function entryTabs(entries, selectedId, onSelect, {scrollbar = true} = {}
     });
 }
 
-// Brand mark, title, plan and the highest usage. Callers append their buttons.
+// Brand mark, title, plan, cache state and highest usage. Callers append buttons.
 export function entryHeader(entry, mark) {
     const header = new St.BoxLayout({x_expand: true, style_class: 'aiub-header'});
     if (mark)
@@ -154,6 +154,8 @@ export function entryHeader(entry, mark) {
     titles.add_child(new St.Label({text: entry.title, style_class: 'aiub-title'}));
     if (entry.plan)
         titles.add_child(new St.Label({text: entry.plan.toUpperCase(), style_class: 'aiub-plan'}));
+    if (entry.stale)
+        titles.add_child(new St.Label({text: 'Cached', style_class: 'aiub-detail'}));
     header.add_child(titles);
     const pcts = entry.rows.filter(r => r.type === 'metric' && Number.isFinite(r.percent)).map(r => r.percent);
     if (pcts.length) {
