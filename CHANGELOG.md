@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The tray key-check regression waits for the first mock fetch to start
+  before reading its temporary config, avoiding Windows timing failures.
+
 ## [1.57.1] — 2026-12-03
 
 ### Changed
