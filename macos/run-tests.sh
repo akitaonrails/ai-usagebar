@@ -20,4 +20,9 @@ swiftc -module-cache-path "$TMP/cache" -O -parse-as-library -D SWIFT_TEST_HARNES
   "$DIR/ai-usagebar-tests.swift" \
   -o "$TMP/ai-usagebar-tests"
 
-"$TMP/ai-usagebar-tests"
+# Foundation resolves its home separately from the shell's HOME on macOS.
+# Isolate config reads and inherited runtime variables without changing the
+# compiler's environment, which may select an SDK or developer toolchain.
+mkdir -p "$TMP/home"
+env -i PATH="$PATH" CFFIXED_USER_HOME="$TMP/home" TMPDIR="$TMP" \
+  "$TMP/ai-usagebar-tests"
