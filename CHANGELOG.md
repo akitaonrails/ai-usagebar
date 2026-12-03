@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- Tray builds resolve the popover directory from the current Cargo invocation
+  when a compiled build script is reused across checkouts sharing a target
+  directory, instead of building or watching assets in the previous checkout.
+
 ## [1.57.1] — 2026-12-03
 
 ### Changed
