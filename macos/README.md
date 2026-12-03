@@ -107,6 +107,11 @@ usable window do not show a goal.
 A legacy Swift `NSMenu` (`ai-usagebar-menubar.swift`) remains in this folder
 for the old dropdown. Prefer the tray.
 
+Run its logic tests with `./macos/run-tests.sh`. The compiled harness runs
+with a fresh temporary Foundation home and a minimal environment, so a local
+`config.toml` cannot change its account-selection expectations. Compilation
+still inherits the caller's SDK and toolchain settings.
+
 > **Installing?** Follow the step-by-step in **[INSTALL.md](INSTALL.md)**.
 
 ## Vendor scope

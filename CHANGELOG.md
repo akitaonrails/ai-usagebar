@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The macOS Swift test runner isolates the harness's home and runtime
+  environment, so local account preferences no longer make its tests fail.
+
 ## [1.57.0] — 2026-12-02
 
 ### Added
