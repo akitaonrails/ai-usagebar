@@ -9,6 +9,14 @@
   Waybar refresh signal. Best-effort Waybar refresh failures stay silent
   instead of overwriting the terminal UI.
 
+- **Antigravity: untouched buckets with epoch-0 reset times no longer break
+  caching or stale fallback.** When a bucket is at 100% remaining, `agy` emits
+  `"1970-01-01T00:00:00Z"` (and `reset_in_seconds: 0` in the status line), which
+  made `expired_window` reject every cached `usage.json` as already rolled over
+  and turn transient `agy` failures into `oauth_fallback is disabled` errors for
+  the full cooldown. Non-positive reset timestamps now parse as unreported,
+  including in existing cached readings (#712).
+
 ## [1.57.0] — 2026-12-02
 
 ### Added

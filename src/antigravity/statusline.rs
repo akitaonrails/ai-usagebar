@@ -49,8 +49,20 @@ pub struct SessionSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotWindow {
     pub utilization_pct: i32,
+    #[serde(default, deserialize_with = "deserialize_quota_reset")]
     pub resets_at: Option<DateTime<Utc>>,
     pub window_duration: Duration,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn deserialize_quota_reset<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<DateTime<Utc>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<DateTime<Utc>>::deserialize(deserializer)
+        .map(|reset| reset.and_then(super::reported_reset))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -540,17 +552,19 @@ fn quota_window(
         .get("remaining_fraction")?
         .as_f64()
         .filter(|value| value.is_finite() && (0.0..=1.0).contains(value))?;
-    let resets_at = data
+    let reset_time = data
         .get("reset_time")
         .and_then(serde_json::Value::as_str)
         .and_then(|reset| DateTime::parse_from_rfc3339(reset).ok())
-        .map(|reset| reset.with_timezone(&Utc))
-        .or_else(|| {
-            data.get("reset_in_seconds")
-                .and_then(serde_json::Value::as_i64)
-                .filter(|seconds| *seconds >= 0)
-                .and_then(|seconds| now.checked_add_signed(Duration::seconds(seconds)))
-        });
+        .and_then(|reset| super::reported_reset(reset.with_timezone(&Utc)));
+    // Untouched buckets can report both epoch 0 and zero seconds (#712).
+    let resets_at = reset_time.or_else(|| {
+        data.get("reset_in_seconds")
+            .and_then(serde_json::Value::as_i64)
+            .filter(|seconds| *seconds > 0)
+            .and_then(Duration::try_seconds)
+            .and_then(|offset| now.checked_add_signed(offset))
+    });
     Some(SnapshotWindow {
         utilization_pct: ((1.0 - remaining) * 100.0).round() as i32,
         resets_at,
@@ -1068,6 +1082,62 @@ mod tests {
         assert_eq!(snapshot.weekly.unwrap().resets_at, None);
     }
 
+    #[test]
+    fn epoch_zero_reset_is_treated_as_unreported() {
+        let snapshot = snapshot_from_payload(
+            &payload(
+                "test@example.com",
+                json!({
+                    "3p-5h": {
+                        "remaining_fraction": 1.0,
+                        "reset_time": "1970-01-01T00:00:00Z",
+                        "reset_in_seconds": 0
+                    },
+                    "gemini-5h": {
+                        "remaining_fraction": 0.5,
+                        "reset_in_seconds": 0
+                    },
+                    "gemini-weekly": {
+                        "remaining_fraction": 0.8,
+                        "reset_in_seconds": 3600
+                    }
+                }),
+            ),
+            42,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.third_party_session.unwrap().resets_at, None);
+        assert_eq!(snapshot.session.unwrap().resets_at, None);
+        assert_eq!(
+            snapshot.weekly.unwrap().resets_at,
+            Some(now() + Duration::seconds(3600))
+        );
+    }
+
+    #[test]
+    fn epoch_zero_absolute_reset_keeps_a_valid_relative_reset() {
+        let snapshot = snapshot_from_payload(
+            &payload(
+                "test@example.com",
+                json!({
+                    "gemini-weekly": {
+                        "remaining_fraction": 0.8,
+                        "reset_time": "1970-01-01T00:00:00Z",
+                        "reset_in_seconds": 3600
+                    }
+                }),
+            ),
+            42,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.weekly.unwrap().resets_at,
+            Some(now() + Duration::hours(1))
+        );
+    }
+
     /// Per-model pools sort ahead of the shared buckets in key order; the
     /// canonical id must still own its slot.
     #[test]
@@ -1401,6 +1471,37 @@ mod tests {
         write_snapshot_atomic(root.path(), &sample_snapshot(42, "one@example.com")).unwrap();
         let inspector = FakeInspector::default().process(42, 1, "agy");
         assert_eq!(read_active_accounts(root.path(), &inspector).len(), 1);
+    }
+
+    #[test]
+    fn cached_status_line_epoch_zero_is_unreported_in_all_windows() {
+        let root = TempDir::new().unwrap();
+        let mut reading = sample_snapshot(42, "one@example.com");
+        let legacy = SnapshotWindow {
+            utilization_pct: 0,
+            resets_at: Some(DateTime::UNIX_EPOCH),
+            window_duration: Duration::days(7),
+        };
+        reading.third_party_weekly = Some(legacy.clone());
+        reading.argon.push(legacy);
+        reading.weekly.as_mut().unwrap().resets_at = Some(now() + Duration::hours(1));
+        write_snapshot_atomic(root.path(), &reading).unwrap();
+
+        let inspector = FakeInspector::default().process(42, 1, "agy");
+        let accounts = read_active_accounts(root.path(), &inspector);
+        let [account] = accounts.as_slice() else {
+            panic!("expected one reading, got {accounts:?}");
+        };
+        let snapshot = &account.snapshot;
+        assert_eq!(
+            snapshot.weekly.as_ref().unwrap().resets_at,
+            Some(now() + Duration::hours(1))
+        );
+        assert_eq!(
+            snapshot.third_party_weekly.as_ref().unwrap().resets_at,
+            None
+        );
+        assert_eq!(snapshot.model_pools[0].window.resets_at, None);
     }
 
     #[test]

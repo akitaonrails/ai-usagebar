@@ -1449,11 +1449,14 @@ fn pct_used(remaining_fraction: f64) -> i32 {
     used.round() as i32
 }
 
+/// `agy` emits `"1970-01-01T00:00:00Z"` (Unix epoch 0) for untouched buckets
+/// that have not started a reset window yet (#712). Map non-positive epochs to
+/// `None` so they display as unreported and do not trip [`expired_window`].
 fn parse_reset(value: &serde_json::Value, field: &str) -> Result<Option<DateTime<Utc>>> {
     match value {
         serde_json::Value::Null => Ok(None),
         serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s)
-            .map(|dt| Some(dt.with_timezone(&Utc)))
+            .map(|dt| super::reported_reset(dt.with_timezone(&Utc)))
             .map_err(|_| AppError::Schema(format!("antigravity: invalid {field}"))),
         _ => Err(AppError::Schema(format!(
             "antigravity: {field} must be a timestamp or null"
@@ -6348,5 +6351,128 @@ mod tests {
             err.to_string().contains("oauth_fallback is disabled"),
             "{err}"
         );
+    }
+
+    /// `agy` reports `"1970-01-01T00:00:00Z"` (Unix epoch 0) for untouched
+    /// buckets (#712). Treating that sentinel as unreported keeps it from
+    /// tripping `expired_window`, both on live parses and on legacy caches
+    /// written before the fix.
+    #[test]
+    fn epoch_zero_reset_time_is_unreported_and_survives_cache_parse() {
+        let summary: serde_json::Value = serde_json::from_str(
+            r#"{"groups":[
+              {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.6,"resetTime":"2026-07-22T17:47:00Z"},
+                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.9,"resetTime":"2026-07-28T17:39:58Z"}]},
+              {"displayName":"Claude and GPT models","buckets":[
+                {"bucketId":"3p-5h","window":"5h","remainingFraction":1.0,"resetTime":"1970-01-01T00:00:00Z"},
+                {"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.5,"resetTime":"2026-07-29T12:47:00Z"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let snap = parse_quota_summary(&summary, "Antigravity".into()).unwrap();
+        assert_eq!(snap.third_party_session.as_ref().unwrap().resets_at, None);
+        assert!(snap.session.as_ref().unwrap().resets_at.is_some());
+
+        let round_trip = serde_json::to_vec(&snap_to_json(&snap)).unwrap();
+        let cached = parse_cache_at(&round_trip, None, now()).unwrap();
+        assert_eq!(cached.third_party_session.as_ref().unwrap().resets_at, None);
+
+        // Existing usage.json written before this fix also loads cleanly.
+        let mut legacy = snap_to_json(&snap);
+        legacy["tp_session_reset"] = serde_json::json!("1970-01-01T00:00:00+00:00");
+        let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+        let healed = parse_cache_at(&legacy_bytes, None, now()).unwrap();
+        assert_eq!(healed.third_party_session.as_ref().unwrap().resets_at, None);
+    }
+
+    /// With an untouched epoch-0 bucket and `oauth_fallback = false`, the
+    /// reading is reused inside `QUOTA_INTERVAL` and kept stale if a later
+    /// `agy` run fails (#712).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn epoch_zero_agy_bucket_reuses_cache_and_stays_stale_when_agy_fails() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let payload = AGY_QUOTA.replace("2026-07-22T17:00:00Z", "1970-01-01T00:00:00Z");
+        let agy = td.path().join("agy");
+        crate::test_support::write_script(
+            &agy,
+            &format!(
+                "echo \"$@\" >> '{}'\n[ \"$1\" = -p ] || exit 1\ncat <<'EOF'\n{payload}\nEOF",
+                runs.display()
+            ),
+        );
+
+        let first = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy.clone()),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("live agy reading");
+        assert!(!first.stale);
+        assert_eq!(
+            first
+                .snapshot
+                .third_party_session
+                .as_ref()
+                .unwrap()
+                .resets_at,
+            None
+        );
+
+        let second = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("fresh cache hit");
+        assert!(!second.stale);
+        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
+
+        let failing_agy = td.path().join("agy-fail");
+        crate::test_support::write_script(&failing_agy, "exit 1");
+        age_past_reading_floor(&cache);
+        let stale = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(failing_agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("stale cache stands in when agy fails");
+        assert!(stale.stale);
+        assert_eq!(stale.snapshot.source, AntigravitySource::Agy);
+        assert_eq!(
+            stale
+                .snapshot
+                .third_party_session
+                .as_ref()
+                .unwrap()
+                .resets_at,
+            None
+        );
+        network.assert_async().await;
     }
 }
