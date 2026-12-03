@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The TUI keeps readings visible during refresh, but shows the provider error
+  when the provider no longer considers those readings usable (#720).
+
 ## [1.57.0] — 2026-12-02
 
 ### Added
