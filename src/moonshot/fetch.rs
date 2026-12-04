@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
 use crate::error::{AppError, Result};
 use crate::usage::{MoonshotSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -65,7 +65,7 @@ pub async fn fetch_snapshot(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let target = target_key(endpoints, currency);
+    let target = target_key(api_key, endpoints, currency);
 
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
         && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
@@ -98,8 +98,13 @@ pub async fn fetch_snapshot(
 /// Identity of the account+region the cached figure belongs to. `.ai` reports
 /// USD and `.cn` reports CNY, so a cached number is meaningless — and actively
 /// misleading — once the user points the vendor at the other region.
-fn target_key(endpoints: &Endpoints, currency: &str) -> String {
-    format!("{}|{}", endpoints.balance, currency)
+///
+/// The key picks the account, so a figure read with a key that has since been
+/// replaced is refused too. The cache stores a fingerprint of the key, never
+/// the key.
+fn target_key(api_key: &str, endpoints: &Endpoints, currency: &str) -> String {
+    let key = fingerprint_of(api_key);
+    format!("{}|{}|key:{key}", endpoints.balance, currency)
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -267,7 +272,7 @@ mod tests {
             balance: format!("{}/v1/users/me/balance", server.url()),
         };
         let seed = serde_json::json!({
-            "target": target_key(&endpoints, "USD"),
+            "target": target_key("k", &endpoints, "USD"),
             "snapshot": {
                 "available": 49.0, "voucher": 46.0, "cash": 3.0, "currency": "USD"
             },
@@ -338,7 +343,7 @@ mod tests {
         };
         // Fresh, but cached against the CNY target.
         let seed = serde_json::json!({
-            "target": target_key(&endpoints, "CNY"),
+            "target": target_key("k", &endpoints, "CNY"),
             "snapshot": {
                 "available": 999.0, "voucher": 0.0, "cash": 999.0, "currency": "CNY"
             },
