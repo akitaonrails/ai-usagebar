@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::{NovitaSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -41,11 +41,11 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    let target = target_key(api_key);
+    let target = target_key(api_key, endpoints);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
 
@@ -76,8 +76,8 @@ pub async fn fetch_snapshot(
 /// can select another account, so a payload is reused, fresh or as a stale
 /// fallback, only under the key that wrote it. The cache stores a
 /// fingerprint, never the key.
-fn target_key(api_key: &str) -> String {
-    format!("key:{}", fingerprint_of(api_key))
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.balance])
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -96,11 +96,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn serde_repr(snap: &NovitaSnapshot) -> serde_json::Value {
@@ -197,9 +192,12 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/openapi/v1/billing/balance/detail", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let warm = serde_json::json!({
-            "target": target_key("nv-test"),
+            "target": target_key("nv-test", &endpoints),
             "snapshot": {
                 "available": 10.0,
                 "cash": 8.0,
@@ -209,9 +207,6 @@ mod tests {
         });
         cache.write_payload(warm.to_string().as_bytes()).unwrap();
 
-        let endpoints = Endpoints {
-            balance: format!("{}/openapi/v1/billing/balance/detail", server.url()),
-        };
         let out = fetch_snapshot(
             &reqwest::Client::new(),
             "nv-test",
@@ -272,16 +267,16 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/openapi/v1/billing/balance/detail", server.url()),
+        };
         let (_td, cache) = cache_fixture();
-        let seed = serde_json::json!({ "target": target_key("k"), "snapshot": {
+        let seed = serde_json::json!({ "target": target_key("k", &endpoints), "snapshot": {
             "available": 42.0, "cash": 40.0, "credit_limit": 20.0, "outstanding": 0.0
         }});
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            balance: format!("{}/openapi/v1/billing/balance/detail", server.url()),
-        };
         let out = fetch_snapshot(&client, "k", &cache, &endpoints, Duration::from_secs(0))
             .await
             .unwrap();
@@ -325,18 +320,18 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/openapi/v1/billing/balance/detail", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         // Fresh and written for this key, but missing the monetary fields.
         let seed = serde_json::json!({
-            "target": target_key("k"),
+            "target": target_key("k", &endpoints),
             "snapshot": { "available": 42.0 },
         });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            balance: format!("{}/openapi/v1/billing/balance/detail", server.url()),
-        };
         let out = fetch_snapshot(&client, "k", &cache, &endpoints, Duration::from_secs(3600))
             .await
             .unwrap();

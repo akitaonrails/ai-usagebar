@@ -7,7 +7,8 @@
   named account's key no longer displays the previous key's reading, either
   fresh or as the stale fallback while the new key fails. Failures with the
   same key still retain their last good reading, marked stale. Readings cached
-  before this change are fetched again once (#728).
+  before this change are fetched again once. A new key does not inherit
+  the old key's known rate-limit timer (#728).
 
 ## [1.57.1] — 2026-12-03
 

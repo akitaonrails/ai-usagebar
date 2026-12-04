@@ -1,12 +1,9 @@
 //! OpenRouter fetch — combines `/api/v1/credits` and `/api/v1/key` under
 //! the shared cache + flock primitives.
 
-use std::fmt::Write as _;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use sha2::{Digest, Sha256};
-
-use crate::cache::{Cache, acquire_lock_async, atomic_write, human_backoff};
+use crate::cache::{Cache, acquire_lock_async, target_digest};
 use crate::error::{AppError, Result};
 use crate::usage::OpenRouterSnapshot;
 
@@ -40,20 +37,9 @@ struct CacheScope {
 
 impl CacheScope {
     fn new(api_key: &str, management_key: Option<&str>, endpoints: &Endpoints) -> Self {
-        // Hash structured inputs so neither credentials nor potentially
-        // sensitive endpoint overrides need to be written to disk.
-        fn identity(fields: &[&str]) -> String {
-            let digest = Sha256::digest(serde_json::json!(fields).to_string());
-            let mut fingerprint = String::with_capacity(digest.len() * 2);
-            for byte in digest {
-                let _ = write!(fingerprint, "{byte:02x}");
-            }
-            fingerprint
-        }
-
         Self {
-            core: identity(&[api_key, &endpoints.credits, &endpoints.key]),
-            activity: management_key.map(|key| identity(&[key, &endpoints.activity])),
+            core: target_digest(&[api_key, &endpoints.credits, &endpoints.key]),
+            activity: management_key.map(|key| target_digest(&[key, &endpoints.activity])),
         }
     }
 }
@@ -78,28 +64,14 @@ pub async fn fetch_snapshot(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
     let scope = CacheScope::new(api_key, management_key, endpoints);
-    bind_cache_scope(cache, &scope.core)?;
-
-    let now = SystemTime::now();
-    let backoff = cache.backoff_remaining_at(now);
-    if let Some(bytes) = cache.fresh_payload_at(cache_ttl, now)?
-        // A changed activity scope should refresh without waiting out the
-        // TTL, but it cannot invalidate core data or bypass its backoff.
-        && let Ok(snap) = parse_cache(&bytes, &scope, backoff.is_none())
+    if let Some(outcome) =
+        crate::outcome::fresh_scoped(cache, &scope.core, cache_ttl, |bytes, backing_off| {
+            // Activity can refresh separately without ignoring the core
+            // account's rate limit or displaying activity from another key.
+            parse_cache(bytes, &scope, !backing_off)
+        })?
     {
-        return Ok(crate::outcome::Outcome::cached(
-            snap,
-            cache,
-            backoff.is_some(),
-        ));
-    }
-    // A legacy or damaged payload must not bypass an existing backoff when
-    // its source cannot be established. Only a known source change clears it.
-    if let Some(remaining) = backoff {
-        return Err(AppError::Http {
-            status: 429,
-            body: format!("rate limited; next attempt in {}", human_backoff(remaining)),
-        });
+        return Ok(outcome);
     }
 
     match fetch_live(client, endpoints, api_key, management_key).await {
@@ -127,35 +99,6 @@ pub async fn fetch_snapshot(
             fallback(cache, last_error, &scope, e)
         }
     }
-}
-
-/// Called under the fetch lock, before either reuse or a network request. The
-/// target-only envelope records ownership even when the first request fails:
-/// a different source must not inherit that source's 429 or auth error.
-/// It cannot parse as a reading, and Cache::forget removes it normally.
-fn bind_cache_scope(cache: &Cache, target: &str) -> Result<()> {
-    let bytes = cache.maybe_payload()?;
-    let previous_target = bytes
-        .as_deref()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
-        .and_then(|value| value.get("target")?.as_str().map(str::to_string));
-    if previous_target.as_deref() == Some(target) {
-        return Ok(());
-    }
-    // Older caches carry no identity. Do not assign their backoff to the
-    // current source, or discard it just because the payload cannot be reused.
-    if previous_target.is_none() && cache.backoff_remaining().is_some() {
-        return Ok(());
-    }
-    // Invalidate first: a failed cleanup or binding write must never make
-    // the previous snapshot eligible under the replacement source.
-    cache
-        .try_forget()
-        .map_err(|error| AppError::io_at(cache.dir(), error))?;
-    atomic_write(
-        &cache.payload_path(),
-        &serde_json::to_vec(&serde_json::json!({"target": target}))?,
-    )
 }
 
 fn fallback(

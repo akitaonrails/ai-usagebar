@@ -16,9 +16,9 @@
 //! closure that parses its own cache format; everything else is shared.
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use crate::cache::{Cache, MAX_STALE};
+use crate::cache::{Cache, MAX_STALE, rate_limit_error};
 use crate::error::{AppError, Result};
 
 /// A snapshot with its provenance.
@@ -85,6 +85,31 @@ impl<T> Outcome<T> {
     pub fn off_the_wire(&self) -> bool {
         !self.stale && self.cache_age == Some(Duration::ZERO)
     }
+}
+
+/// Preflight for sources that share a cache directory across key changes.
+/// A backed-off source may only show a decodable snapshot of its own, and
+/// must not fall through to the wire when that snapshot is absent or damaged.
+/// Call under the vendor fetch lock.
+pub(crate) fn fresh_scoped<T>(
+    cache: &Cache,
+    target: &str,
+    ttl: Duration,
+    parse: impl FnOnce(&[u8], bool) -> Result<T>,
+) -> Result<Option<Outcome<T>>> {
+    let now = SystemTime::now();
+    let bound = cache.bind_json_target(target, now)?;
+    let backoff = cache.backoff_remaining_at(now);
+    if bound
+        && let Some(bytes) = cache.fresh_payload_at(ttl, now)?
+        && let Ok(snapshot) = parse(&bytes, backoff.is_some())
+    {
+        return Ok(Some(Outcome::cached(snapshot, cache, backoff.is_some())));
+    }
+    if let Some(remaining) = backoff {
+        return Err(rate_limit_error(remaining));
+    }
+    Ok(None)
 }
 
 /// Serve the last good payload after a failed refresh, or give up with the
@@ -192,6 +217,77 @@ mod tests {
 
     fn parse_fails(_: &[u8]) -> Result<String> {
         Err(AppError::Schema("cached payload is not ours".into()))
+    }
+
+    #[test]
+    fn legacy_rate_limit_waits_without_adopting_unidentified_payload() {
+        let (_td, cache) = fixture();
+        let target = crate::cache::scoped_target(&["test-key", "test-endpoint"]);
+        let legacy = br#"{"target":"personal","balance":28}"#;
+        cache.write_payload(legacy).unwrap();
+        cache.write_last_error(429, "old rate limit");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        let result = fresh_scoped::<()>(&cache, &target, Duration::from_secs(60), |_, _| {
+            panic!("an unidentified payload must not be decoded")
+        });
+        assert!(matches!(result, Err(AppError::Http { status: 429, .. })));
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), legacy);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+
+        std::fs::write(cache.retry_after_path(), "0").unwrap();
+        assert!(
+            fresh_scoped::<()>(&cache, &target, Duration::from_secs(60), |_, _| {
+                panic!("an ownership marker is not an existing reading")
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert!(cache.read_last_error().is_none());
+        let marker = cache.maybe_payload().unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&marker).unwrap(),
+            serde_json::json!({"target": target})
+        );
+    }
+
+    #[test]
+    fn known_scope_preserves_backoff_and_error_until_the_source_changes() {
+        let (_td, cache) = fixture();
+        let first = crate::cache::scoped_target(&["test-key", "endpoint-one"]);
+        let second = crate::cache::scoped_target(&["test-key", "endpoint-two"]);
+        cache
+            .write_payload(
+                &serde_json::to_vec(&serde_json::json!({
+                    "target": first,
+                    "balance": 42
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        cache.write_last_error(429, "rate limited");
+        let read = |bytes: &[u8], backing_off: bool| -> Result<u64> {
+            assert!(backing_off);
+            let json: serde_json::Value = serde_json::from_slice(bytes)?;
+            Ok(json["balance"].as_u64().unwrap())
+        };
+        let warm = fresh_scoped(&cache, &first, Duration::from_secs(60), read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(warm.snapshot, 42);
+        assert!(warm.stale);
+        assert_eq!(warm.last_error, Some((429, "rate limited".into())));
+        assert!(matches!(
+            fresh_scoped(&cache, &first, Duration::from_secs(60), |bytes, _| {
+                parse_fails(bytes)
+            }),
+            Err(AppError::Http { status: 429, .. })
+        ));
+
+        let changed = fresh_scoped(&cache, &second, Duration::from_secs(60), read).unwrap();
+        assert!(changed.is_none());
+        assert!(cache.backoff_remaining().is_none());
+        assert!(cache.read_last_error().is_none());
     }
 
     /// The refactor that introduced this module replaced the hand-built

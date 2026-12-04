@@ -71,6 +71,12 @@ cannot become the replacement's stale fallback. A failure with the same key
 still keeps its own last good reading, marked stale. On Grok a pinned
 `team_id` stands in for the key, since every account then reads that team.
 
+For DeepSeek, Z.AI, DeepInfra, Kilo, Novita, Moonshot, and Lyceum, changing
+the resolved key or usage source also stops carrying forward that source's
+errors and rate-limit timer. On upgrade, older readings without this
+identity are refreshed. If one already has an active HTTP 429 timer, the
+app waits for that timer without showing the unidentified reading.
+
 Everything else in the section applies to every account of that provider:
 
 - `region` (`[moonshot]`, `[minimax]`) — keys from two regions cannot share one

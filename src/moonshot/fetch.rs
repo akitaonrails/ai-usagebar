@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::{MoonshotSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -67,9 +67,9 @@ pub async fn fetch_snapshot(
 
     let target = target_key(api_key, endpoints, currency);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
 
@@ -103,8 +103,7 @@ pub async fn fetch_snapshot(
 /// replaced is refused too. The cache stores a fingerprint of the key, never
 /// the key.
 fn target_key(api_key: &str, endpoints: &Endpoints, currency: &str) -> String {
-    let key = fingerprint_of(api_key);
-    format!("{}|{}|key:{key}", endpoints.balance, currency)
+    scoped_target(&[api_key, &endpoints.balance, currency])
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -120,11 +119,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn serde_repr(snap: &MoonshotSnapshot) -> serde_json::Value {

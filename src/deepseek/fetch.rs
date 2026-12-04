@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::DeepseekSnapshot;
 
@@ -38,11 +38,11 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    let target = target_key(api_key);
+    let target = target_key(api_key, endpoints);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, cache, false, &target)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
     // Corrupt fresh cache: fall through to live fetch rather than return a
@@ -72,8 +72,8 @@ pub async fn fetch_snapshot(
 /// can select another account, so a payload is reused, fresh or as a stale
 /// fallback, only under the key that wrote it. The cache stores a
 /// fingerprint, never the key.
-fn target_key(api_key: &str) -> String {
-    format!("key:{}", fingerprint_of(api_key))
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.balance])
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -89,11 +89,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(&bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 /// Cached money is required, not optional: a truncated or half-written payload
@@ -195,7 +190,7 @@ mod tests {
 
     #[test]
     fn cached_unknown_currency_is_rejected_like_a_live_response() {
-        let target = target_key("sk-test");
+        let target = target_key("sk-test", &Endpoints::default());
         let cache = serde_json::json!({
             "target": target,
             "is_available": true,
@@ -264,9 +259,12 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/user/balance", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let warm = serde_json::json!({
-            "target": target_key("sk-test"),
+            "target": target_key("sk-test", &endpoints),
             "is_available": true,
             "balance": 5.0,
             "granted": 5.0,
@@ -275,9 +273,6 @@ mod tests {
         });
         cache.write_payload(warm.to_string().as_bytes()).unwrap();
 
-        let endpoints = Endpoints {
-            balance: format!("{}/user/balance", server.url()),
-        };
         let out = fetch_snapshot(
             &reqwest::Client::new(),
             "sk-test",
@@ -306,9 +301,12 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/user/balance", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
-            "target": target_key("bad-key"),
+            "target": target_key("bad-key", &endpoints),
             "is_available": true,
             "balance": 3.0,
             "granted": 3.0,
@@ -318,9 +316,6 @@ mod tests {
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            balance: format!("{}/user/balance", server.url()),
-        };
         let out = fetch_snapshot(
             &client,
             "bad-key",
@@ -405,5 +400,50 @@ mod tests {
         old.assert_async().await;
         new.assert_async().await;
         refused.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn cold_backoff_stays_with_the_key_that_received_it() {
+        let mut server = mockito::Server::new_async().await;
+        let limited = server
+            .mock("GET", "/user/balance")
+            .match_header("authorization", "Bearer limited-key")
+            .with_status(429)
+            .expect(1)
+            .create_async()
+            .await;
+        let replacement = server
+            .mock("GET", "/user/balance")
+            .match_header("authorization", "Bearer replacement-key")
+            .with_body(
+                r#"{"is_available":true,"balance_infos":[{"currency":"USD",
+                "total_balance":"5.00","granted_balance":"0.00","topped_up_balance":"5.00"}]}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let client = reqwest::Client::new();
+        let (_dir, cache) = cache_fixture();
+        let endpoints = Endpoints {
+            balance: format!("{}/user/balance", server.url()),
+        };
+        let ttl = Duration::from_secs(60);
+        for _ in 0..2 {
+            let err = fetch_snapshot(&client, "limited-key", &cache, &endpoints, ttl)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, AppError::Http { status: 429, .. }));
+        }
+        limited.assert_async().await;
+        assert!(cache.backoff_remaining().is_some());
+
+        let reading = fetch_snapshot(&client, "replacement-key", &cache, &endpoints, ttl)
+            .await
+            .expect("the replacement key does not inherit the limited key's backoff");
+        assert!((reading.snapshot.balance - 5.0).abs() < f64::EPSILON);
+        assert!(reading.off_the_wire());
+        assert!(cache.backoff_remaining().is_none());
+        assert!(cache.read_last_error().is_none());
+        replacement.assert_async().await;
     }
 }

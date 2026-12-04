@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::{KiloSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -47,11 +47,11 @@ pub async fn fetch_snapshot(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let target = target_key(api_key, organization_id);
+    let target = target_key(api_key, endpoints, organization_id);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
 
@@ -84,12 +84,12 @@ pub async fn fetch_snapshot(
 /// one organization must never be displayed after the user switches to another
 /// (or back to the personal account), nor one read with a key that has since
 /// been replaced. The cache stores a fingerprint of the key, never the key.
-fn target_key(api_key: &str, organization_id: Option<&str>) -> String {
-    let key = fingerprint_of(api_key);
-    match organization_id.filter(|o| !o.is_empty()) {
-        Some(org) => format!("org:{org}|key:{key}"),
-        None => format!("personal|key:{key}"),
-    }
+fn target_key(api_key: &str, endpoints: &Endpoints, organization_id: Option<&str>) -> String {
+    scoped_target(&[
+        api_key,
+        &endpoints.balance,
+        organization_id.unwrap_or_default(),
+    ])
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -105,11 +105,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn parse_cache(bytes: &[u8], target: &str) -> Result<KiloSnapshot> {
@@ -252,17 +247,17 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/api/profile/balance", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
-            "target": target_key("k", None),
+            "target": target_key("k", &endpoints, None),
             "snapshot": { "label": "Kilo", "balance": 20.0 },
         });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            balance: format!("{}/api/profile/balance", server.url()),
-        };
         let out = fetch_snapshot(
             &client,
             "k",
@@ -291,17 +286,17 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/api/profile/balance", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
-            "target": target_key("k", None),
+            "target": target_key("k", &endpoints, None),
             "snapshot": { "label": "Kilo", "balance": 999.0 },
         });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            balance: format!("{}/api/profile/balance", server.url()),
-        };
         // A long TTL: the payload IS fresh, it just belongs to another target.
         let out = fetch_snapshot(
             &client,

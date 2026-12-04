@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::DeepInfraSnapshot;
 
@@ -38,11 +38,11 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    let target = target_key(api_key);
+    let target = target_key(api_key, endpoints);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, cache, false, &target)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
 
@@ -76,8 +76,8 @@ pub async fn fetch_snapshot(
 /// can select another account, so a payload is reused, fresh or as a stale
 /// fallback, only under the key that wrote it. The cache stores a
 /// fingerprint, never the key.
-fn target_key(api_key: &str) -> String {
-    format!("key:{}", fingerprint_of(api_key))
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.checklist, &endpoints.usage])
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -93,11 +93,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snapshot = parse_cache(&bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snapshot, cache, stale))
 }
 
 fn parse_cache(bytes: &[u8], target: &str) -> Result<DeepInfraSnapshot> {
@@ -248,11 +243,15 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            checklist: format!("{}/payment/checklist", server.url()),
+            usage: format!("{}/payment/usage?from=current", server.url()),
+        };
         let (_directory, cache) = cache_fixture();
         cache
             .write_payload(
                 &serde_json::to_vec(&serde_json::json!({
-                    "target": target_key("revoked-key"),
+                    "target": target_key("revoked-key", &endpoints),
                     "snapshot": {
                         "balance": 2.92,
                         "monthly_spend": 2.08,
@@ -263,10 +262,6 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let endpoints = Endpoints {
-            checklist: format!("{}/payment/checklist", server.url()),
-            usage: format!("{}/payment/usage?from=current", server.url()),
-        };
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
             "revoked-key",
@@ -284,11 +279,15 @@ mod tests {
 
     #[tokio::test]
     async fn fresh_cache_skips_both_endpoints() {
+        let endpoints = Endpoints {
+            checklist: "http://127.0.0.1:1/payment/checklist".into(),
+            usage: "http://127.0.0.1:1/payment/usage?from=current".into(),
+        };
         let (_directory, cache) = cache_fixture();
         cache
             .write_payload(
                 &serde_json::to_vec(&serde_json::json!({
-                    "target": target_key("test-key"),
+                    "target": target_key("test-key", &endpoints),
                     "snapshot": {
                         "balance": 2.92,
                         "monthly_spend": 2.08,
@@ -299,10 +298,6 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let endpoints = Endpoints {
-            checklist: "http://127.0.0.1:1/payment/checklist".into(),
-            usage: "http://127.0.0.1:1/payment/usage?from=current".into(),
-        };
 
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),

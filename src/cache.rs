@@ -176,10 +176,7 @@ impl Cache {
             if !ttl.is_zero() && self.payload_age().is_some_and(|age| age <= MAX_STALE) {
                 return self.read_payload().map(Some);
             }
-            return Err(AppError::Http {
-                status: 429,
-                body: format!("rate limited; next attempt in {}", human_backoff(remaining)),
-            });
+            return Err(rate_limit_error(remaining));
         }
         let Some(age) = self.payload_age() else {
             return Ok(None);
@@ -239,6 +236,54 @@ impl Cache {
             return Ok(None);
         }
         self.read_payload().map(Some)
+    }
+
+    /// Bind the payload and diagnostic sidecars to one source. Call under
+    /// the vendor fetch lock, before using either the cache or the network.
+    /// Returns whether an existing payload belongs to this source.
+    pub(crate) fn bind_json_target(&self, target: &str, now: SystemTime) -> Result<bool> {
+        #[derive(serde::Deserialize)]
+        struct Target<'a> {
+            #[serde(borrow)]
+            target: &'a str,
+        }
+
+        let bytes = self.maybe_payload()?;
+        let previous = bytes
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<Target<'_>>(bytes).ok())
+            .map(|binding| binding.target);
+        if previous == Some(target) {
+            return Ok(true);
+        }
+        // Only a recognized prior scope can prove that an active backoff
+        // belongs to a different source. An unidentified cache must wait.
+        let known = previous.is_some_and(|stored| {
+            // OpenRouter published its full digest without a prefix.
+            let digest = if target.starts_with(SCOPED_TARGET_PREFIX) {
+                stored.strip_prefix(SCOPED_TARGET_PREFIX)
+            } else {
+                Some(stored)
+            };
+            digest.is_some_and(|value| {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            })
+        });
+        if !known && self.backoff_remaining_at(now).is_some() {
+            return Ok(false);
+        }
+        self.try_forget()
+            .map_err(|error| AppError::io_at(self.dir(), error))?;
+        // Record ownership even if the first request fails. With no reading
+        // fields this marker cannot parse as a successful cached snapshot.
+        atomic_write(
+            &self.payload_path(),
+            &serde_json::to_vec(&serde_json::json!({"target": target}))?,
+        )?;
+        Ok(false)
     }
 
     /// Payload for the *failure* path: the last good value, but only while it
@@ -757,6 +802,34 @@ pub fn fingerprint_of(secret: &str) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+const SCOPED_TARGET_PREFIX: &str = "scope-v1:";
+
+/// Hash a structured tuple without persisting any credential or endpoint
+/// value. The format prefix separates these identities from old payloads.
+pub(crate) fn scoped_target(fields: &[&str]) -> String {
+    format!("{SCOPED_TARGET_PREFIX}{}", target_digest(fields))
+}
+
+/// Also used without a prefix by OpenRouter for its existing cache format.
+pub(crate) fn target_digest(fields: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    let digest = Sha256::digest(serde_json::json!(fields).to_string());
+    let mut fingerprint = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(fingerprint, "{byte:02x}");
+    }
+    fingerprint
+}
+
+pub(crate) fn rate_limit_error(remaining: Duration) -> AppError {
+    AppError::Http {
+        status: 429,
+        body: format!("rate limited; next attempt in {}", human_backoff(remaining)),
+    }
 }
 
 /// Test-only: a named file inside a fresh `TempDir` with **no open handle** on

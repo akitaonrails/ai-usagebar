@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::ZaiSnapshot;
 
@@ -41,11 +41,11 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    let target = target_key(api_key);
+    let target = target_key(api_key, endpoints);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse(bytes, cache, false, &target, config_plan_tier)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target, config_plan_tier)
+    })? {
         return Ok(outcome);
     }
     // Corrupt fresh cache: fall through to live fetch rather than return a
@@ -87,22 +87,8 @@ pub async fn fetch_snapshot(
 /// select another account, so a payload is reused, fresh or as a stale
 /// fallback, only under the key that wrote it. The cache stores a
 /// fingerprint, never the key.
-fn target_key(api_key: &str) -> String {
-    format!("key:{}", fingerprint_of(api_key))
-}
-
-fn reuse(
-    bytes: Vec<u8>,
-    cache: &Cache,
-    stale: bool,
-    target: &str,
-    tier: Option<&str>,
-) -> Result<FetchOutcome> {
-    Ok(crate::outcome::Outcome::cached(
-        parse_cache(&bytes, target, tier)?,
-        cache,
-        stale,
-    ))
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.quota])
 }
 
 /// The cache holds the validated response under the key's `target`.
@@ -200,9 +186,10 @@ mod tests {
         "level":"pro"},"success":true}"#;
 
     /// The payload `fetch_snapshot` caches for `key` after `body`.
-    fn cached_for(key: &str, body: &str) -> Vec<u8> {
+    fn cached_for(key: &str, body: &str, endpoints: &Endpoints) -> Vec<u8> {
         let response: serde_json::Value = serde_json::from_str(body).unwrap();
-        let payload = serde_json::json!({ "target": target_key(key), "response": response });
+        let payload =
+            serde_json::json!({ "target": target_key(key, endpoints), "response": response });
         serde_json::to_vec(&payload).unwrap()
     }
 
@@ -219,13 +206,15 @@ mod tests {
             .create_async()
             .await;
 
-        let (_td, cache) = cache_fixture();
-        cache.write_payload(&cached_for("k", GOOD_BODY)).unwrap();
-
-        let client = reqwest::Client::new();
         let endpoints = Endpoints {
             quota: format!("{}/api/monitor/usage/quota/limit", server.url()),
         };
+        let (_td, cache) = cache_fixture();
+        cache
+            .write_payload(&cached_for("k", GOOD_BODY, &endpoints))
+            .unwrap();
+
+        let client = reqwest::Client::new();
         let out = fetch_snapshot(
             &client,
             "k",
@@ -404,16 +393,18 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            quota: format!("{}/api/monitor/usage/quota/limit", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let seed = r#"{"code":200,"data":{"limits":[
             {"type":"TOKENS_LIMIT","unit":3,"percentage":10}
         ],"level":"lite"},"success":true}"#;
-        cache.write_payload(&cached_for("k", seed)).unwrap();
+        cache
+            .write_payload(&cached_for("k", seed, &endpoints))
+            .unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            quota: format!("{}/api/monitor/usage/quota/limit", server.url()),
-        };
         let out = fetch_snapshot(
             &client,
             "k",

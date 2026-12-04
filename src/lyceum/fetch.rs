@@ -1,6 +1,6 @@
 //! Lyceum billing-credit balance fetcher.
 use super::types::Credits;
-use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::{LyceumSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -41,11 +41,11 @@ async fn fetch_snapshot_at(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    let target = target_key(api_key);
-    if let Some(bytes) = cache.fresh_payload(ttl)?
-        && let Ok(snapshot) = parse_cache(&bytes, &target)
+    let target = target_key(api_key, endpoints);
+    if let Some(outcome) =
+        crate::outcome::fresh_scoped(cache, &target, ttl, |bytes, _| parse_cache(bytes, &target))?
     {
-        return Ok(crate::outcome::Outcome::cached(snapshot, cache, false));
+        return Ok(outcome);
     }
     match fetch_live(client, api_key, endpoints).await {
         Ok(snapshot) => {
@@ -80,8 +80,8 @@ async fn fetch_snapshot_at(
 /// can select another account, so a payload is reused, fresh or as a stale
 /// fallback, only under the key that wrote it. The cache stores a
 /// fingerprint, never the key.
-fn target_key(api_key: &str) -> String {
-    format!("key:{}", fingerprint_of(api_key))
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.credits])
 }
 
 fn parse_cache(bytes: &[u8], target: &str) -> Result<LyceumSnapshot> {
@@ -181,7 +181,7 @@ mod tests {
         let td = TempDir::new().unwrap();
         let cache = Cache::at(td.path().join("lyceum"));
         cache.ensure_dir().unwrap();
-        let target = target_key("synthetic-key");
+        let target = target_key("synthetic-key", &Endpoints::default());
         let raw = serde_json::to_vec(&serde_json::json!({"target":target,"snapshot":{"available_credits":10.0,"used_credits":1.0,"total_credits_used":1.0,"remaining_credits":10.0,"monthly_free_credits":0.0,"purchased_credits":10.0}})).unwrap();
         let parsed = parse_cache(&raw, &target).unwrap();
         assert_eq!(parsed.remaining_credits, 10.0);
