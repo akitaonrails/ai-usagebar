@@ -1658,11 +1658,15 @@ mod tests {
         // Send 1 blocks inside its fetch with its key in the file: the
         // dialog's precondition — no saved inline key — no longer holds
         // for anything that lands while it waits.
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
         let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
         let handle = request_key_check_with(
             &facts,
             &key_check_value("zai", "first-key", 100),
             move |_| {
+                started_tx
+                    .send(())
+                    .expect("the test must wait for send 1's fetch");
                 gate_rx
                     .recv()
                     .expect("the test must release send 1's fetch");
@@ -1676,15 +1680,16 @@ mod tests {
         )
         .expect("spawn")
         .expect("send 1 starts (no key in the config yet)");
-        for _ in 0..1000 {
-            if std::fs::read_to_string(&path)
-                .map(|raw| raw.contains("first-key"))
-                .unwrap_or(false)
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        // The fetch starts only after the candidate's atomic config write.
+        // Wait for it without opening the destination during replacement.
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(15))
+            .unwrap_or_else(|error| {
+                panic!(
+                    "send 1 did not reach its fetch: {error}; verdict: {:?}",
+                    facts_snapshot(&facts).key_check
+                )
+            });
         assert!(
             std::fs::read_to_string(&path)
                 .unwrap()
