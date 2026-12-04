@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- The legacy macOS menu bar honors scalar config preferences, including
+  `show_default_account`, when TOML section headers have trailing comments
+  or the file uses Windows (CRLF) line endings.
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed
