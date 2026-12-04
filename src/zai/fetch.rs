@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::ZaiSnapshot;
 
@@ -41,10 +41,11 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key, endpoints);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse(bytes, cache, false, config_plan_tier)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target, config_plan_tier)
+    })? {
         return Ok(outcome);
     }
     // Corrupt fresh cache: fall through to live fetch rather than return a
@@ -55,18 +56,21 @@ pub async fn fetch_snapshot(
             // Only a validated envelope reaches the cache, so a 200 carrying
             // `success: false` can never overwrite the last good payload nor
             // clear the recorded error.
-            cache.write_payload(&bytes)?;
+            let response: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let payload = serde_json::json!({ "target": target, "response": response });
+            cache.write_payload(&serde_json::to_vec(&payload)?)?;
             Ok(crate::outcome::Outcome::fresh(
                 env.into_snapshot(config_plan_tier),
             ))
         }
-        Err(e) if e.is_transient() => fallback_silent(cache, config_plan_tier, e),
+        Err(e) if e.is_transient() => fallback_silent(cache, &target, config_plan_tier, e),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
             fallback_with_error(
                 cache,
                 last_error,
+                &target,
                 config_plan_tier,
                 AppError::Http { status, body },
             )
@@ -74,38 +78,55 @@ pub async fn fetch_snapshot(
         Err(e) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &e.to_string()));
-            fallback_with_error(cache, last_error, config_plan_tier, e)
+            fallback_with_error(cache, last_error, &target, config_plan_tier, e)
         }
     }
 }
 
-fn reuse(bytes: Vec<u8>, cache: &Cache, stale: bool, tier: Option<&str>) -> Result<FetchOutcome> {
-    Ok(crate::outcome::Outcome::cached(
-        parse_cache(&bytes, tier)?,
-        cache,
-        stale,
-    ))
+/// Identity of the key the cached quota was read with. Replacing the key can
+/// select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.quota])
 }
 
-fn parse_cache(bytes: &[u8], tier: Option<&str>) -> Result<ZaiSnapshot> {
-    let env: Envelope = serde_json::from_slice(bytes)?;
+/// The cache holds the validated response under the key's `target`.
+fn parse_cache(bytes: &[u8], target: &str, tier: Option<&str>) -> Result<ZaiSnapshot> {
+    let cached: serde_json::Value = serde_json::from_slice(bytes)?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's quota.
+    if cached["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "zai cache belongs to a different key; refetching".into(),
+        ));
+    }
+    let env: Envelope = serde_json::from_value(cached["response"].clone())?;
     // A cached failure envelope is not usage data, even if it parses.
     env.check_ok()?;
     Ok(env.into_snapshot(tier))
 }
 
-fn fallback_silent(cache: &Cache, tier: Option<&str>, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, tier))
+fn fallback_silent(
+    cache: &Cache,
+    target: &str,
+    tier: Option<&str>,
+    original: AppError,
+) -> Result<FetchOutcome> {
+    crate::outcome::fallback(cache, None, original, |bytes| {
+        parse_cache(bytes, target, tier)
+    })
 }
 
 fn fallback_with_error(
     cache: &Cache,
     last_error: Option<(u16, String)>,
+    target: &str,
     tier: Option<&str>,
     original: AppError,
 ) -> Result<FetchOutcome> {
     crate::outcome::fallback(cache, last_error, original, |bytes| {
-        parse_cache(bytes, tier)
+        parse_cache(bytes, target, tier)
     })
 }
 
@@ -164,6 +185,14 @@ mod tests {
         "limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":42}],
         "level":"pro"},"success":true}"#;
 
+    /// The payload `fetch_snapshot` caches for `key` after `body`.
+    fn cached_for(key: &str, body: &str, endpoints: &Endpoints) -> Vec<u8> {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        let payload =
+            serde_json::json!({ "target": target_key(key, endpoints), "response": response });
+        serde_json::to_vec(&payload).unwrap()
+    }
+
     #[tokio::test]
     async fn in_band_failure_on_200_is_rejected_and_keeps_the_good_cache() {
         // The regression this guards: a 200 carrying `success:false` used to be
@@ -177,13 +206,15 @@ mod tests {
             .create_async()
             .await;
 
-        let (_td, cache) = cache_fixture();
-        cache.write_payload(GOOD_BODY.as_bytes()).unwrap();
-
-        let client = reqwest::Client::new();
         let endpoints = Endpoints {
             quota: format!("{}/api/monitor/usage/quota/limit", server.url()),
         };
+        let (_td, cache) = cache_fixture();
+        cache
+            .write_payload(&cached_for("k", GOOD_BODY, &endpoints))
+            .unwrap();
+
+        let client = reqwest::Client::new();
         let out = fetch_snapshot(
             &client,
             "k",
@@ -362,16 +393,18 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            quota: format!("{}/api/monitor/usage/quota/limit", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let seed = r#"{"code":200,"data":{"limits":[
             {"type":"TOKENS_LIMIT","unit":3,"percentage":10}
         ],"level":"lite"},"success":true}"#;
-        cache.write_payload(seed.as_bytes()).unwrap();
+        cache
+            .write_payload(&cached_for("k", seed, &endpoints))
+            .unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            quota: format!("{}/api/monitor/usage/quota/limit", server.url()),
-        };
         let out = fetch_snapshot(
             &client,
             "k",
@@ -385,5 +418,78 @@ mod tests {
         assert!(out.stale);
         assert_eq!(out.snapshot.session.as_ref().unwrap().utilization_pct, 10);
         assert_eq!(out.last_error.as_ref().map(|(c, _)| *c), Some(401));
+    }
+
+    /// Replacing the key can select another Z.AI account. Inside the TTL the
+    /// new key is still asked for its own quota, and a refused key gets its
+    /// own error, not the previous key's quota as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_quota() {
+        let mut server = mockito::Server::new_async().await;
+        let path = "/api/monitor/usage/quota/limit";
+        let quota = |level: &str| {
+            serde_json::json!({
+                "code": 200,
+                "data": {
+                    "limits": [{ "type": "TOKENS_LIMIT", "unit": 3, "percentage": 10 }],
+                    "level": level,
+                },
+                "success": true,
+            })
+            .to_string()
+        };
+        // Z.AI takes the key without a `Bearer` prefix.
+        let old = server
+            .mock("GET", path)
+            .match_header("authorization", "old-key")
+            .with_body(quota("pro"))
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", path)
+            .match_header("authorization", "new-key")
+            .with_body(quota("max"))
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", path)
+            .match_header("authorization", "refused-key")
+            .with_status(401)
+            .with_body(r#"{"code":401,"msg":"Unauthorized"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            quota: format!("{}{path}", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.plan, "GLM Coding Pro");
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.plan, "GLM Coding Max");
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
     }
 }

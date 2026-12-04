@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::DeepInfraSnapshot;
 
@@ -38,10 +38,11 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key, endpoints);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, cache, false)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
 
@@ -51,44 +52,58 @@ pub async fn fetch_snapshot(
     {
         Ok(snapshot) => {
             let bytes = serde_json::to_vec(&serde_json::json!({
+                "target": target,
                 "snapshot": serde_repr(&snapshot),
             }))?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snapshot))
         }
-        Err(error) if error.is_transient() => fallback_silent(cache, error),
+        Err(error) if error.is_transient() => fallback_silent(cache, &target, error),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
-            fallback_with_error(cache, last_error, AppError::Http { status, body })
+            fallback_with_error(cache, last_error, &target, AppError::Http { status, body })
         }
         Err(error) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &error.to_string()));
-            fallback_with_error(cache, last_error, error)
+            fallback_with_error(cache, last_error, &target, error)
         }
     }
 }
 
-fn fallback_silent(cache: &Cache, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, parse_cache)
+/// Identity of the key the cached balance was read with. Replacing the key
+/// can select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.checklist, &endpoints.usage])
+}
+
+fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
+    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, target))
 }
 
 fn fallback_with_error(
     cache: &Cache,
     last_error: Option<(u16, String)>,
+    target: &str,
     original: AppError,
 ) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, last_error, original, parse_cache)
+    crate::outcome::fallback(cache, last_error, original, |bytes| {
+        parse_cache(bytes, target)
+    })
 }
 
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool) -> Result<FetchOutcome> {
-    let snapshot = parse_cache(&bytes)?;
-    Ok(crate::outcome::Outcome::cached(snapshot, cache, stale))
-}
-
-fn parse_cache(bytes: &[u8]) -> Result<DeepInfraSnapshot> {
+fn parse_cache(bytes: &[u8], target: &str) -> Result<DeepInfraSnapshot> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's balance.
+    if value["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "deepinfra cache belongs to a different key; refetching".into(),
+        ));
+    }
     let snapshot = value
         .get("snapshot")
         .ok_or_else(|| AppError::Schema("deepinfra cache missing 'snapshot' field".into()))?;
@@ -228,10 +243,15 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            checklist: format!("{}/payment/checklist", server.url()),
+            usage: format!("{}/payment/usage?from=current", server.url()),
+        };
         let (_directory, cache) = cache_fixture();
         cache
             .write_payload(
                 &serde_json::to_vec(&serde_json::json!({
+                    "target": target_key("revoked-key", &endpoints),
                     "snapshot": {
                         "balance": 2.92,
                         "monthly_spend": 2.08,
@@ -242,10 +262,6 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let endpoints = Endpoints {
-            checklist: format!("{}/payment/checklist", server.url()),
-            usage: format!("{}/payment/usage?from=current", server.url()),
-        };
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
             "revoked-key",
@@ -263,10 +279,15 @@ mod tests {
 
     #[tokio::test]
     async fn fresh_cache_skips_both_endpoints() {
+        let endpoints = Endpoints {
+            checklist: "http://127.0.0.1:1/payment/checklist".into(),
+            usage: "http://127.0.0.1:1/payment/usage?from=current".into(),
+        };
         let (_directory, cache) = cache_fixture();
         cache
             .write_payload(
                 &serde_json::to_vec(&serde_json::json!({
+                    "target": target_key("test-key", &endpoints),
                     "snapshot": {
                         "balance": 2.92,
                         "monthly_spend": 2.08,
@@ -277,10 +298,6 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-        let endpoints = Endpoints {
-            checklist: "http://127.0.0.1:1/payment/checklist".into(),
-            usage: "http://127.0.0.1:1/payment/usage?from=current".into(),
-        };
 
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
@@ -294,5 +311,79 @@ mod tests {
 
         assert!(!outcome.stale);
         assert!((outcome.snapshot.balance - 2.92).abs() < 1e-9);
+    }
+
+    /// Replacing the key can select another DeepInfra account. Inside the
+    /// TTL the new key is still asked for its own balance, and a refused key
+    /// gets its own error, not the previous key's balance as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_balance() {
+        let mut server = mockito::Server::new_async().await;
+        let mut mocks = Vec::new();
+        for (key, stripe_balance) in [("old-key", -5.0), ("new-key", -7.0)] {
+            let auth = format!("Bearer {key}");
+            let body = serde_json::json!({ "stripe_balance": stripe_balance, "recent": 2.0 });
+            mocks.push(
+                server
+                    .mock("GET", "/payment/checklist")
+                    .match_header("authorization", auth.as_str())
+                    .with_body(body.to_string())
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+            mocks.push(
+                server
+                    .mock("GET", "/payment/usage?from=current")
+                    .match_header("authorization", auth.as_str())
+                    .with_body(r#"{"months":[{"period":"2026.09","total_cost":200}]}"#)
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+        }
+        for path in ["/payment/checklist", "/payment/usage?from=current"] {
+            mocks.push(
+                server
+                    .mock("GET", path)
+                    .match_header("authorization", "Bearer refused-key")
+                    .with_status(401)
+                    .with_body(r#"{"detail":"unauthorized"}"#)
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+        }
+
+        let (_directory, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            checklist: format!("{}/payment/checklist", server.url()),
+            usage: format!("{}/payment/usage?from=current", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert!((first.snapshot.balance - 3.0).abs() < 1e-9);
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert!((replaced.snapshot.balance - 5.0).abs() < 1e-9);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        for mock in &mocks {
+            mock.assert_async().await;
+        }
     }
 }

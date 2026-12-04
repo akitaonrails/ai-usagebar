@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::{MoonshotSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -65,11 +65,11 @@ pub async fn fetch_snapshot(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let target = target_key(endpoints, currency);
+    let target = target_key(api_key, endpoints, currency);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
 
@@ -98,8 +98,12 @@ pub async fn fetch_snapshot(
 /// Identity of the account+region the cached figure belongs to. `.ai` reports
 /// USD and `.cn` reports CNY, so a cached number is meaningless — and actively
 /// misleading — once the user points the vendor at the other region.
-fn target_key(endpoints: &Endpoints, currency: &str) -> String {
-    format!("{}|{}", endpoints.balance, currency)
+///
+/// The key picks the account, so a figure read with a key that has since been
+/// replaced is refused too. The cache stores a fingerprint of the key, never
+/// the key.
+fn target_key(api_key: &str, endpoints: &Endpoints, currency: &str) -> String {
+    scoped_target(&[api_key, &endpoints.balance, currency])
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -115,11 +119,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn serde_repr(snap: &MoonshotSnapshot) -> serde_json::Value {
@@ -267,7 +266,7 @@ mod tests {
             balance: format!("{}/v1/users/me/balance", server.url()),
         };
         let seed = serde_json::json!({
-            "target": target_key(&endpoints, "USD"),
+            "target": target_key("k", &endpoints, "USD"),
             "snapshot": {
                 "available": 49.0, "voucher": 46.0, "cash": 3.0, "currency": "USD"
             },
@@ -338,7 +337,7 @@ mod tests {
         };
         // Fresh, but cached against the CNY target.
         let seed = serde_json::json!({
-            "target": target_key(&endpoints, "CNY"),
+            "target": target_key("k", &endpoints, "CNY"),
             "snapshot": {
                 "available": 999.0, "voucher": 0.0, "cash": 999.0, "currency": "CNY"
             },
@@ -359,5 +358,77 @@ mod tests {
         assert_eq!(out.snapshot.available, 12.0);
         assert_eq!(out.snapshot.currency, "USD");
         assert!(!out.stale);
+    }
+
+    /// Replacing the key can select another Moonshot account. Inside the TTL
+    /// the new key is still asked for its own balance, and a refused key gets
+    /// its own error, not the previous key's balance as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_balance() {
+        let mut server = mockito::Server::new_async().await;
+        let balance = |available: f64| {
+            serde_json::json!({
+                "code": 0,
+                "data": {
+                    "available_balance": available,
+                    "voucher_balance": 0.0,
+                    "cash_balance": available,
+                },
+                "status": true,
+            })
+            .to_string()
+        };
+        let old = server
+            .mock("GET", "/v1/users/me/balance")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(balance(3.0))
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/v1/users/me/balance")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(balance(5.0))
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/v1/users/me/balance")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .with_body(r#"{"error":"auth"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            balance: format!("{}/v1/users/me/balance", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl, "USD")
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.available, 3.0);
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl, "USD")
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.available, 5.0);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl, "USD")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
     }
 }

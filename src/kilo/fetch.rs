@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::{KiloSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -47,11 +47,11 @@ pub async fn fetch_snapshot(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let target = target_key(organization_id);
+    let target = target_key(api_key, endpoints, organization_id);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
-    {
+    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
+        parse_cache(bytes, &target)
+    })? {
         return Ok(outcome);
     }
 
@@ -82,12 +82,14 @@ pub async fn fetch_snapshot(
 
 /// Identity of the account the cached figure belongs to. A balance fetched for
 /// one organization must never be displayed after the user switches to another
-/// (or back to the personal account).
-fn target_key(organization_id: Option<&str>) -> String {
-    match organization_id.filter(|o| !o.is_empty()) {
-        Some(org) => format!("org:{org}"),
-        None => "personal".to_string(),
-    }
+/// (or back to the personal account), nor one read with a key that has since
+/// been replaced. The cache stores a fingerprint of the key, never the key.
+fn target_key(api_key: &str, endpoints: &Endpoints, organization_id: Option<&str>) -> String {
+    scoped_target(&[
+        api_key,
+        &endpoints.balance,
+        organization_id.unwrap_or_default(),
+    ])
 }
 
 fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
@@ -103,11 +105,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn parse_cache(bytes: &[u8], target: &str) -> Result<KiloSnapshot> {
@@ -250,17 +247,17 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/api/profile/balance", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
-            "target": "personal",
+            "target": target_key("k", &endpoints, None),
             "snapshot": { "label": "Kilo", "balance": 20.0 },
         });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            balance: format!("{}/api/profile/balance", server.url()),
-        };
         let out = fetch_snapshot(
             &client,
             "k",
@@ -289,17 +286,17 @@ mod tests {
             .create_async()
             .await;
 
+        let endpoints = Endpoints {
+            balance: format!("{}/api/profile/balance", server.url()),
+        };
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
-            "target": "personal",
+            "target": target_key("k", &endpoints, None),
             "snapshot": { "label": "Kilo", "balance": 999.0 },
         });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
-        let endpoints = Endpoints {
-            balance: format!("{}/api/profile/balance", server.url()),
-        };
         // A long TTL: the payload IS fresh, it just belongs to another target.
         let out = fetch_snapshot(
             &client,
@@ -341,5 +338,65 @@ mod tests {
         )
         .await;
         assert!(err.is_err(), "expected a schema error, got {err:?}");
+    }
+
+    /// Replacing the key can select another Kilo account. Inside the TTL the
+    /// new key is still asked for its own balance, and a refused key gets its
+    /// own error, not the previous key's balance as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_balance() {
+        let mut server = mockito::Server::new_async().await;
+        let old = server
+            .mock("GET", "/api/profile/balance")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(r#"{"balance":3.0}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/api/profile/balance")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(r#"{"balance":5.0}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/api/profile/balance")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .with_body(r#"{"error":"unauthorized"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            balance: format!("{}/api/profile/balance", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.balance, 3.0);
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.balance, 5.0);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
     }
 }
