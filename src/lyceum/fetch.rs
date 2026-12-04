@@ -191,4 +191,65 @@ mod tests {
         });
         assert!(parse_cache(broken.to_string().as_bytes(), &target).is_err());
     }
+    /// Replacing the key can select another Lyceum account. Inside the TTL
+    /// the new key is still asked for its own balance, and a refused key gets
+    /// its own error, not the previous key's balance as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_balance() {
+        let mut server = mockito::Server::new_async().await;
+        let path = "/api/v2/external/billing/credits";
+        let credits = |remaining: f64| {
+            serde_json::json!({
+                "available_credits": remaining,
+                "used_credits": 0.0,
+                "total_credits_used": 0.0,
+                "remaining_credits": remaining,
+            })
+            .to_string()
+        };
+        let old = server
+            .mock("GET", path)
+            .match_header("authorization", "Bearer old-key")
+            .with_body(credits(3.0))
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", path)
+            .match_header("authorization", "Bearer new-key")
+            .with_body(credits(5.0))
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", path)
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+        let td = TempDir::new().unwrap();
+        let cache = Cache::at(td.path().join("lyceum"));
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            credits: format!("{}{path}", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+        let first = fetch_snapshot_at(&client, "old-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.remaining_credits, 3.0);
+        let replaced = fetch_snapshot_at(&client, "new-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.remaining_credits, 5.0);
+        assert!(!replaced.stale);
+        let error = fetch_snapshot_at(&client, "refused-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Http { status: 401, .. }), "{error}");
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
+    }
 }
