@@ -365,4 +365,73 @@ mod tests {
         assert_eq!(out.snapshot.currency, "USD");
         assert!(!out.stale);
     }
+
+    /// Replacing the key can select another Moonshot account. Inside the TTL
+    /// the new key is still asked for its own balance, and a refused key gets
+    /// its own error, not the previous key's balance as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_balance() {
+        let mut server = mockito::Server::new_async().await;
+        let balance = |available: f64| {
+            serde_json::json!({
+                "code": 0,
+                "data": {
+                    "available_balance": available,
+                    "voucher_balance": 0.0,
+                    "cash_balance": available,
+                },
+                "status": true,
+            })
+            .to_string()
+        };
+        let old = server
+            .mock("GET", "/v1/users/me/balance")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(balance(3.0))
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/v1/users/me/balance")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(balance(5.0))
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/v1/users/me/balance")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .with_body(r#"{"error":"auth"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            balance: format!("{}/v1/users/me/balance", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl, "USD")
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.available, 3.0);
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl, "USD")
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.available, 5.0);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl, "USD")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Http { status: 401, .. }), "{error}");
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
+    }
 }
