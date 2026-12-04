@@ -92,7 +92,9 @@ mkdir -p "$DEST" && cp -r * "$DEST"/      # or: ln -s "$PWD" "$DEST"
 | Show desktop widget | off | usage card on the desktop; see [Desktop widget](#desktop-widget) |
 | Providers (widget) | all | comma-separated report ids, e.g. `anthropic,openai`; drawn in this order |
 | Show details (widget) | off | credits and other non-quota rows |
-| Corner | top right | corner of the primary monitor's work area |
+| Layout | tabs | `tabs` shows one provider at a time; `list` stacks every chosen provider, in the order of the providers setting |
+| Monitor | 0 | `0` = primary monitor; `1`, `2`… = that monitor, falling back to the primary one when it is not connected |
+| Corner | top right | corner of the chosen monitor's work area |
 | Horizontal / vertical margin | 32 | distance from that corner, bounded by the monitor's work area |
 | Provider summary | bars and values | Menu and widget. Choose values only to hide the metric bars. |
 | Show provider icons | on | Menu and widget. Shows the selected provider's mark when available. |
@@ -101,9 +103,13 @@ mkdir -p "$DEST" && cp -r * "$DEST"/      # or: ln -s "$PWD" "$DEST"
 ## Desktop widget
 
 Optional and off by default: switch on **Show desktop widget** in preferences.
-It draws a card on the desktop of the primary monitor with the same provider
-tabs, header, refresh and settings buttons and metric rows as the click menu, in
-a denser layout. It works with or without top-bar indicators.
+It draws a card on the desktop of the chosen monitor (**Monitor**, primary by
+default) with the same provider tabs, header, refresh and settings buttons and
+metric rows as the click menu, in a denser layout. **Layout → List** drops the
+tabs and stacks every chosen provider, each with its own header; when they
+do not fit the monitor's height (less the vertical margin above and below),
+the card stops there and the list scrolls under the first header. It works with
+or without top-bar indicators.
 
 - It sits above the wallpaper and desktop-icon windows and below every other
   window. Icons under the card cannot be clicked; move it to another corner.

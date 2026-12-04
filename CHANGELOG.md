@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Added
+
+- **The GNOME desktop widget can sit on any monitor and list every provider.**
+  A Monitor setting places it on the n-th monitor (0 keeps the primary, and an
+  absent monitor falls back to it). Layout → List stacks the chosen providers
+  instead of showing tabs; when they do not fit the monitor's height, the card
+  stops there and the list scrolls under the first header.
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed

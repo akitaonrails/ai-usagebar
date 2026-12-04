@@ -10,6 +10,23 @@ export function selectEntries(entries, list) {
     return wanted.map(id => entries.find(entry => entry.id === id)).filter(Boolean);
 }
 
+// Shell monitor index for the `widget-monitor` setting: 0 means the primary
+// monitor, n the n-th monitor (index n - 1). A monitor that is not connected
+// falls back to the primary one.
+export function widgetMonitorIndex(setting, primaryIndex, monitorCount) {
+    const index = Number(setting) - 1;
+    return Number.isInteger(index) && index >= 0 && index < monitorCount ? index : primaryIndex;
+}
+
+// Height for the list layout's scroll area: its natural `content` height while
+// the card fits the monitor's work area (`areaHeight` less `marginY` above and
+// below), otherwise what is left after the card's fixed `chrome`, never below
+// `minimum`. -1 means "natural height", the value Clutter's set_height takes.
+export function listScrollHeight(content, chrome, areaHeight, marginY, minimum = 120) {
+    const room = Math.max(minimum, Math.floor(areaHeight - 2 * Math.max(0, marginY) - chrome));
+    return content <= room ? -1 : room;
+}
+
 // Top-left coordinate that puts a box of `size` in `corner` of `area`. A box
 // larger than the area stays anchored at the area's top or left edge.
 export function cornerPosition(area, size, corner, marginX, marginY) {

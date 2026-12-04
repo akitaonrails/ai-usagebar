@@ -156,7 +156,22 @@
         <choice value="bottom-right"/>
       </choices>
       <default>'top-right'</default>
-      <summary>Corner of the primary monitor where the desktop widget sits</summary>
+      <summary>Corner of the chosen monitor where the desktop widget sits</summary>
+    </key>
+
+    <key name="widget-layout" type="s">
+      <choices>
+        <choice value="tabs"/>
+        <choice value="list"/>
+      </choices>
+      <default>'tabs'</default>
+      <summary>Desktop widget layout: one provider at a time behind tabs, or every provider stacked in a list</summary>
+    </key>
+
+    <key name="widget-monitor" type="i">
+      <default>0</default>
+      <range min="0" max="16"/>
+      <summary>Monitor of the desktop widget: 0 = primary, n = the n-th monitor (falls back to primary when absent)</summary>
     </key>
 
     <key name="widget-margin-x" type="i">

@@ -398,7 +398,7 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
         // ── Desktop widget ───────────────────────────────────────────────
         const desktop = new Adw.PreferencesGroup({
             title: _('Desktop widget'),
-            description: _('Usage on the desktop of the primary monitor, with one tab per provider. It follows the menu appearance, colours and refresh interval.'),
+            description: _('Usage on the desktop of the chosen monitor, with one tab per provider or a list of them. It follows the menu appearance, colours and refresh interval.'),
         });
         page.add(desktop);
 
@@ -416,6 +416,22 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
         });
         settings.bind('widget-show-details', widgetDetails, 'active', Gio.SettingsBindFlags.DEFAULT);
         desktop.add(widgetDetails);
+
+        const widgetLayout = new Adw.ComboRow({
+            title: _('Layout'),
+            subtitle: _('tabs show one provider at a time; list stacks them all'),
+            model: Gtk.StringList.new([_('Tabs'), _('List')]),
+        });
+        bindCombo(settings, 'widget-layout', widgetLayout, ['tabs', 'list']);
+        desktop.add(widgetLayout);
+
+        const widgetMonitor = new Adw.SpinRow({
+            title: _('Monitor'),
+            subtitle: _('0 = primary; 1, 2… = that monitor (primary if not connected)'),
+            adjustment: new Gtk.Adjustment({lower: 0, upper: 16, step_increment: 1, page_increment: 1}),
+        });
+        settings.bind('widget-monitor', widgetMonitor, 'value', Gio.SettingsBindFlags.DEFAULT);
+        desktop.add(widgetMonitor);
 
         const corner = new Adw.ComboRow({
             title: _('Corner'),
