@@ -1,6 +1,6 @@
 //! Lyceum billing-credit balance fetcher.
 use super::types::Credits;
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
 use crate::error::{AppError, Result};
 use crate::usage::{LyceumSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -41,19 +41,22 @@ async fn fetch_snapshot_at(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key);
     if let Some(bytes) = cache.fresh_payload(ttl)?
-        && let Ok(snapshot) = parse_cache(&bytes)
+        && let Ok(snapshot) = parse_cache(&bytes, &target)
     {
         return Ok(crate::outcome::Outcome::cached(snapshot, cache, false));
     }
     match fetch_live(client, api_key, endpoints).await {
         Ok(snapshot) => {
             cache.write_payload(&serde_json::to_vec(
-                &serde_json::json!({"snapshot": snapshot}),
+                &serde_json::json!({"target": target, "snapshot": snapshot}),
             )?)?;
             Ok(crate::outcome::Outcome::fresh(snapshot))
         }
-        Err(e) if e.is_transient() => crate::outcome::fallback(cache, None, e, parse_cache),
+        Err(e) if e.is_transient() => {
+            crate::outcome::fallback(cache, None, e, |bytes| parse_cache(bytes, &target))
+        }
         Err(e) => {
             cache.mark_stale();
             let status = match &e {
@@ -68,13 +71,28 @@ async fn fetch_snapshot_at(
                 _ => AppError::Other("Lyceum request failed".into()),
             };
             let diag = cache.write_last_error(status, &safe.to_string());
-            crate::outcome::fallback(cache, Some(diag), safe, parse_cache)
+            crate::outcome::fallback(cache, Some(diag), safe, |bytes| parse_cache(bytes, &target))
         }
     }
 }
 
-fn parse_cache(bytes: &[u8]) -> Result<LyceumSnapshot> {
+/// Identity of the key the cached balance was read with. Replacing the key
+/// can select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str) -> String {
+    format!("key:{}", fingerprint_of(api_key))
+}
+
+fn parse_cache(bytes: &[u8], target: &str) -> Result<LyceumSnapshot> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's balance.
+    if value["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "lyceum cache belongs to a different key; refetching".into(),
+        ));
+    }
     let snapshot = value
         .get("snapshot")
         .ok_or_else(|| AppError::Schema("lyceum cache missing snapshot".into()))?;
@@ -163,10 +181,14 @@ mod tests {
         let td = TempDir::new().unwrap();
         let cache = Cache::at(td.path().join("lyceum"));
         cache.ensure_dir().unwrap();
-        let raw = serde_json::to_vec(&serde_json::json!({"snapshot":{"available_credits":10.0,"used_credits":1.0,"total_credits_used":1.0,"remaining_credits":10.0,"monthly_free_credits":0.0,"purchased_credits":10.0}})).unwrap();
-        let parsed = parse_cache(&raw).unwrap();
+        let target = target_key("synthetic-key");
+        let raw = serde_json::to_vec(&serde_json::json!({"target":target,"snapshot":{"available_credits":10.0,"used_credits":1.0,"total_credits_used":1.0,"remaining_credits":10.0,"monthly_free_credits":0.0,"purchased_credits":10.0}})).unwrap();
+        let parsed = parse_cache(&raw, &target).unwrap();
         assert_eq!(parsed.remaining_credits, 10.0);
-        let broken = br#"{"snapshot":{"available_credits":10}}"#;
-        assert!(parse_cache(broken).is_err());
+        let broken = serde_json::json!({
+            "target": target,
+            "snapshot": { "available_credits": 10 },
+        });
+        assert!(parse_cache(broken.to_string().as_bytes(), &target).is_err());
     }
 }
