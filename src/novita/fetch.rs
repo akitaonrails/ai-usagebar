@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
 use crate::error::{AppError, Result};
 use crate::usage::{NovitaSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -41,9 +41,10 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key);
 
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false)
+        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
     {
         return Ok(outcome);
     }
@@ -51,26 +52,36 @@ pub async fn fetch_snapshot(
     match fetch_live(client, endpoints, api_key).await {
         Ok(balance) => {
             let snap = to_snapshot(balance)?;
-            let bytes = serde_json::to_vec(&serde_json::json!({ "snapshot": serde_repr(&snap) }))?;
+            let bytes = serde_json::to_vec(
+                &serde_json::json!({ "target": target, "snapshot": serde_repr(&snap) }),
+            )?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
-        Err(e) if e.is_transient() => fallback_silent(cache, e),
+        Err(e) if e.is_transient() => fallback_silent(cache, &target, e),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let diag = cache.write_last_error(status, &body);
-            fallback_with_error(cache, Some(diag), AppError::Http { status, body })
+            fallback_with_error(cache, Some(diag), &target, AppError::Http { status, body })
         }
         Err(e) => {
             cache.mark_stale();
             let diag = cache.write_last_error(0, &e.to_string());
-            fallback_with_error(cache, Some(diag), e)
+            fallback_with_error(cache, Some(diag), &target, e)
         }
     }
 }
 
-fn fallback_silent(cache: &Cache, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, parse_cache)
+/// Identity of the key the cached balance was read with. Replacing the key
+/// can select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str) -> String {
+    format!("key:{}", fingerprint_of(api_key))
+}
+
+fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
+    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, target))
 }
 
 /// On failure we show the last good figure with the error alongside it. With
@@ -79,13 +90,16 @@ fn fallback_silent(cache: &Cache, original: AppError) -> Result<FetchOutcome> {
 fn fallback_with_error(
     cache: &Cache,
     last_error: Option<(u16, String)>,
+    target: &str,
     original: AppError,
 ) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, last_error, original, parse_cache)
+    crate::outcome::fallback(cache, last_error, original, |bytes| {
+        parse_cache(bytes, target)
+    })
 }
 
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool) -> Result<FetchOutcome> {
-    let snap = parse_cache(bytes)?;
+fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
+    let snap = parse_cache(bytes, target)?;
     Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
@@ -98,8 +112,15 @@ fn serde_repr(snap: &NovitaSnapshot) -> serde_json::Value {
     })
 }
 
-fn parse_cache(bytes: &[u8]) -> Result<NovitaSnapshot> {
+fn parse_cache(bytes: &[u8], target: &str) -> Result<NovitaSnapshot> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's balance.
+    if v["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "novita cache belongs to a different key; refetching".into(),
+        ));
+    }
     let s = v
         .get("snapshot")
         .ok_or_else(|| AppError::Schema("novita cache missing 'snapshot' field".into()))?;
@@ -178,6 +199,7 @@ mod tests {
 
         let (_td, cache) = cache_fixture();
         let warm = serde_json::json!({
+            "target": target_key("nv-test"),
             "snapshot": {
                 "available": 10.0,
                 "cash": 8.0,
@@ -251,7 +273,7 @@ mod tests {
             .await;
 
         let (_td, cache) = cache_fixture();
-        let seed = serde_json::json!({ "snapshot": {
+        let seed = serde_json::json!({ "target": target_key("k"), "snapshot": {
             "available": 42.0, "cash": 40.0, "credit_limit": 20.0, "outstanding": 0.0
         }});
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
@@ -304,8 +326,11 @@ mod tests {
             .await;
 
         let (_td, cache) = cache_fixture();
-        // Fresh, but missing the monetary fields.
-        let seed = serde_json::json!({ "snapshot": { "available": 42.0 } });
+        // Fresh and written for this key, but missing the monetary fields.
+        let seed = serde_json::json!({
+            "target": target_key("k"),
+            "snapshot": { "available": 42.0 },
+        });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
 
         let client = reqwest::Client::new();
