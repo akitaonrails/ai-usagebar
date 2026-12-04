@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
 use crate::error::{AppError, Result};
 use crate::usage::DeepInfraSnapshot;
 
@@ -38,9 +38,10 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key);
 
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, cache, false)
+        && let Ok(outcome) = reuse_cache(bytes, cache, false, &target)
     {
         return Ok(outcome);
     }
@@ -51,44 +52,63 @@ pub async fn fetch_snapshot(
     {
         Ok(snapshot) => {
             let bytes = serde_json::to_vec(&serde_json::json!({
+                "target": target,
                 "snapshot": serde_repr(&snapshot),
             }))?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snapshot))
         }
-        Err(error) if error.is_transient() => fallback_silent(cache, error),
+        Err(error) if error.is_transient() => fallback_silent(cache, &target, error),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
-            fallback_with_error(cache, last_error, AppError::Http { status, body })
+            fallback_with_error(cache, last_error, &target, AppError::Http { status, body })
         }
         Err(error) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &error.to_string()));
-            fallback_with_error(cache, last_error, error)
+            fallback_with_error(cache, last_error, &target, error)
         }
     }
 }
 
-fn fallback_silent(cache: &Cache, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, parse_cache)
+/// Identity of the key the cached balance was read with. Replacing the key
+/// can select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str) -> String {
+    format!("key:{}", fingerprint_of(api_key))
+}
+
+fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
+    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, target))
 }
 
 fn fallback_with_error(
     cache: &Cache,
     last_error: Option<(u16, String)>,
+    target: &str,
     original: AppError,
 ) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, last_error, original, parse_cache)
+    crate::outcome::fallback(cache, last_error, original, |bytes| {
+        parse_cache(bytes, target)
+    })
 }
 
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool) -> Result<FetchOutcome> {
-    let snapshot = parse_cache(&bytes)?;
+fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
+    let snapshot = parse_cache(&bytes, target)?;
     Ok(crate::outcome::Outcome::cached(snapshot, cache, stale))
 }
 
-fn parse_cache(bytes: &[u8]) -> Result<DeepInfraSnapshot> {
+fn parse_cache(bytes: &[u8], target: &str) -> Result<DeepInfraSnapshot> {
     let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's balance.
+    if value["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "deepinfra cache belongs to a different key; refetching".into(),
+        ));
+    }
     let snapshot = value
         .get("snapshot")
         .ok_or_else(|| AppError::Schema("deepinfra cache missing 'snapshot' field".into()))?;
@@ -232,6 +252,7 @@ mod tests {
         cache
             .write_payload(
                 &serde_json::to_vec(&serde_json::json!({
+                    "target": target_key("revoked-key"),
                     "snapshot": {
                         "balance": 2.92,
                         "monthly_spend": 2.08,
@@ -267,6 +288,7 @@ mod tests {
         cache
             .write_payload(
                 &serde_json::to_vec(&serde_json::json!({
+                    "target": target_key("test-key"),
                     "snapshot": {
                         "balance": 2.92,
                         "monthly_spend": 2.08,
