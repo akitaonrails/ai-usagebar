@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
-import {cornerPosition, selectEntries} from './widget-model.js';
+import {cornerPosition, listScrollHeight, selectEntries, widgetMonitorIndex} from './widget-model.js';
 
 const entries = [{id: 'anthropic'}, {id: 'openai@work'}, {id: 'zai'}];
 const ids = list => selectEntries(entries, list).map(e => e.id);
@@ -73,3 +73,14 @@ for (const release of [/stopJob\(this\._job\)/, /GLib\.source_remove\(this\._tim
 assert.match(read('extension.js'), /disable\(\) \{[\s\S]*?this\._widget\?\.destroy\(\)/);
 
 console.log('GNOME desktop widget tests passed');
+
+assert.equal(widgetMonitorIndex(0, 1, 2), 1);
+assert.equal(widgetMonitorIndex(1, 1, 2), 0);
+assert.equal(widgetMonitorIndex(2, 0, 2), 1);
+assert.equal(widgetMonitorIndex(3, 0, 2), 0);
+assert.equal(widgetMonitorIndex(2, 0, 1), 0);
+
+assert.equal(listScrollHeight(300, 100, 1000, 32), -1);
+assert.equal(listScrollHeight(900, 100, 1000, 32), 836);
+assert.equal(listScrollHeight(900, 100, 400, 200), 120);
+assert.equal(listScrollHeight(836, 100, 1000, 32), -1);
