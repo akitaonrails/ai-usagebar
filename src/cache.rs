@@ -137,7 +137,7 @@ impl Cache {
 
     /// The exact timestamp of the cached reading. Relative reset counters
     /// must be anchored here rather than at the time a consumer reads them.
-    pub fn payload_modified_at(&self) -> Option<SystemTime> {
+    pub(crate) fn payload_modified_at(&self) -> Option<SystemTime> {
         fs::metadata(self.payload_path()).ok()?.modified().ok()
     }
 

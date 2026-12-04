@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 
 use crate::cache::{Cache, LockGuard, acquire_lock_async};
 use crate::error::{AppError, Result};
@@ -190,7 +190,11 @@ pub async fn fetch_snapshot_routed(
             // construction, so a field OpenAI adds later cannot quietly start
             // living on disk. Same rule Command Code follows.
             cache.write_payload(&serde_json::to_vec(&response)?)?;
-            let snap = response.into_snapshot(plan_hint.as_deref())?;
+            // Use the same anchor as cache hits so this live view will not
+            // report a different deadline from the very next cached view.
+            // If a cache clear removed it, the wire reading still has a time.
+            let observed_at = cache_observed_at(cache).unwrap_or_else(Utc::now);
+            let snap = response.into_snapshot_at(plan_hint.as_deref(), Some(observed_at))?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
         Ok(Err(AppError::Http { status, body })) => {
@@ -299,16 +303,18 @@ fn handle_auth_failure(
 }
 
 fn parse_payload(bytes: &[u8], plan_hint: Option<&str>, cache: &Cache) -> Result<OpenAiSnapshot> {
-    let observed_at = cache
-        .payload_modified_at()
-        .and_then(|at| at.duration_since(std::time::SystemTime::UNIX_EPOCH).ok())
-        .and_then(|elapsed| {
-            chrono::DateTime::from_timestamp(
-                i64::try_from(elapsed.as_secs()).ok()?,
-                elapsed.subsec_nanos(),
-            )
-        });
-    parse_response(bytes)?.into_snapshot_at(plan_hint, observed_at)
+    parse_response(bytes)?.into_snapshot_at(plan_hint, cache_observed_at(cache))
+}
+
+fn cache_observed_at(cache: &Cache) -> Option<DateTime<Utc>> {
+    let elapsed = cache
+        .payload_modified_at()?
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .ok()?;
+    DateTime::from_timestamp(
+        i64::try_from(elapsed.as_secs()).ok()?,
+        elapsed.subsec_nanos(),
+    )
 }
 
 /// The wire response, before it becomes a snapshot. Split out so the live path
@@ -462,6 +468,40 @@ mod tests {
         }]
     }"#;
 
+    const RESET_OFFSETS: [i64; 5] = [1800, 86400, 7200, 1200, 3600];
+
+    fn write_old_reading(cache: &Cache, bytes: &[u8]) -> std::time::SystemTime {
+        cache.write_payload(bytes).unwrap();
+        // Set the age without sleeping or touching a real cache. Read back
+        // the timestamp at the filesystem's precision rather than assume it.
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(cache.payload_path())
+            .unwrap();
+        let observed = std::time::SystemTime::now() - Duration::from_secs(600);
+        file.set_times(std::fs::FileTimes::new().set_modified(observed))
+            .unwrap();
+        file.metadata().unwrap().modified().unwrap()
+    }
+
+    fn reset_times(snapshot: &OpenAiSnapshot) -> [Option<DateTime<Utc>>; 5] {
+        [
+            snapshot.session.as_ref().unwrap().resets_at,
+            snapshot.weekly.as_ref().unwrap().resets_at,
+            snapshot.code_review.as_ref().unwrap().resets_at,
+            snapshot.additional_limits[0]
+                .session
+                .as_ref()
+                .unwrap()
+                .resets_at,
+            snapshot.additional_limits[0]
+                .weekly
+                .as_ref()
+                .unwrap()
+                .resets_at,
+        ]
+    }
+
     async fn check_cached_reset_anchor(ttl: Duration, backoff: bool, absolute: bool) {
         let mut server = mockito::Server::new_async().await;
         let request = server
@@ -473,7 +513,6 @@ mod tests {
             .await;
         let (_dir, cache) = cache_fixture();
         let mut payload: serde_json::Value = serde_json::from_str(RELATIVE_RESETS).unwrap();
-        let offsets = [1800, 86400, 7200, 1200, 3600];
         let paths = [
             "/rate_limit/primary_window",
             "/rate_limit/secondary_window",
@@ -482,26 +521,13 @@ mod tests {
             "/additional_rate_limits/0/rate_limit/secondary_window",
         ];
         if absolute {
-            for (path, offset) in paths.iter().zip(offsets) {
+            for (path, offset) in paths.iter().zip(RESET_OFFSETS) {
                 payload.pointer_mut(path).unwrap()["reset_at"] =
                     serde_json::json!(2_000_000_000_i64 + offset);
             }
         }
         let bytes = serde_json::to_vec(&payload).unwrap();
-        cache.write_payload(&bytes).unwrap();
-        // Legacy payloads keep their original relative counters. Advance the
-        // reading's age without sleeping or touching any real cache or login.
-        let observed = std::time::SystemTime::now() - Duration::from_secs(600);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(cache.payload_path())
-            .unwrap()
-            .set_times(std::fs::FileTimes::new().set_modified(observed))
-            .unwrap();
-        let modified = std::fs::metadata(cache.payload_path())
-            .unwrap()
-            .modified()
-            .unwrap();
+        let modified = write_old_reading(&cache, &bytes);
         let anchor = if absolute {
             chrono::DateTime::from_timestamp(2_000_000_000, 0).unwrap()
         } else {
@@ -525,18 +551,12 @@ mod tests {
         .await
         .unwrap();
         request.assert_async().await;
-        let snapshot = &outcome.snapshot;
-        let windows = [
-            snapshot.session.as_ref().unwrap(),
-            snapshot.weekly.as_ref().unwrap(),
-            snapshot.code_review.as_ref().unwrap(),
-            snapshot.additional_limits[0].session.as_ref().unwrap(),
-            snapshot.additional_limits[0].weekly.as_ref().unwrap(),
-        ];
-        for (window, seconds) in windows.iter().zip(offsets) {
+        for (actual, seconds) in reset_times(&outcome.snapshot)
+            .into_iter()
+            .zip(RESET_OFFSETS)
+        {
             let expected = anchor + chrono::Duration::seconds(seconds);
-            let actual = window.resets_at.unwrap();
-            assert_eq!(actual, expected, "cached reset moved with the poll");
+            assert_eq!(actual, Some(expected), "cached reset moved with the poll");
         }
         assert_eq!(outcome.stale, backoff || ttl.is_zero());
         assert_eq!(
@@ -578,6 +598,78 @@ mod tests {
     #[tokio::test]
     async fn cached_absolute_resets_take_priority_over_relative_counters() {
         check_cached_reset_anchor(Duration::from_secs(3600), false, true).await;
+    }
+
+    #[tokio::test]
+    async fn relative_resets_do_not_move_between_live_and_cached_readings() {
+        let mut server = mockito::Server::new_async().await;
+        let usage = server
+            .mock("GET", "/usage")
+            .with_body(RELATIVE_RESETS)
+            .expect(1)
+            .create_async()
+            .await;
+        let (_dir, cache) = cache_fixture();
+        let creds = future_creds();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            usage: format!("{}/usage", server.url()),
+            token: format!("{}/token", server.url()),
+        };
+        let live = fetch_snapshot(&client, creds.path(), &cache, &endpoints, Duration::ZERO)
+            .await
+            .unwrap();
+        let cached = fetch_snapshot(
+            &client,
+            creds.path(),
+            &cache,
+            &endpoints,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        assert!(live.off_the_wire());
+        assert!(!cached.stale);
+        let live_resets = reset_times(&live.snapshot);
+        assert!(live_resets.iter().all(Option::is_some));
+        assert_eq!(live_resets, reset_times(&cached.snapshot));
+        usage.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn refresh_failure_keeps_cached_relative_resets_and_diagnostics() {
+        let mut server = mockito::Server::new_async().await;
+        let token = server
+            .mock("POST", "/token")
+            .with_status(503)
+            .with_body("temporarily unavailable")
+            .expect(1)
+            .create_async()
+            .await;
+        let usage = server.mock("GET", "/usage").expect(0).create_async().await;
+        let (_dir, cache) = cache_fixture();
+        let observed_at = write_old_reading(&cache, RELATIVE_RESETS.as_bytes());
+        let anchor = DateTime::<Utc>::from(observed_at);
+        let creds = stale_creds_with_refresh();
+        let out = fetch_snapshot(
+            &reqwest::Client::new(),
+            creds.path(),
+            &cache,
+            &Endpoints {
+                usage: format!("{}/usage", server.url()),
+                token: format!("{}/token", server.url()),
+            },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        let expected =
+            RESET_OFFSETS.map(|seconds| Some(anchor + chrono::Duration::seconds(seconds)));
+        assert_eq!(reset_times(&out.snapshot), expected);
+        assert!(out.stale);
+        assert_eq!(out.last_error.unwrap().0, 503);
+        token.assert_async().await;
+        usage.assert_async().await;
     }
 
     #[tokio::test]
