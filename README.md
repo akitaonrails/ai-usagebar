@@ -1513,6 +1513,14 @@ Key bindings inside the overlay:
 - `Ctrl-S` — save and close
 - `Esc` — discard and close
 
+Use your terminal's **Paste** command (`Cmd-V` on macOS) to insert a key at
+the cursor; `Ctrl-V` only toggles visibility. In terminals that support
+bracketed paste, the entire paste is accepted only in a focused API-key
+field, with the primary-vendor picker closed. Empty text, control characters
+(including newlines), or a resulting key longer than 16 KiB are rejected
+without inserting a partial key. Pasting elsewhere does not trigger TUI
+shortcuts. Pasting does not save or reveal a masked key.
+
 Save updates the config file (its path on each OS is under
 [Configuration](#configuration)) through `toml_edit`, preserving comments and
 unrelated settings. The file is set to mode `600`.

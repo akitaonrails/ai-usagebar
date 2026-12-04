@@ -26,8 +26,8 @@ use ai_usagebar::vendor::HTTP_CLIENT_TIMEOUT;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
-    MouseButton, MouseEventKind,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
@@ -157,6 +157,8 @@ impl TerminalGuard {
             let _ = disable_raw_mode();
             return Err(e);
         }
+        // Older Windows consoles may not support this optional terminal mode.
+        let _ = execute!(stdout, EnableBracketedPaste);
         Ok(Self)
     }
 }
@@ -165,6 +167,8 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         // Best-effort: we are often unwinding, so there is nowhere to report.
         let mut stdout = io::stdout();
+        // Keep this separate so unsupported paste mode cannot skip cleanup.
+        let _ = execute!(stdout, DisableBracketedPaste);
         let _ = execute!(
             stdout,
             LeaveAlternateScreen,
@@ -285,6 +289,11 @@ where
                         return; // receiver gone: the TUI is shutting down.
                     }
                 }
+                Ok(Event::Paste(text)) => {
+                    if input_tx.send(InputEvent::Paste(text)).is_err() {
+                        return;
+                    }
+                }
                 Ok(Event::Mouse(m)) => {
                     // Only left-clicks require hit testing; drop motion, release,
                     // scroll, and other mouse events to avoid unnecessary redraws
@@ -358,6 +367,10 @@ where
                     return Ok(()); // reader thread ended: stdin closed.
                 };
                 let k = match input {
+                    InputEvent::Paste(text) => {
+                        handle_paste(app, &text);
+                        continue;
+                    }
                     InputEvent::Resize { cols, rows } => {
                         // Prefer resize() over clear(): clear() snapshots the
                         // cursor via DSR (\x1b[6n) and can hang/fail when the
@@ -486,8 +499,18 @@ where
 /// Crossterm events the dedicated reader thread forwards into the async loop.
 enum InputEvent {
     Key(event::KeyEvent),
+    Paste(String),
     Mouse(event::MouseEvent),
     Resize { cols: u16, rows: u16 },
+}
+
+/// A paste is text for the focused credential field, never dashboard shortcuts.
+fn handle_paste(app: &mut App, text: &str) {
+    if app.context.is_none()
+        && let Some(settings) = app.settings.as_mut()
+    {
+        ai_usagebar::tui::settings::handle_paste(settings, text);
+    }
 }
 
 /// An effect requested by a click after it has been hit-tested against the
@@ -1497,6 +1520,31 @@ mod tests {
                 Some(MouseAction::Footer(action)) if action == expected
             ));
         }
+    }
+
+    #[test]
+    fn paste_only_reaches_settings_without_a_context_overlay() {
+        let mut app = settings_focused_on_provider(0);
+        app.settings.as_mut().unwrap().focus = ai_usagebar::tui::settings::Focus::Key(0);
+        handle_paste(&mut app, "test-key");
+        assert_eq!(app.settings.as_ref().unwrap().keys[0].buf, "test-key");
+        assert!(!app.settings.as_ref().unwrap().keys[0].revealed);
+        app.context = Some(ai_usagebar::tui::context::ContextState::new(
+            ai_usagebar::config::ContextLayout::Split,
+        ));
+        handle_paste(&mut app, "sqrc");
+        assert_eq!(app.settings.as_ref().unwrap().keys[0].buf, "test-key");
+        assert!(app.context.is_some());
+        assert!(!app.quit);
+    }
+
+    #[test]
+    fn paste_on_dashboard_never_acts_as_shortcuts() {
+        let mut app = app_with_two();
+        handle_paste(&mut app, "sqrc\u{3}\u{13}");
+        assert!(app.settings.is_none());
+        assert!(app.context.is_none());
+        assert!(!app.quit);
     }
 
     #[test]
