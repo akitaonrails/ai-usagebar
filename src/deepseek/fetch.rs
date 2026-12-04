@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
 use crate::error::{AppError, Result};
 use crate::usage::DeepseekSnapshot;
 
@@ -38,9 +38,10 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key);
 
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, cache, false)
+        && let Ok(outcome) = reuse_cache(bytes, cache, false, &target)
     {
         return Ok(outcome);
     }
@@ -49,45 +50,63 @@ pub async fn fetch_snapshot(
 
     match fetch_live(client, &endpoints.balance, api_key).await {
         Ok(snap) => {
-            let bytes = serde_json::to_vec(&snap_to_json(&snap))?;
+            let bytes = serde_json::to_vec(&snap_to_json(&snap, &target))?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
-        Err(e) if e.is_transient() => fallback_silent(cache, e),
+        Err(e) if e.is_transient() => fallback_silent(cache, &target, e),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
-            fallback_with_error(cache, last_error, AppError::Http { status, body })
+            fallback_with_error(cache, last_error, &target, AppError::Http { status, body })
         }
         Err(e) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &e.to_string()));
-            fallback_with_error(cache, last_error, e)
+            fallback_with_error(cache, last_error, &target, e)
         }
     }
 }
 
-fn fallback_silent(cache: &Cache, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, parse_cache)
+/// Identity of the key the cached balance was read with. Replacing the key
+/// can select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str) -> String {
+    format!("key:{}", fingerprint_of(api_key))
+}
+
+fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
+    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, target))
 }
 
 fn fallback_with_error(
     cache: &Cache,
     last_error: Option<(u16, String)>,
+    target: &str,
     original: AppError,
 ) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, last_error, original, parse_cache)
+    crate::outcome::fallback(cache, last_error, original, |bytes| {
+        parse_cache(bytes, target)
+    })
 }
 
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool) -> Result<FetchOutcome> {
-    let snap = parse_cache(&bytes)?;
+fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
+    let snap = parse_cache(&bytes, target)?;
     Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 /// Cached money is required, not optional: a truncated or half-written payload
 /// must be refetched rather than rendered as a $0.00 balance.
-fn parse_cache(bytes: &[u8]) -> Result<DeepseekSnapshot> {
+fn parse_cache(bytes: &[u8], target: &str) -> Result<DeepseekSnapshot> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's balance.
+    if v["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "deepseek cache belongs to a different key; refetching".into(),
+        ));
+    }
     let money = |name: &str| -> Result<f64> {
         let n = v[name]
             .as_f64()
@@ -119,8 +138,9 @@ fn parse_cache(bytes: &[u8]) -> Result<DeepseekSnapshot> {
     })
 }
 
-fn snap_to_json(snap: &DeepseekSnapshot) -> serde_json::Value {
+fn snap_to_json(snap: &DeepseekSnapshot, target: &str) -> serde_json::Value {
     serde_json::json!({
+        "target": target,
         "is_available": snap.is_available,
         "balance": snap.balance,
         "granted": snap.granted,
@@ -175,14 +195,16 @@ mod tests {
 
     #[test]
     fn cached_unknown_currency_is_rejected_like_a_live_response() {
+        let target = target_key("sk-test");
         let cache = serde_json::json!({
+            "target": target,
             "is_available": true,
             "balance": 10.0,
             "granted": 10.0,
             "topped_up": 0.0,
             "currency": "EUR"
         });
-        let error = parse_cache(cache.to_string().as_bytes()).unwrap_err();
+        let error = parse_cache(cache.to_string().as_bytes(), &target).unwrap_err();
         assert!(
             error.to_string().contains("unsupported currency"),
             "{error}"
@@ -244,6 +266,7 @@ mod tests {
 
         let (_td, cache) = cache_fixture();
         let warm = serde_json::json!({
+            "target": target_key("sk-test"),
             "is_available": true,
             "balance": 5.0,
             "granted": 5.0,
@@ -285,6 +308,7 @@ mod tests {
 
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
+            "target": target_key("bad-key"),
             "is_available": true,
             "balance": 3.0,
             "granted": 3.0,
