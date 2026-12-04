@@ -4,7 +4,7 @@
 
 - The TUI accepts bracketed terminal pastes in focused API-key fields instead
   of dropping them. Pasted text cannot trigger dashboard shortcuts or settings
-  actions; invalid or oversized pastes leave the field unchanged.
+  actions. Invalid or oversized pastes leave the field unchanged and show why.
 
 ## [1.57.1] — 2026-12-03
 

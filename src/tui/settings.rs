@@ -25,7 +25,7 @@ use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
@@ -1738,11 +1738,15 @@ pub fn render(
     let inner = block.inner(modal);
     f.render_widget(block, modal);
 
-    // Body (everything but the pinned hint) + a 1-line hint footer.
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(1)])
-        .split(inner);
+    // Keep feedback and hints in view while editing a field far from Save.
+    // On a very short terminal leave room for at least one body row.
+    let status_height = u16::from(!state.status.is_empty() && inner.height >= 3);
+    let [body, status, footer] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(status_height),
+        Constraint::Length(1),
+    ])
+    .areas(inner);
 
     // The body long outgrew every terminal once each provider got a row, so
     // the view follows the focus ring. Compute the offset up front: hit rects
@@ -1750,12 +1754,12 @@ pub fn render(
     // scroll offset), or a click selects the control `scroll` rows away from
     // the one the user sees.
     let layout = body_layout(KEY_VENDORS.len(), state.vendors.len(), state.accounts.len());
-    let total = layout.rows + usize::from(!state.status.is_empty());
-    let scroll = follow_focus_scroll(focus_line(state), total, chunks[0].height, state.scroll);
+    let total = layout.rows;
+    let scroll = follow_focus_scroll(focus_line(state), total, body.height, state.scroll);
     state.scroll = scroll;
-    let visible = usize::from(chunks[0].height);
+    let visible = usize::from(body.height);
     if total > visible && visible > 0 && modal.width >= 2 {
-        let rail = Rect::new(modal.right() - 1, chunks[0].y, 1, chunks[0].height);
+        let rail = Rect::new(modal.right() - 1, body.y, 1, body.height);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .begin_symbol(None)
             .end_symbol(None)
@@ -1774,8 +1778,8 @@ pub fn render(
     // interactive row so a mouse click maps back to a focus target. Rows
     // scrolled past either edge of the body are not rendered and get no rect.
     let row_at = |line: usize| {
-        let top = chunks[0].y;
-        let bottom = top.saturating_add(chunks[0].height);
+        let top = body.y;
+        let bottom = top.saturating_add(body.height);
         let y = top.saturating_add(line as u16).checked_sub(scroll)?;
         (y >= top && y < bottom).then_some(Rect::new(inner.x, y, inner.width, 1))
     };
@@ -1910,27 +1914,28 @@ pub fn render(
     lines.push(notify_threshold_line(state, &bubble));
     lines.push(Line::from(""));
 
-    // — Save + status —
+    // — Save —
     if let Some(r) = row_at(lines.len()) {
         hits.push((SettingsRow::Focus(Focus::Save), r));
     }
     lines.push(save_line(state.focus == Focus::Save, &bubble));
-    if !state.status.is_empty() {
+    if status.height > 0 {
         let ok = state.status.starts_with("saved");
         let mark = if ok { "  ✓ " } else { "  ✗ " };
         let style = if ok { bubble.accent } else { bubble.selected };
-        lines.push(Line::from(vec![
+        let message = Line::from(vec![
             Span::styled(mark, style.add_modifier(Modifier::BOLD)),
             Span::styled(state.status.clone(), bubble.muted),
-        ]));
+        ]);
+        f.render_widget(Paragraph::new(message), status);
     }
 
     // The view follows the focus ring; `scroll` was computed (and persisted
     // into the state) before the hit rects were recorded.
-    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), chunks[0]);
+    f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), body);
     // Some controls start beyond the visible text in a narrow modal.
     for (_, rect) in &mut hits[body_hits_start..] {
-        *rect = rect.intersection(chunks[0]);
+        *rect = rect.intersection(body);
     }
     hits.retain(|(_, rect)| !rect.is_empty());
 
@@ -2008,27 +2013,27 @@ pub fn render(
         ],
     };
     let hint = bubble.help_line(segments.iter().map(|(key, desc, _)| (*key, *desc)));
-    f.render_widget(Paragraph::new(hint), chunks[1]);
+    f.render_widget(Paragraph::new(hint), footer);
 
     // Help draws each segment as "key description" joined by " • " (3 cells,
     // same separator the main footer replicates for its click targets), left
     // aligned from the row's first cell. Record the same cells for segments
     // with a click payload, clipped to the visible row width.
-    let right = chunks[1].x.saturating_add(chunks[1].width);
-    let mut x = chunks[1].x;
+    let right = footer.right();
+    let mut x = footer.x;
     for (key, desc, action) in segments {
         let width = (crate::display::text_width(key) as u16)
             .saturating_add(1)
             .saturating_add(crate::display::text_width(desc) as u16);
         if let Some((code, mods)) = action
             && x < right
-            && chunks[1].height > 0
+            && footer.height > 0
         {
             let visible = width.min(right.saturating_sub(x));
             if visible > 0 {
                 hits.push((
                     SettingsRow::HintKey(*code, *mods),
-                    Rect::new(x, chunks[1].y, visible, 1),
+                    Rect::new(x, footer.y, visible, 1),
                 ));
             }
         }
@@ -2038,7 +2043,7 @@ pub fn render(
     // The primary-vendor picker floats over the body when open, drawn last so
     // it lands on top of everything already rendered.
     if state.picker.is_some() {
-        render_primary_picker(f, state, &bubble, chunks[0], hits);
+        render_primary_picker(f, state, &bubble, body, hits);
     }
 }
 
@@ -3639,6 +3644,87 @@ api_key_env = "OPENROUTER_WORK_API_KEY"
         assert_eq!(s.notify_threshold.buf, "97");
         assert!(!s.notify_threshold.dirty);
         assert!(s.status.is_empty());
+    }
+
+    #[test]
+    fn compact_settings_show_paste_rejection_without_hiding_key_or_footer() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut state = blank_state(VendorId::Anthropic);
+        state.focus = Focus::Key(0);
+        handle_paste(&mut state, "invalid\nkey");
+        let mut terminal = Terminal::new(TestBackend::new(85, 18)).unwrap();
+        let mut hits = Vec::new();
+        terminal
+            .draw(|f| render(f, f.area(), &mut state, &Theme::default(), &mut hits))
+            .unwrap();
+        let rendered = buffer_text(terminal.backend().buffer());
+        assert!(
+            rendered.iter().any(|line| line.contains("paste rejected:")),
+            "the rejection must be visible while editing the key"
+        );
+        assert!(
+            hits.iter()
+                .any(|(row, _)| matches!(row, SettingsRow::Focus(Focus::Key(0))))
+        );
+        let save_hint = |hits: &[(SettingsRow, Rect)]| {
+            hits.iter()
+                .find_map(|(row, rect)| {
+                    matches!(
+                        row,
+                        SettingsRow::HintKey(KeyCode::Char('s'), KeyModifiers::CONTROL)
+                    )
+                    .then_some(*rect)
+                })
+                .expect("the Save hint remains clickable")
+        };
+        let save_rect = save_hint(&hits);
+
+        // Moving deeper into the form keeps both the focused row and the
+        // warning visible. A valid paste removes the warning, not the footer.
+        let last_key = KEY_VENDORS.len() - 1;
+        state.focus = Focus::Key(last_key);
+        for has_warning in [true, false] {
+            if !has_warning {
+                handle_paste(&mut state, "test-key");
+            }
+            hits.clear();
+            terminal
+                .draw(|f| render(f, f.area(), &mut state, &Theme::default(), &mut hits))
+                .unwrap();
+            assert!(state.scroll > 0);
+            assert_eq!(save_hint(&hits), save_rect);
+            assert!(hits.iter().any(|(row, _)| {
+                matches!(row, SettingsRow::Focus(Focus::Key(i)) if *i == last_key)
+            }));
+            assert_eq!(
+                buffer_text(terminal.backend().buffer())
+                    .iter()
+                    .any(|line| line.contains("paste rejected:")),
+                has_warning
+            );
+        }
+    }
+
+    #[test]
+    fn status_never_takes_the_only_visible_body_row() {
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let mut state = blank_state(VendorId::Anthropic);
+        state.focus = Focus::Key(0);
+        handle_paste(&mut state, "invalid\nkey");
+        for height in [1, 5] {
+            let mut terminal = Terminal::new(TestBackend::new(85, height)).unwrap();
+            let mut hits = Vec::new();
+            terminal
+                .draw(|f| render(f, f.area(), &mut state, &Theme::default(), &mut hits))
+                .unwrap();
+            assert_eq!(
+                hits.iter()
+                    .any(|(row, _)| matches!(row, SettingsRow::Focus(Focus::Key(0)))),
+                height > 1
+            );
+        }
     }
 
     #[test]
