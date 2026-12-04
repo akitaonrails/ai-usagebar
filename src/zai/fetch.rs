@@ -428,4 +428,74 @@ mod tests {
         assert_eq!(out.snapshot.session.as_ref().unwrap().utilization_pct, 10);
         assert_eq!(out.last_error.as_ref().map(|(c, _)| *c), Some(401));
     }
+
+    /// Replacing the key can select another Z.AI account. Inside the TTL the
+    /// new key is still asked for its own quota, and a refused key gets its
+    /// own error, not the previous key's quota as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_quota() {
+        let mut server = mockito::Server::new_async().await;
+        let path = "/api/monitor/usage/quota/limit";
+        let quota = |level: &str| {
+            serde_json::json!({
+                "code": 200,
+                "data": {
+                    "limits": [{ "type": "TOKENS_LIMIT", "unit": 3, "percentage": 10 }],
+                    "level": level,
+                },
+                "success": true,
+            })
+            .to_string()
+        };
+        // Z.AI takes the key without a `Bearer` prefix.
+        let old = server
+            .mock("GET", path)
+            .match_header("authorization", "old-key")
+            .with_body(quota("pro"))
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", path)
+            .match_header("authorization", "new-key")
+            .with_body(quota("max"))
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", path)
+            .match_header("authorization", "refused-key")
+            .with_status(401)
+            .with_body(r#"{"code":401,"msg":"Unauthorized"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            quota: format!("{}{path}", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.plan, "GLM Coding Pro");
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.plan, "GLM Coding Max");
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Http { status: 401, .. }), "{error}");
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
+    }
 }
