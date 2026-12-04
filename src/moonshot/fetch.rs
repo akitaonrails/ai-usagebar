@@ -428,7 +428,10 @@ mod tests {
         let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl, "USD")
             .await
             .unwrap_err();
-        assert!(matches!(error, AppError::Http { status: 401, .. }), "{error}");
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
 
         old.assert_async().await;
         new.assert_async().await;
