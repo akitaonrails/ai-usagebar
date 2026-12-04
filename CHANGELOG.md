@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Fixed
+
+- **DeepSeek, Z.AI, DeepInfra, Kilo, Novita, Moonshot and Lyceum keep cached
+  readings tied to the resolved API key.** Replacing the default key or a
+  named account's key no longer displays the previous key's reading, either
+  fresh or as the stale fallback while the new key fails. Failures with the
+  same key still retain their last good reading, marked stale. Readings cached
+  before this change are fetched again once (#728).
+
 ## [1.57.1] — 2026-12-03
 
 ### Changed
