@@ -21,6 +21,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuShortcut,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -144,7 +145,12 @@ export function Footer({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" side="top" sideOffset={6}>
           {native ? null : <MenuItem icon={<MdiTune />} label={m.customize()} onSelect={onOpenCustomize} />}
-          <MenuItem icon={<MdiCogOutline />} label={m.settings()} onSelect={onOpenSettings} />
+          <MenuItem
+            icon={<MdiCogOutline />}
+            label={m.settings()}
+            shortcut={payload.os === "macos" ? "⌘," : undefined}
+            onSelect={onOpenSettings}
+          />
           <DropdownMenuSeparator />
           <MenuItem icon={<MdiRefresh />} label={m.refresh()} onSelect={() => sendCommand("refresh")} />
           <MenuItem icon={<MdiMagnifyScan />} label={m.detect_providers()} onSelect={() => sendCommand("detect")} />
@@ -170,6 +176,7 @@ interface MenuItemProps {
   checked?: boolean;
   icon: ReactNode;
   label: string;
+  shortcut?: string;
   onSelect: () => void;
 }
 
@@ -179,11 +186,12 @@ function startupIcon(os: string) {
   return <MdiLoginVariant />;
 }
 
-function MenuItem({ checked, icon, label, onSelect }: MenuItemProps) {
+function MenuItem({ checked, icon, label, shortcut, onSelect }: MenuItemProps) {
   return (
     <DropdownMenuItem onSelect={onSelect}>
       {icon}
       <span className="flex-1">{label}</span>
+      {shortcut ? <DropdownMenuShortcut>{shortcut}</DropdownMenuShortcut> : null}
       {checked ? <span aria-label={m.on()}>✓</span> : null}
     </DropdownMenuItem>
   );

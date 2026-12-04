@@ -8,6 +8,7 @@ import { UpdateDialog } from "@/components/UpdateDialog";
 import type { Layout, Screen } from "@/lib/types";
 import { LanguageProvider } from "@/lib/i18n";
 import { cardImagePng, createCopyRegistry, findCardElement, type CopyRegistry } from "@/lib/cardImage";
+import { usePopoverShortcut } from "@/lib/popoverShortcut";
 import { PopoverActionsProvider, providerFocusTarget, type PopoverActions } from "@/lib/popoverActions";
 import { m } from "@/paraglide/messages.js";
 import { cn } from "@/lib/utils";
@@ -409,6 +410,12 @@ export default function App() {
   useEffect(() => {
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
+  });
+
+  usePopoverShortcut(payload.os, !locked, (target) => {
+    if (target !== "settings") return false;
+    if (screen !== "settings") go("settings");
+    return true;
   });
 
   function toggleShowAs() {
