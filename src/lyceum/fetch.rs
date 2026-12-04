@@ -28,6 +28,17 @@ pub async fn fetch_snapshot(
     cache: &Cache,
     ttl: Duration,
 ) -> Result<FetchOutcome> {
+    fetch_snapshot_at(client, api_key, cache, &Endpoints::default(), ttl).await
+}
+
+/// The endpoint is injected for hermetic tests.
+async fn fetch_snapshot_at(
+    client: &reqwest::Client,
+    api_key: &str,
+    cache: &Cache,
+    endpoints: &Endpoints,
+    ttl: Duration,
+) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
     if let Some(bytes) = cache.fresh_payload(ttl)?
@@ -35,7 +46,7 @@ pub async fn fetch_snapshot(
     {
         return Ok(crate::outcome::Outcome::cached(snapshot, cache, false));
     }
-    match fetch_live(client, api_key, &Endpoints::default()).await {
+    match fetch_live(client, api_key, endpoints).await {
         Ok(snapshot) => {
             cache.write_payload(&serde_json::to_vec(
                 &serde_json::json!({"snapshot": snapshot}),
