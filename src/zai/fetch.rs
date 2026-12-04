@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
 use crate::error::{AppError, Result};
 use crate::usage::ZaiSnapshot;
 
@@ -41,9 +41,10 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key);
 
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse(bytes, cache, false, config_plan_tier)
+        && let Ok(outcome) = reuse(bytes, cache, false, &target, config_plan_tier)
     {
         return Ok(outcome);
     }
@@ -55,18 +56,21 @@ pub async fn fetch_snapshot(
             // Only a validated envelope reaches the cache, so a 200 carrying
             // `success: false` can never overwrite the last good payload nor
             // clear the recorded error.
-            cache.write_payload(&bytes)?;
+            let response: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let payload = serde_json::json!({ "target": target, "response": response });
+            cache.write_payload(&serde_json::to_vec(&payload)?)?;
             Ok(crate::outcome::Outcome::fresh(
                 env.into_snapshot(config_plan_tier),
             ))
         }
-        Err(e) if e.is_transient() => fallback_silent(cache, config_plan_tier, e),
+        Err(e) if e.is_transient() => fallback_silent(cache, &target, config_plan_tier, e),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
             fallback_with_error(
                 cache,
                 last_error,
+                &target,
                 config_plan_tier,
                 AppError::Http { status, body },
             )
@@ -74,38 +78,69 @@ pub async fn fetch_snapshot(
         Err(e) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &e.to_string()));
-            fallback_with_error(cache, last_error, config_plan_tier, e)
+            fallback_with_error(cache, last_error, &target, config_plan_tier, e)
         }
     }
 }
 
-fn reuse(bytes: Vec<u8>, cache: &Cache, stale: bool, tier: Option<&str>) -> Result<FetchOutcome> {
+/// Identity of the key the cached quota was read with. Replacing the key can
+/// select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str) -> String {
+    format!("key:{}", fingerprint_of(api_key))
+}
+
+fn reuse(
+    bytes: Vec<u8>,
+    cache: &Cache,
+    stale: bool,
+    target: &str,
+    tier: Option<&str>,
+) -> Result<FetchOutcome> {
     Ok(crate::outcome::Outcome::cached(
-        parse_cache(&bytes, tier)?,
+        parse_cache(&bytes, target, tier)?,
         cache,
         stale,
     ))
 }
 
-fn parse_cache(bytes: &[u8], tier: Option<&str>) -> Result<ZaiSnapshot> {
-    let env: Envelope = serde_json::from_slice(bytes)?;
+/// The cache holds the validated response under the key's `target`.
+fn parse_cache(bytes: &[u8], target: &str, tier: Option<&str>) -> Result<ZaiSnapshot> {
+    let cached: serde_json::Value = serde_json::from_slice(bytes)?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's quota.
+    if cached["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "zai cache belongs to a different key; refetching".into(),
+        ));
+    }
+    let env: Envelope = serde_json::from_value(cached["response"].clone())?;
     // A cached failure envelope is not usage data, even if it parses.
     env.check_ok()?;
     Ok(env.into_snapshot(tier))
 }
 
-fn fallback_silent(cache: &Cache, tier: Option<&str>, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, tier))
+fn fallback_silent(
+    cache: &Cache,
+    target: &str,
+    tier: Option<&str>,
+    original: AppError,
+) -> Result<FetchOutcome> {
+    crate::outcome::fallback(cache, None, original, |bytes| {
+        parse_cache(bytes, target, tier)
+    })
 }
 
 fn fallback_with_error(
     cache: &Cache,
     last_error: Option<(u16, String)>,
+    target: &str,
     tier: Option<&str>,
     original: AppError,
 ) -> Result<FetchOutcome> {
     crate::outcome::fallback(cache, last_error, original, |bytes| {
-        parse_cache(bytes, tier)
+        parse_cache(bytes, target, tier)
     })
 }
 
@@ -164,6 +199,13 @@ mod tests {
         "limits":[{"type":"TOKENS_LIMIT","unit":3,"number":5,"percentage":42}],
         "level":"pro"},"success":true}"#;
 
+    /// The payload `fetch_snapshot` caches for `key` after `body`.
+    fn cached_for(key: &str, body: &str) -> Vec<u8> {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        let payload = serde_json::json!({ "target": target_key(key), "response": response });
+        serde_json::to_vec(&payload).unwrap()
+    }
+
     #[tokio::test]
     async fn in_band_failure_on_200_is_rejected_and_keeps_the_good_cache() {
         // The regression this guards: a 200 carrying `success:false` used to be
@@ -178,7 +220,7 @@ mod tests {
             .await;
 
         let (_td, cache) = cache_fixture();
-        cache.write_payload(GOOD_BODY.as_bytes()).unwrap();
+        cache.write_payload(&cached_for("k", GOOD_BODY)).unwrap();
 
         let client = reqwest::Client::new();
         let endpoints = Endpoints {
@@ -366,7 +408,7 @@ mod tests {
         let seed = r#"{"code":200,"data":{"limits":[
             {"type":"TOKENS_LIMIT","unit":3,"percentage":10}
         ],"level":"lite"},"success":true}"#;
-        cache.write_payload(seed.as_bytes()).unwrap();
+        cache.write_payload(&cached_for("k", seed)).unwrap();
 
         let client = reqwest::Client::new();
         let endpoints = Endpoints {
