@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, fingerprint_of};
 use crate::error::{AppError, Result};
 use crate::usage::{KiloSnapshot, finite_amount};
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -47,7 +47,7 @@ pub async fn fetch_snapshot(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let target = target_key(organization_id);
+    let target = target_key(api_key, organization_id);
 
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
         && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
@@ -82,11 +82,13 @@ pub async fn fetch_snapshot(
 
 /// Identity of the account the cached figure belongs to. A balance fetched for
 /// one organization must never be displayed after the user switches to another
-/// (or back to the personal account).
-fn target_key(organization_id: Option<&str>) -> String {
+/// (or back to the personal account), nor one read with a key that has since
+/// been replaced. The cache stores a fingerprint of the key, never the key.
+fn target_key(api_key: &str, organization_id: Option<&str>) -> String {
+    let key = fingerprint_of(api_key);
     match organization_id.filter(|o| !o.is_empty()) {
-        Some(org) => format!("org:{org}"),
-        None => "personal".to_string(),
+        Some(org) => format!("org:{org}|key:{key}"),
+        None => format!("personal|key:{key}"),
     }
 }
 
@@ -252,7 +254,7 @@ mod tests {
 
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
-            "target": "personal",
+            "target": target_key("k", None),
             "snapshot": { "label": "Kilo", "balance": 20.0 },
         });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
@@ -291,7 +293,7 @@ mod tests {
 
         let (_td, cache) = cache_fixture();
         let seed = serde_json::json!({
-            "target": "personal",
+            "target": target_key("k", None),
             "snapshot": { "label": "Kilo", "balance": 999.0 },
         });
         cache.write_payload(seed.to_string().as_bytes()).unwrap();
