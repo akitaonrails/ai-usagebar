@@ -317,4 +317,75 @@ mod tests {
         assert!(!outcome.stale);
         assert!((outcome.snapshot.balance - 2.92).abs() < 1e-9);
     }
+
+    /// Replacing the key can select another DeepInfra account. Inside the
+    /// TTL the new key is still asked for its own balance, and a refused key
+    /// gets its own error, not the previous key's balance as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_balance() {
+        let mut server = mockito::Server::new_async().await;
+        let mut mocks = Vec::new();
+        for (key, stripe_balance) in [("old-key", -5.0), ("new-key", -7.0)] {
+            let auth = format!("Bearer {key}");
+            let body = serde_json::json!({ "stripe_balance": stripe_balance, "recent": 2.0 });
+            mocks.push(
+                server
+                    .mock("GET", "/payment/checklist")
+                    .match_header("authorization", auth.as_str())
+                    .with_body(body.to_string())
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+            mocks.push(
+                server
+                    .mock("GET", "/payment/usage?from=current")
+                    .match_header("authorization", auth.as_str())
+                    .with_body(r#"{"months":[{"period":"2026.09","total_cost":200}]}"#)
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+        }
+        for path in ["/payment/checklist", "/payment/usage?from=current"] {
+            mocks.push(
+                server
+                    .mock("GET", path)
+                    .match_header("authorization", "Bearer refused-key")
+                    .with_status(401)
+                    .with_body(r#"{"detail":"unauthorized"}"#)
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+        }
+
+        let (_directory, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            checklist: format!("{}/payment/checklist", server.url()),
+            usage: format!("{}/payment/usage?from=current", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert!((first.snapshot.balance - 3.0).abs() < 1e-9);
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert!((replaced.snapshot.balance - 5.0).abs() < 1e-9);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AppError::Http { status: 401, .. }), "{error}");
+
+        for mock in &mocks {
+            mock.assert_async().await;
+        }
+    }
 }
