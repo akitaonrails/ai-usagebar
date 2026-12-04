@@ -84,6 +84,7 @@ import {
   shortcutFromKeyEvent,
   displayShortcut,
   popoverShortcut,
+  tabShortcutDigit,
   shortcutBlocked,
   defaultStars,
   toggleStar,
@@ -1166,6 +1167,11 @@ assert.equal(resetAlternate(badStampRow, 'exact', resetNow, utc), '');
     assert.equal(popoverShortcut(chord('1', 'Digit1'), os), null);
   }
   assert.equal(popoverShortcut(null, 'macos'), null);
+
+  assert.equal(tabShortcutDigit(0, 'macos'), '1');
+  assert.equal(tabShortcutDigit(8, 'macos'), '9');
+  assert.equal(tabShortcutDigit(9, 'macos'), '');
+  assert.equal(tabShortcutDigit(0, 'windows'), '');
 
   // Every Radix surface in components/ui that can be open, plus the recorder.
   let asked = '';

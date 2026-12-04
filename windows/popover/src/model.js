@@ -2533,6 +2533,11 @@ export function popoverShortcut(event, os) {
   return digit ? Number(digit[1]) - 1 : null;
 }
 
+// The digit that selects the tab at `index`; only ⌘1 to ⌘9 exist, and only on macOS.
+export function tabShortcutDigit(index, os) {
+  return os === "macos" && index >= 0 && index <= 8 ? String(index + 1) : "";
+}
+
 // Open Radix surfaces (and the shortcut recorder) own the keyboard; a hover
 // tooltip is deliberately absent, since it never takes keys.
 export const SHORTCUT_BLOCKERS = [

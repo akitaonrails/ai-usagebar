@@ -640,6 +640,7 @@ export default function App() {
                 layout={layout}
                 nowMs={nowMs}
                 payload={payload}
+                shortcutsEnabled={!locked}
                 onCustomizeProvider={(id) => openProvider(id, "dashboard")}
                 onCopyImage={copyCardAsImage}
                 onDismissHint={() => commit({ ...layout, hintDismissed: true })}

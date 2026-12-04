@@ -66,6 +66,12 @@ The popover also toggles from anywhere with a configurable global shortcut,
 `config.toml`). On macOS the Command and Option keys are shown as `Cmd` and
 `Option`; the stored value keeps the canonical `Win`/`Alt` spelling.
 
+With the popover focused, **Cmd+,** opens Settings, and **Cmd+1** to **Cmd+9**
+select the Nth provider tab of the Native dashboard, counted as the tabs are
+shown. A number past the last tab does nothing, and the digits do nothing in
+Classic or on Settings. If the Global Shortcut is set to one of these keys, the
+Global Shortcut wins.
+
 **Settings → Appearance → Popover Width** sets the popover's width in logical points, between three quarters and three times the active
 style's own width (Classic 320, Native 390) and never wider than the screen. It
 is stored as `[tray] width`; the reset arrow removes the key, and with the key
