@@ -63,6 +63,14 @@ An entry is a key. Each one gets its own TUI tab, `usage` report entry
 (`deepseek@work`), and cache directory, so one key's fresh data is never shown
 for another.
 
+The cache directory follows the label, not the key, so each cached reading
+also records a one-way fingerprint of the key that read it. Replacing the key
+behind a label, through the environment, the configuration, the TUI, or an
+existing Keychain item, requires a new reading: the previous key's figures
+cannot become the replacement's stale fallback. A failure with the same key
+still keeps its own last good reading, marked stale. On Grok a pinned
+`team_id` stands in for the key, since every account then reads that team.
+
 Everything else in the section applies to every account of that provider:
 
 - `region` (`[moonshot]`, `[minimax]`) — keys from two regions cannot share one
