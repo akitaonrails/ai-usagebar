@@ -202,12 +202,18 @@ The `-bin` variant downloads the same x86_64 ELF that CI built and tested. The s
 
 ### Other Linux / macOS (crates.io)
 
+Install the CLI and TUI in `~/.cargo/bin/` with either command.
+
 ```bash
-cargo install ai-usagebar                # compile from source (needs rustup)
-cargo binstall ai-usagebar               # download prebuilt binary (needs cargo-binstall, no rustup)
+cargo install ai-usagebar --bin ai-usagebar --bin ai-usagebar-tui
+cargo binstall ai-usagebar --bin ai-usagebar --bin ai-usagebar-tui
 ```
 
-`cargo binstall` fetches the same x86_64 / aarch64 Linux tarball the AUR `-bin` package uses. Both install `ai-usagebar` + `ai-usagebar-tui` to `~/.cargo/bin/`.
+Source installation needs a Rust toolchain. With `cargo-binstall` installed,
+the second command downloads the prebuilt archive for your OS and
+architecture. Select both binaries explicitly because the Linux archive
+contains only the CLI and TUI. For the bundled macOS menu bar app, see the
+[macOS installation guide](macos/INSTALL.md).
 
 ### From source
 
