@@ -31,6 +31,12 @@ pkg-url = "{ repo }/releases/download/v{ version }/ai-usagebar-linux-{ target-ar
 pkg-fmt = "tgz"
 bin-dir = "{ bin }{ binary-ext }"
 
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/ai-usagebar-macos-aarch64.tar.gz"
+
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/ai-usagebar-macos-x86_64.tar.gz"
+
 [lib]
 name = "ai_usagebar"
 path = "src/lib.rs"

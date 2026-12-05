@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- `cargo binstall` selects macOS release archives on Macs. The CLI and TUI
+  installation instructions also select the binaries shipped in the Linux
+  archives.
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed
