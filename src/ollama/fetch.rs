@@ -359,4 +359,98 @@ mod tests {
         );
         assert!(outcome.last_error.is_some());
     }
+
+    /// Replacing the key can select another Ollama account. Inside the TTL the
+    /// new key is still asked for its own usage, and a refused key gets its own
+    /// error, not the previous key's usage as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_usage() {
+        let mut server = mockito::Server::new_async().await;
+        let credits = include_str!("../../tests/fixtures/ollama/balance_credits.json");
+        let old = server
+            .mock("GET", "/api/balance")
+            .match_header("Authorization", "Bearer old-key")
+            .with_body(SAMPLE)
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/api/balance")
+            .match_header("Authorization", "Bearer new-key")
+            .with_body(credits)
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/api/balance")
+            .match_header("Authorization", "Bearer refused-key")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            balance: format!("{}/api/balance", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", "pro", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.activity_cost.as_deref(), Some("1.25"));
+
+        let replaced = fetch_snapshot(&client, "new-key", "pro", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert!(!replaced.stale);
+        assert_eq!(replaced.snapshot.credits.unwrap().balance, "$45.00");
+
+        let error = fetch_snapshot(&client, "refused-key", "pro", &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
+    }
+
+    /// The old fresh check fell through to a live request when the cache did
+    /// not parse, even while a 429 backoff was active.
+    #[tokio::test]
+    async fn an_unreadable_cache_does_not_bypass_the_429_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let request = server
+            .mock("GET", "/api/balance")
+            .expect(0)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        cache.write_payload(b"not-json").unwrap();
+        cache.note_rate_limit_at(std::time::SystemTime::now());
+        let endpoints = Endpoints {
+            balance: format!("{}/api/balance", server.url()),
+        };
+
+        let error = fetch_snapshot(
+            &reqwest::Client::new(),
+            "test-key",
+            "pro",
+            &cache,
+            &endpoints,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            matches!(error, AppError::Http { status: 429, .. }),
+            "{error}"
+        );
+        request.assert_async().await;
+    }
 }
