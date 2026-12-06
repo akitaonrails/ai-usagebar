@@ -1,8 +1,6 @@
-//! Google Antigravity vendor — quota tracking via the local language server.
+//! Google Antigravity vendor — quota tracking through the official `agy` CLI.
 
 pub mod agy;
-pub mod cloud;
-pub mod credential;
 pub mod fetch;
 pub mod statusline;
 pub mod vendor;
@@ -14,7 +12,7 @@ fn reported_reset(reset: chrono::DateTime<chrono::Utc>) -> Option<chrono::DateTi
     (reset > chrono::DateTime::UNIX_EPOCH).then_some(reset)
 }
 
-/// Shared identity for local RPC and status-line readings of one account.
+/// Shared identity for status-line readings of one account.
 pub(crate) fn account_hash(email: &str) -> String {
     use sha2::{Digest, Sha256};
 

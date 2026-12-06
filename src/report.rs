@@ -772,21 +772,10 @@ async fn entry_for_report_target(
     match target {
         ReportTarget::Tab(tab) => entry_for(client, config, tab, freshness).await,
         ReportTarget::AntigravityAccount(tab, account) => {
-            let live = match crate::cache::Cache::for_vendor("antigravity") {
-                Ok(cache) => crate::antigravity::fetch::fetch_account_snapshot(
-                    client,
-                    &cache,
-                    freshness.ttl(),
-                    &account.snapshot.account,
-                    config.antigravity.agy_binary.as_deref(),
-                    config.antigravity.ide_language_server,
-                    config.antigravity.oauth_fallback,
-                )
-                .await
-                .ok(),
-                Err(_) => None,
-            };
-            entry_from_antigravity_reading(tab, account, live.as_ref(), Utc::now())
+            // The status line is the official `agy` payload; it already
+            // carries this account's reading. There is no separate live probe
+            // to merge, and no OAuth credential to verify.
+            entry_from_antigravity_reading(tab, account, None, Utc::now())
         }
     }
 }
@@ -1002,8 +991,8 @@ fn entry_from_antigravity_reading(
     now: DateTime<Utc>,
 ) -> Entry {
     // A status line can keep sending a zero weekly bucket after /quota has
-    // recorded usage. A fresh local RPC or identity-verified agy reading may
-    // replace it; Cloud Code's separate tracker cannot stand in for /quota.
+    // recorded usage. A fresh official reading may replace it when a caller
+    // supplies one; there is no Cloud Code tracker to fall back to.
     if let Some(live) = live
         && !live.stale
         && matches!(
@@ -2197,114 +2186,6 @@ mod tests {
         assert_eq!(
             render_json_entries(&[entry_from_antigravity_reading(&tab, &account, None, now)]),
             expected,
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    #[ignore = "reads the configured account and live Antigravity quota"]
-    async fn antigravity_live_account_report_matches_complete_quota() {
-        let config = Config::load().unwrap();
-        let client = crate::widget::run::http_client().unwrap();
-        let tab = TabId::vendor(VendorId::Antigravity);
-        let mut state = refresh_one(&client, &config, &tab, Freshness::Wire).await;
-        let TabState::Ready(ready) = &state else {
-            panic!("a working Antigravity quota source is required");
-        };
-        let crate::usage::VendorSnapshot::Antigravity(snapshot) = &ready.snapshot else {
-            unreachable!();
-        };
-        assert!(!ready.stale);
-        let (identity, cli_reference) =
-            match snapshot.source {
-                crate::usage::AntigravitySource::Local => (
-                    snapshot.account.strip_prefix("acct:").map(str::to_owned),
-                    None,
-                ),
-                crate::usage::AntigravitySource::Agy => {
-                    let raw = crate::antigravity::credential::read()
-                        .unwrap()
-                        .expect("the agy sign-in must identify its account");
-                    let token = crate::antigravity::credential::parse_keyring_blob(&raw).unwrap();
-                    let root = crate::cache::Cache::for_vendor("antigravity").unwrap();
-                    let cache =
-                        crate::cache::Cache::at(root.dir().join("agy").join(&token.fingerprint));
-                    let reading =
-                        crate::antigravity::fetch::fetch_snapshot_at(
-                            &client,
-                            &cache,
-                            std::time::Duration::from_secs(60),
-                            None,
-                            crate::antigravity::fetch::RemoteOverride {
-                                local_bases: Some(Vec::new()),
-                                agy: config.antigravity.agy_binary.as_ref().map_or(
-                                    crate::antigravity::agy::AgyCommand::Discover,
-                                    |path| crate::antigravity::agy::AgyCommand::At(path.clone()),
-                                ),
-                                ..Default::default()
-                            },
-                            Utc::now(),
-                        )
-                        .await
-                        .unwrap();
-                    assert!(!reading.stale);
-                    assert_eq!(
-                        reading.snapshot.source,
-                        crate::usage::AntigravitySource::Agy
-                    );
-                    (token.account_hash, Some(reading))
-                }
-                other => panic!("a local or agy quota source is required, got {other:?}"),
-            };
-        let identity = identity.expect("the complete quota must identify its account");
-        if let Some(reading) = cli_reference {
-            // The CLI's unused windows slide with the clock. Compare with
-            // the exact complete reading the consumer will use, rather than
-            // an independent default-cache refresh taken seconds earlier.
-            state = TabState::Ready(Box::new(crate::tui::app::ReadyTab {
-                snapshot: crate::usage::VendorSnapshot::Antigravity(reading.snapshot),
-                stale: false,
-                last_error: None,
-                fetched_at: Some(Utc::now()),
-                display: crate::balance::DisplayPrefs::default(),
-            }));
-        }
-        let accounts = crate::antigravity::statusline::active_accounts().unwrap();
-        let account = accounts
-            .iter()
-            .find(|account| identity == account.snapshot.account)
-            .expect("the quota source must match a running status-line account");
-        let expected: serde_json::Value =
-            serde_json::from_str(&render_json_entries(&[entry_from_state(
-                &tab,
-                &state,
-                Utc::now(),
-            )]))
-            .unwrap();
-        let actual: serde_json::Value = serde_json::from_str(
-            &collect_entry_json(&format!("antigravity@{}", account.id_suffix))
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let readings = |document: &serde_json::Value| {
-            document["entries"][0]["metrics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|metric| {
-                    json!({
-                        "label": metric["label"],
-                        "percent": metric["percent"],
-                        "reset_at": metric["reset_at"],
-                    })
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(readings(&actual), readings(&expected));
-        println!(
-            "verified Antigravity account metrics: {}",
-            json!(readings(&actual))
         );
     }
 

@@ -2472,51 +2472,16 @@ fn default_grok_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(executable))
 }
 
-/// Antigravity reads its quota from a usable local Antigravity product. When no
-/// product is up — or `agy` requires the CSRF token it does not publish — it
-/// falls back to the Google session Antigravity saved in the OS keyring and
-/// talks to Cloud Code directly. Renewing that session needs Antigravity's
-/// OAuth client id and secret, which are not shipped in source: set them here
-/// (they are public installed-app credentials) or the fallback only lasts as
-/// long as the saved access token does.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+/// Antigravity reads its quota through the official `agy usage --json` probe
+/// (Antigravity CLI 1.5.22+). No OAuth client, token, `-p` wrapper, or Cloud
+/// Code endpoint is used.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AntigravityConfig {
     pub enabled: bool,
-    /// Exact `agy` executable to run for quota and saved-session renewal.
-    /// Unset preserves discovery on `PATH` and in `~/.local/bin`.
+    /// Exact `agy` executable to run for quota. Unset preserves discovery on
+    /// `PATH` and in `~/.local/bin`.
     pub agy_binary: Option<PathBuf>,
-    /// OAuth client id used to refresh the keyring session.
-    pub oauth_client_id: Option<String>,
-    /// OAuth client secret paired with `oauth_client_id`. An
-    /// installed-app secret is not confidential by Google's definition, but
-    /// it is still treated as an inline credential for file-permission purposes.
-    pub oauth_client_secret: Option<String>,
-    /// Probe the Antigravity IDE's own language server as a quota source
-    /// (default true). Set false when the IDE is installed but its sign-in is
-    /// managed separately: a signed-out IDE language server answers 401/403,
-    /// which outranks and masks a working `agy` session (#405).
-    pub ide_language_server: bool,
-    /// Fall back to Google's Cloud Code API using the saved OAuth session
-    /// (default false). Disabled by default so ai-usagebar only uses
-    /// local/official sources (status line, loopback `language_server` RPC,
-    /// and `agy -p "/quota"`), never sending direct requests to
-    /// `cloudcode-pa.googleapis.com` or refreshing Google OAuth tokens unless
-    /// explicitly opted in.
-    pub oauth_fallback: bool,
-}
-
-impl Default for AntigravityConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            agy_binary: None,
-            oauth_client_id: None,
-            oauth_client_secret: None,
-            ide_language_server: true,
-            oauth_fallback: false,
-        }
-    }
 }
 
 /// Cursor reads its quota through a session token the Cursor IDE already
@@ -3172,7 +3137,6 @@ impl Config {
             self.ollama.api_key.as_deref(),
             self.orcarouter.api_key.as_deref(),
             self.lyceum.api_key.as_deref(),
-            self.antigravity.oauth_client_secret.as_deref(),
             self.cline.api_key.as_deref(),
             self.deeprelay.api_key.as_deref(),
             self.explabs.api_key.as_deref(),
@@ -4326,77 +4290,6 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_oauth_client_overrides_parse() {
-        let config: Config = toml::from_str(
-            "[antigravity]
-enabled = true
-oauth_client_id = \"test-client\"
-oauth_client_secret = \"test-client-secret\"
-",
-        )
-        .unwrap();
-        assert!(config.antigravity.enabled);
-        assert_eq!(
-            config.antigravity.oauth_client_id.as_deref(),
-            Some("test-client")
-        );
-        assert_eq!(
-            config.antigravity.oauth_client_secret.as_deref(),
-            Some("test-client-secret")
-        );
-        let bare: Config = toml::from_str(
-            "[antigravity]
-enabled = true
-",
-        )
-        .unwrap();
-        assert!(bare.antigravity.oauth_client_id.is_none());
-        assert!(bare.antigravity.oauth_client_secret.is_none());
-    }
-
-    /// #405: the IDE language-server opt-out parses, and the default keeps
-    /// probing it so discovery is unchanged for everyone else.
-    #[test]
-    fn antigravity_ide_language_server_defaults_to_probing() {
-        assert!(Config::default().antigravity.ide_language_server);
-        let bare: Config = toml::from_str(
-            "[antigravity]
-enabled = true
-",
-        )
-        .unwrap();
-        assert!(bare.antigravity.ide_language_server);
-        let opted_out: Config = toml::from_str(
-            "[antigravity]
-enabled = true
-ide_language_server = false
-",
-        )
-        .unwrap();
-        assert!(!opted_out.antigravity.ide_language_server);
-    }
-
-    #[test]
-    fn antigravity_oauth_fallback_defaults_to_disabled() {
-        assert!(!Config::default().antigravity.oauth_fallback);
-        let bare: Config = toml::from_str(
-            "[antigravity]
-enabled = true
-",
-        )
-        .unwrap();
-        assert!(!bare.antigravity.oauth_fallback);
-        let opted_in: Config = toml::from_str(
-            "[antigravity]
-enabled = true
-oauth_fallback = true
-",
-        )
-        .unwrap();
-        assert!(opted_in.antigravity.oauth_fallback);
-    }
-
-    #[test]
     fn antigravity_agy_binary_is_optional_and_tilde_expanded() {
         assert!(Config::default().antigravity.agy_binary.is_none());
         let file = write_toml(
@@ -4423,16 +4316,6 @@ oauth_fallback = true
         );
         let error = Config::load_from(file.path()).unwrap_err().to_string();
         assert!(error.contains("[antigravity] agy_binary must not be empty"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn antigravity_inline_oauth_secret_receives_config_file_protection() {
-        let mut config = Config::default();
-        config.antigravity.oauth_client_id = Some("test-client".into());
-        assert!(!config.has_inline_secrets());
-        config.antigravity.oauth_client_secret = Some("<redacted>".into());
-        assert!(config.has_inline_secrets());
     }
 
     #[cfg(unix)]

@@ -1106,21 +1106,13 @@ async fn build_outcome(
             Ok(outcome.into())
         }
         VendorId::Antigravity => {
-            // No API key: the local Antigravity server is the source, and the
-            // saved Google session is only used directly if explicitly enabled.
+            // CLI-only: the official `agy usage --json` probe. No OAuth token,
+            // `-p` wrapper, or Cloud Code request is made.
             let cache = crate::cache::Cache::for_vendor("antigravity")?;
-            let oauth = crate::antigravity::cloud::OauthClient::from_config(
-                config.antigravity.oauth_client_id.as_deref(),
-                config.antigravity.oauth_client_secret.as_deref(),
-            );
-            let outcome = crate::antigravity::fetch::fetch_snapshot_with_policy(
-                client,
+            let outcome = crate::antigravity::fetch::fetch_snapshot(
                 &cache,
                 ttl,
-                oauth.as_ref(),
                 config.antigravity.agy_binary.as_deref(),
-                config.antigravity.ide_language_server,
-                config.antigravity.oauth_fallback,
             )
             .await?;
             Ok(outcome.into())

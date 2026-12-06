@@ -1,25 +1,12 @@
-//! Run the `agy` CLI itself: to read the quota it reports, and to renew
-//! Antigravity's saved Google session.
+//! Run the `agy` CLI itself to read the quota it reports.
 //!
-//! **Quota.** `agy -p "/quota" --output-format json` prints the summary that
-//! `agy`'s own Models & Quota page shows, as structured JSON, without starting
-//! an agent turn or leaving a conversation behind. For an `agy` account that
-//! reading is the reference, and the Cloud Code request the remote fallback
-//! makes cannot reproduce it: prod reports another Gemini tracker and daily
-//! leaves the Gemini group out (#450). [`quota_snapshot`] runs it, bounded in
-//! time, in output and — after a failure — in frequency.
+//! `agy usage --json` is the official, read-only probe added in Antigravity CLI
+//! 1.5.22. It prints the quota summary without starting an agent turn or
+//! leaving a conversation behind. This module deliberately has no older-CLI
+//! fallback: if the subcommand is missing, the user is asked to update `agy`.
 //!
-//! **Renewal.** The saved session's access token lasts about an hour, and the
-//! only thing that renews it is a running Antigravity. With the desktop app
-//! open that happens in the background; with only the `agy` CLI installed
-//! nothing does between the user's own runs, so the session sits expired and
-//! this program — which does not ship Antigravity's OAuth client — cannot mint
-//! a new token. `agy models` is the lightest command that authenticates: it
-//! lists the models, needs no TTY and no prompt, and rewrites the saved
-//! credential (the OS keyring entry) with a fresh token as a side effect.
-//! [`renew_session`] runs it once, bounded in time and in frequency, so the
-//! caller can read the credential again; it neither parses `agy`'s output nor
-//! touches a token.
+//! No OAuth credential is read, copied, or sent by this module: the CLI owns
+//! its own sign-in, and [`quota_snapshot`] only parses the JSON it prints.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -32,19 +19,14 @@ use tokio::process::Command;
 use crate::cache::Cache;
 use crate::usage::AntigravitySnapshot;
 
-/// `agy models` took about nine seconds on a cold start; well past that it is
-/// asking for a login rather than renewing.
-const RENEW_TIMEOUT: Duration = Duration::from_secs(25);
 /// A refresh token that is itself dead makes every attempt fail, so failures
 /// are remembered too: the widget polls every few seconds and must not spawn
 /// `agy` on each poll.
 const COOLDOWN_SECS: i64 = 600;
-const ATTEMPT_FILE: &str = "agy_renew_attempt";
 
-/// `agy -p "/quota"` answers in about five seconds once warm, but a cold start
-/// took 65 s and 32 s on an M-series Mac (`agy` 1.4.3) before settling at
-/// 5 s, and a run killed at 20 s was a failure that cost ten minutes of
-/// readings. Well past a minute and a half it is stuck or asking for a login.
+/// `agy usage` answers in a few seconds once warm, but a cold start has taken
+/// over a minute. Well past a minute and a half it is stuck or asking for a
+/// login rather than returning a reading.
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(90);
 /// Each reading starts `agy` and costs about three seconds of CPU, so it is
 /// taken at most this often, however short the cache TTL. `agy` refreshes its
@@ -53,20 +35,14 @@ pub const QUOTA_INTERVAL: Duration = Duration::from_secs(120);
 /// A failed reading holds off the next for [`COOLDOWN_SECS`], like a failed
 /// renewal: `agy` that cannot answer now will not answer on the next poll.
 const QUOTA_FAILURE_FILE: &str = "agy_quota_failure";
-/// Where `agy` writes its log for a quota reading: nowhere. Without
-/// `--log-file` every run adds a file to `~/.gemini/antigravity-cli/log`, and
-/// a file of ours would keep the signed-in address `agy` logs.
-const NULL_DEVICE: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
 
-/// Where the renewal command comes from. Production discovers `agy`; a test
+/// Where the quota command comes from. Production discovers `agy`; a test
 /// names a script of its own or turns the whole mechanism off so it can never
 /// run the real CLI.
 #[derive(Debug, Clone, Default)]
 pub enum AgyCommand {
-    /// Never run anything. What [`RemoteOverride::default`] means, so a test
-    /// that does not mention `agy` is hermetic by construction.
-    ///
-    /// [`RemoteOverride::default`]: super::fetch::RemoteOverride
+    /// Never run anything, so a test that does not mention `agy` is hermetic
+    /// by construction.
     #[default]
     Off,
     /// Look `agy` up on `PATH`, then in `~/.local/bin`.
@@ -153,33 +129,8 @@ fn agy_command(program: &Path) -> Command {
     cmd
 }
 
-/// Run `agy models` so it renews the saved session. `true` means the command
-/// ran and exited successfully — the caller then reads the credential again,
-/// and is the only judge of whether that produced a usable token. `false`
-/// covers everything else: no `agy`, cooling down, a spawn error, a nonzero
-/// exit, the timeout.
-pub async fn renew_session(command: &AgyCommand, cache: &Cache, now: DateTime<Utc>) -> bool {
-    let Some(program) = command.program() else {
-        return false;
-    };
-    if cooling_down(cache, ATTEMPT_FILE, now) {
-        return false;
-    }
-    note_attempt(cache, ATTEMPT_FILE, now);
-
-    let mut cmd = agy_command(&program);
-    cmd.arg("models").stdout(Stdio::null());
-    let Ok(mut child) = cmd.spawn() else {
-        return false;
-    };
-    matches!(
-        tokio::time::timeout(RENEW_TIMEOUT, child.wait()).await,
-        Ok(Ok(status)) if status.success()
-    )
-}
-
-/// The quota as `agy` itself reports it, parsed like the RPC's summary. The
-/// caller supplies what the reading lacks: the plan, the account, the source.
+/// The quota as the official CLI reports it. The caller supplies what the
+/// reading lacks: the plan, the account, the source.
 ///
 /// `None` is everything short of a clean reading — no `agy`, a recent failure,
 /// a spawn error, a nonzero exit, the timeout, output past the cap or without
@@ -194,31 +145,28 @@ pub async fn quota_snapshot(
     if cooling_down(cache, QUOTA_FAILURE_FILE, now) {
         return None;
     }
-    let snapshot = read_quota(&program)
-        .await
-        .as_ref()
-        .and_then(reshape_quota)
-        .and_then(|summary| super::fetch::parse_quota_summary(&summary, String::new()).ok());
+
+    let summary = read_usage(&program).await.as_ref().and_then(reshape_quota);
+    let snapshot =
+        summary.and_then(|summary| super::fetch::parse_quota_summary(&summary, String::new()).ok());
     if snapshot.is_none() {
         note_attempt(cache, QUOTA_FAILURE_FILE, now);
     }
     snapshot
 }
 
-/// `agy -p "/quota" --output-format json`, read like any untrusted response:
-/// capped at [`MAX_BODY_BYTES`](crate::vendor::MAX_BODY_BYTES), and only from
-/// a run that exits cleanly in time.
-async fn read_quota(program: &Path) -> Option<serde_json::Value> {
+/// `agy usage --json`: the official read-only quota probe (CLI 1.5.22+),
+/// bounded like every other CLI run here.
+async fn read_usage(program: &Path) -> Option<serde_json::Value> {
     let mut cmd = agy_command(program);
-    cmd.args([
-        "-p",
-        "/quota",
-        "--output-format",
-        "json",
-        "--log-file",
-        NULL_DEVICE,
-    ])
-    .stdout(Stdio::piped());
+    cmd.args(["usage", "--json"]).stdout(Stdio::piped());
+    read_json(cmd).await
+}
+
+/// Read one CLI invocation: capped at
+/// [`MAX_BODY_BYTES`](crate::vendor::MAX_BODY_BYTES), and only from a run that
+/// exits cleanly in time.
+async fn read_json(mut cmd: Command) -> Option<serde_json::Value> {
     let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take()?;
     let run = async move {
@@ -239,10 +187,10 @@ async fn read_quota(program: &Path) -> Option<serde_json::Value> {
 }
 
 /// `agy` prints the summary under `command.data.groups`, in snake_case; the
-/// RPC and the Cloud Code API carry the same fields in camelCase, which is
-/// what [`parse_quota_summary`](super::fetch::parse_quota_summary) reads. Only
-/// a run that reports success counts. A disabled bucket — shown dimmed, with
-/// no figure — is left out rather than failing the whole reading.
+/// camelCase fields [`parse_quota_summary`](super::fetch::parse_quota_summary)
+/// reads are built here. Only a run that reports success counts. A disabled
+/// bucket — shown dimmed, with no figure — is left out rather than failing the
+/// whole reading.
 fn reshape_quota(output: &serde_json::Value) -> Option<serde_json::Value> {
     if output["status"].as_str() != Some("SUCCESS") {
         return None;
@@ -293,68 +241,6 @@ mod tests {
         DateTime::from_timestamp(1_800_000_000, 0).unwrap()
     }
 
-    #[tokio::test]
-    async fn off_never_runs_anything() {
-        let dir = TempDir::new().unwrap();
-        assert!(!renew_session(&AgyCommand::Off, &cache(&dir), now()).await);
-    }
-
-    #[tokio::test]
-    async fn runs_models_with_the_updater_off_and_reports_success() {
-        let dir = TempDir::new().unwrap();
-        let marker = dir.path().join("args");
-        let agy = script(
-            dir.path(),
-            "agy",
-            &format!(
-                "echo \"$@ $AGY_CLI_DISABLE_AUTO_UPDATE\" > '{}'",
-                marker.display()
-            ),
-        );
-        assert!(renew_session(&AgyCommand::At(agy), &cache(&dir), now()).await);
-        // `models`, with agy's own background updater switched off.
-        assert_eq!(
-            std::fs::read_to_string(marker).unwrap().trim(),
-            "models true"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_failing_command_reports_failure() {
-        let dir = TempDir::new().unwrap();
-        let agy = script(dir.path(), "agy", "exit 3");
-        assert!(!renew_session(&AgyCommand::At(agy), &cache(&dir), now()).await);
-    }
-
-    #[tokio::test]
-    async fn a_missing_program_reports_failure() {
-        let dir = TempDir::new().unwrap();
-        let missing = dir.path().join("no-such-agy");
-        assert!(!renew_session(&AgyCommand::At(missing), &cache(&dir), now()).await);
-    }
-
-    #[tokio::test]
-    async fn an_attempt_is_not_repeated_inside_the_cooldown_even_after_failure() {
-        let dir = TempDir::new().unwrap();
-        let cache = cache(&dir);
-        let count = dir.path().join("count");
-        let agy = script(
-            dir.path(),
-            "agy",
-            &format!("echo x >> '{}'; exit 1", count.display()),
-        );
-        let command = AgyCommand::At(agy);
-        assert!(!renew_session(&command, &cache, now()).await);
-        assert!(!renew_session(&command, &cache, now() + chrono::Duration::seconds(30)).await);
-        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
-        // Past the cooldown it tries again.
-        let later = now() + chrono::Duration::seconds(COOLDOWN_SECS + 1);
-        assert!(!renew_session(&command, &cache, later).await);
-        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
-    }
-
-    /// `agy -p "/quota" --output-format json` from agy 1.4.0 on a Pro account,
-    /// with the descriptions shortened.
     const QUOTA_OUTPUT: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t63%\t2026-10-24T01:11:19Z","duration_seconds":0,"num_turns":0,
 "usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},
 "command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[
@@ -366,6 +252,11 @@ mod tests {
  {"id":"3p-5h","name":"Five Hour Limit Remaining","description":"Five hour","window":"5h","remaining_fraction":1,"reset_time":"2026-10-17T22:29:37Z"}]},
 {"name":"Gemini 4 Argon","description":"For paid Pro plans, Argon quota is separate.","buckets":[
  {"id":"gemini-argon-wtu-weekly","name":"Gemini 4 Argon Weekly Limit","description":"Weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-10-24T01:10:47Z"}]}]}}}"#;
+
+    /// Captured from `agy usage --json` on Antigravity CLI 1.5.25, with the
+    /// long descriptions kept: two live Gemini windows and two untouched
+    /// Claude/GPT windows whose reset is the Unix epoch sentinel.
+    const REAL_USAGE_OUTPUT: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-13T00:09:54Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-06T05:09:54Z\nClaude and GPT models\tWeekly Limit Remaining\t100%\t1970-01-01T00:00:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"2026-12-13T00:09:54Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-12-06T05:09:54Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
 
     fn printing(dir: &Path, output: &str) -> PathBuf {
         script(dir, "agy", &format!("cat <<'EOF'\n{output}\nEOF"))
@@ -381,10 +272,10 @@ mod tests {
         );
     }
 
-    /// The figures `agy` shows, Argon included, read with its log and its
-    /// background updater both switched off.
+    /// The official `agy usage --json` probe is preferred; the CLI's own
+    /// background updater stays off.
     #[tokio::test]
-    async fn reads_the_quota_agy_reports_with_its_log_and_updater_off() {
+    async fn reads_the_quota_with_the_official_usage_probe() {
         let dir = TempDir::new().unwrap();
         let marker = dir.path().join("args");
         let agy = script(
@@ -400,7 +291,7 @@ mod tests {
             .expect("a clean reading");
         assert_eq!(
             std::fs::read_to_string(marker).unwrap().trim(),
-            "-p /quota --output-format json --log-file /dev/null true"
+            "usage --json true"
         );
         assert_eq!(snap.session.as_ref().unwrap().utilization_pct, 51);
         assert_eq!(snap.weekly.as_ref().unwrap().utilization_pct, 37);
@@ -414,6 +305,39 @@ mod tests {
         };
         assert_eq!(argon.name, "Gemini 4 Argon");
         assert_eq!(argon.window.utilization_pct, 100);
+    }
+
+    /// The exact `agy usage --json` shape from CLI 1.5.25 parses end to end:
+    /// all four canonical windows, 0% used, and the epoch reset treated as
+    /// "not reported" for the untouched Claude/GPT windows.
+    #[tokio::test]
+    async fn reads_the_real_1_5_25_usage_json() {
+        let dir = TempDir::new().unwrap();
+        let agy = script(
+            dir.path(),
+            "agy",
+            &format!("cat <<'EOF'\n{REAL_USAGE_OUTPUT}\nEOF"),
+        );
+        let snap = quota_snapshot(&AgyCommand::At(agy), &cache(&dir), now())
+            .await
+            .expect("the real usage JSON is a clean reading");
+        assert_eq!(snap.session.as_ref().unwrap().utilization_pct, 0);
+        assert_eq!(snap.weekly.as_ref().unwrap().utilization_pct, 0);
+        assert_eq!(
+            snap.third_party_session.as_ref().unwrap().utilization_pct,
+            0
+        );
+        assert_eq!(snap.third_party_weekly.as_ref().unwrap().utilization_pct, 0);
+        assert_eq!(
+            snap.weekly.as_ref().unwrap().resets_at,
+            Some(
+                DateTime::parse_from_rfc3339("2026-12-13T00:09:54Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            )
+        );
+        assert_eq!(snap.third_party_session.as_ref().unwrap().resets_at, None);
+        assert_eq!(snap.third_party_weekly.as_ref().unwrap().resets_at, None);
     }
 
     /// Anything short of a summary we can use is no reading at all.
@@ -471,6 +395,8 @@ mod tests {
         assert!(quota_snapshot(&command, &store, now()).await.is_none());
         let soon = now() + chrono::Duration::seconds(30);
         assert!(quota_snapshot(&command, &store, soon).await.is_none());
+        // One attempt runs exactly one `agy usage --json`; the cooldown stops
+        // the next attempt entirely.
         assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
         let later = now() + chrono::Duration::seconds(COOLDOWN_SECS + 1);
         assert!(quota_snapshot(&command, &store, later).await.is_none());

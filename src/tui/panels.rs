@@ -1477,8 +1477,8 @@ fn antigravity_sections(
             }
         }
     }
-    // Figures read from the Cloud Code API fallback can lag what the local
-    // product would show; say where they came from.
+    // A legacy Cloud Code payload says where it came from; current CLI
+    // readings never set this source.
     if s.source == crate::usage::AntigravitySource::Remote {
         v.push(Section::Spacer);
         v.push(Section::Text {

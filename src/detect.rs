@@ -77,7 +77,7 @@ pub fn has_local_credentials(vendor: VendorId, config: &Config) -> bool {
         VendorId::Grokbot => crate::grokbot::secrets_path(&config.grokbot)
             .map(|path| crate::grokbot::creds::secrets_present_at(&path))
             .unwrap_or(false),
-        VendorId::Antigravity => antigravity_present(),
+        VendorId::Antigravity => antigravity_present(config),
         VendorId::Cursor => cursor_present(config),
         VendorId::Minimax => key_present(config, vendor),
         VendorId::Kiro => {
@@ -241,29 +241,14 @@ pub(crate) fn copilot_hosts_present_at(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() > 0)
 }
 
-/// Antigravity has no API key: it is "present" when a product is running and
-/// reachable, which is a local port question. The env override counts on its
-/// own, as it does for the fetch's candidate list. Cheapest check first.
-fn antigravity_present() -> bool {
-    if std::env::var_os("ANTIGRAVITY_LS_ADDRESS").is_some_and(|value| !value.is_empty()) {
-        return true;
+/// Antigravity is CLI-only now: it is "present" when the official `agy`
+/// executable is installed. A cached reading alone does not make it present,
+/// because the user has to run `agy` once to sign in.
+fn antigravity_present(config: &Config) -> bool {
+    match config.antigravity.agy_binary.as_deref() {
+        Some(path) => path.is_file(),
+        None => crate::antigravity::agy::AgyCommand::Discover.is_available(),
     }
-    if !crate::antigravity::fetch::discover_ls_ports().is_empty() {
-        return true;
-    }
-    // Antigravity also reports with every product closed, from the Google
-    // session it saved. Detecting only a *running* server would skip a
-    // provider that works — and because a vendor is looked at once, the miss
-    // would stick until `--all`. Our own cached token is the prompt-free
-    // signal that the remote path is live; the keyring is deliberately not
-    // consulted here.
-    crate::cache::Cache::for_vendor(crate::vendor::VendorId::Antigravity.slug()).is_ok_and(
-        |cache| {
-            crate::antigravity::cloud::has_persisted_session(
-                &crate::antigravity::cloud::oauth_cache_path(&cache),
-            )
-        },
-    )
 }
 
 fn cursor_present(config: &Config) -> bool {
