@@ -310,7 +310,7 @@ Keychain entry is checked only after the env var and any inline key miss.
 | SuperGrok | Existing `grok login` (its `auth.json` key, or its ACP extension) | Opt in, install the official Grok CLI, and run `grok login`. This reports the consumer subscription pool — included usage, reset, per-product slices, and additional usage when billed. The Management API balance is a separate row. [Setup and limits](docs/grok.md). |
 | Grok Bot | Existing Grok Bot desktop sign-in (Linux and macOS) | Opt in, install the Grok Bot desktop app, and sign in to it once. This reports the app's weekly included-usage pool — not the Management API balance, and not the Grok Build subscription. Refreshed tokens stay in ai-usagebar's cache; the app's own file is never written. |
 | MiniMax | Token Plan subscription key | Opt in with `MINIMAX_API_KEY` or config. Choose the matching global or China region; pay-as-you-go keys do not work. |
-| Google Antigravity | Local Antigravity server, `agy` itself, `agy` status line, | Opt in. The desktop products provide quota through their local server. With the `agy` CLI installed, quota is read from `agy -p "/quota"` — the figures its own Models & Quota page shows — at most every two minutes. The `agy` CLI can also provide its live session quotas through the macOS and Linux status-line integration (see [Multiple Antigravity CLI accounts](#multiple-antigravity-cli-accounts-macos-and-linux)). Direct Google Cloud Code OAuth fallback (`cloudcode-pa.googleapis.com`, labelled `Google API` in the TUI) is disabled by default. See the [configuration reference](docs/configuration.md) for details. |
+| Google Antigravity | Official `agy` CLI (`usage --json`; headless `/quota` on older CLIs) and `agy` status line | Opt in, install the official Antigravity CLI, and run `agy` once to sign in. Quota is read at most every two minutes. No OAuth token, Cloud Code request, or private language-server RPC is used. The CLI can also provide live per-account quotas through the macOS and Linux status-line integration (see [Multiple Antigravity CLI accounts](#multiple-antigravity-cli-accounts-macos-and-linux)). |
 | Cursor | Existing Cursor IDE or `cursor-agent` login | Opt in and sign in once. `cursor-agent` is the headless fallback. |
 | Kiro CLI | Existing kiro-cli login | Opt in and run `kiro-cli login` once. ai-usagebar refreshes the session when needed. |
 | Nous Research | OAuth device flow | Enable `[nous]`, click **Log in with Nous Research** in the Omarchy settings panel, or run `ai-usagebar auth nous login`. Credentials are kept in ai-usagebar's separate platform config directory (`~/.config/ai-usagebar/credentials.json` on Linux). |
@@ -581,15 +581,10 @@ For each API-key vendor, ai-usagebar checks in this order:
   caches, refreshes, or writes that key back. Auth/config files are also
   hashed as opaque bytes to separate caches between logins.
 - Cursor's `state.vscdb` and `cursor-agent` fallback `auth.json` are read-only.
-- Antigravity's keyring entry and CLI OAuth file are read-only. A refreshed
-  access token goes to `antigravity/oauth.json` in the cache dir (mode `600` on
-  Unix), keyed by a fingerprint of the refresh token so a different login
-  never reuses it.
-  Renewing the session needs Antigravity's own OAuth client id and secret in
-  `[antigravity] oauth_client_id` / `oauth_client_secret`; they are public
-  installed-app credentials, but nothing secret-shaped ships in this
-  repository, so without them the fallback lasts only as long as the saved
-  access token.
+- Antigravity is read only through the official `agy` CLI (`usage --json`, or
+  the headless `/quota` form on older CLIs) and `agy`'s own status line.
+  ai-usagebar does not read the keyring, copy an OAuth token, refresh a
+  session, or call `cloudcode-pa.googleapis.com`; the CLI owns its sign-in.
 - kiro-cli's `data.sqlite3` is read-only. Refreshed credentials go to an
   account-scoped `kiro/oauth.json` file, mode `600` on Unix.
 

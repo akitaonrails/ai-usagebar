@@ -296,37 +296,18 @@ enabled = false            # disabled by default; enable after signing in to the
 # secrets_path = "~/Library/Application Support/Grok Bot/sand-secrets.json"
 
 [antigravity]
-enabled = false            # opt in after signing in with Antigravity
-# Antigravity is read locally first: the running desktop product or `agy`
-# language server supplies quota over its loopback RPC. When that source is
-# unavailable — including `agy` sessions whose CSRF token is not published —
-# ai-usagebar asks `agy -p "/quota"` when `agy` is installed (at most every two
-# minutes). Otherwise the last usable reading is shown as stale.
-# By default `agy` is discovered on `PATH` and in `~/.local/bin`. Set
+enabled = false            # opt in after signing in with `agy`
+# Quota comes from the official CLI: `agy usage --json` (Antigravity CLI
+# 1.5.22+) or the equivalent headless
+# `agy -p "/quota" --output-format json` on older CLIs, at most every two
+# minutes. The CLI owns its sign-in; ai-usagebar never reads OAuth tokens,
+# calls `cloudcode-pa.googleapis.com`, or probes a private language-server RPC.
+# When the CLI cannot answer, the last reading is kept stale.
+# `agy` is discovered on PATH and in ~/.local/bin. Set
 # `agy_binary = "~/.local/bin/agy"` to pin the exact executable.
-# The session is read-only from either the OS keyring or the CLI file:
-# ~/.gemini/antigravity-cli/antigravity-oauth-token
-# oauth_client_id = "<public installed-app client id>"
-# oauth_client_secret = "<public installed-app client secret>"
-# The OAuth client is needed only to refresh an expired saved session.
 #
-# Set ANTIGRAVITY_LS_ADDRESS=host:port only when automatic loopback discovery
-# fails; discovered ports are still tried after this address.
-#
-# ide_language_server = false leaves the Antigravity IDE's language server out
-# of discovery (default: true). Use it when the IDE is installed but its
-# sign-in is managed separately — a signed-out IDE answers 401/403, which
-# outranks and masks a working `agy` session (#405). No effect on Windows,
-# where the IDE's server cannot be told apart from the 2.0 app's on disk.
-#
-# oauth_fallback = true opts in to the direct Google Cloud Code OAuth fallback
-# (default: false). By default, only local/official sources are used (status
-# line, loopback `language_server` RPC, and `agy -p "/quota"`): ai-usagebar
-# never sends OAuth requests to `cloudcode-pa.googleapis.com` (including plan
-# lookups) or refreshes Google OAuth tokens. When no local source answers, the
-# last cached reading is kept stale if available.
-# Leave the fallback disabled unless your agreement with Google expressly
-# permits third-party use of its saved OAuth credentials.
+# The macOS/Linux status-line integration is separate: it reads only `agy`'s
+# official `/statusline` payload and never touches a credential.
 
 [cursor]
 enabled = true             # disabled by default; enable once you've signed in to Cursor

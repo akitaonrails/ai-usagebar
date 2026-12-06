@@ -565,9 +565,7 @@ pub struct AntigravitySnapshot {
     /// Fingerprint of the signed-in account. Never displayed — it exists so a
     /// cache written for one Google account is not served for another.
     pub account: String,
-    /// Where the figures came from: a running local product, or the Cloud
-    /// Code API reached with the saved Google session when no local server
-    /// can answer — none is running, or `agy` withholds its CSRF token.
+    /// Where the figures came from: the official `agy` CLI, or its status line.
     pub source: AntigravitySource,
     /// Gemini group, 5-hour window.
     pub session: Option<UsageWindow>,
@@ -602,9 +600,9 @@ impl ModelPoolWindow {
     }
 }
 
-/// Which path produced an [`AntigravitySnapshot`]. The local language server
-/// is the primary source; the remote API is the fallback for when no product
-/// is running, and the panel says so because the two can disagree briefly.
+/// Which path produced an [`AntigravitySnapshot`]. Current readings are `Agy`
+/// (the official CLI) or `Statusline`; `Local` and `Remote` remain only so old
+/// cached payloads can be parsed and rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AntigravitySource {
     #[default]
@@ -612,8 +610,9 @@ pub enum AntigravitySource {
     Remote,
     /// The running `agy` CLI's official status-line payload.
     Statusline,
-    /// `agy`'s own reading, through `agy -p "/quota"`: the figures its Models
-    /// & Quota page shows, so the panel has nothing to qualify.
+    /// `agy`'s own reading: `usage --json` on CLI 1.5.22+, or the headless
+    /// `-p "/quota"` form on older CLIs. These are the figures its Models &
+    /// Quota page shows, so the panel has nothing to qualify.
     Agy,
 }
 

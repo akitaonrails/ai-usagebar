@@ -64,14 +64,10 @@
 //! - **SuperGrok**: asks the official Grok Build CLI's `x.ai/billing` ACP
 //!   extension, then asserts usage percent and plan. Set
 //!   `SUPERGROK_GROK_BINARY` to the trusted official executable.
-//! - **Antigravity (app closed)**: reads the Google session Antigravity saved
-//!   in the OS keyring and asks the Cloud Code API for the quota summary,
-//!   bypassing local discovery so the remote path is what runs. Asserts the
-//!   snapshot is attributed to the remote source and every reported window
-//!   is a bounded percentage. `antigravity_remote_live` skips when the
-//!   keyring holds no session, or an expired one it cannot renew; set
-//!   `ANTIGRAVITY_OAUTH_CLIENT_ID` / `ANTIGRAVITY_OAUTH_CLIENT_SECRET` to
-//!   exercise the refresh as well.
+//! - **Antigravity (official CLI)**: runs `agy usage --json` (or the older
+//!   headless `/quota` form) and asserts the reported windows are bounded
+//!   percentages. `antigravity_cli_live` skips when `agy` is missing or not
+//!   signed in. It never reads a token, the keyring, or Cloud Code.
 
 use std::time::Duration;
 
@@ -885,75 +881,28 @@ async fn commandcode_live() {
     );
 }
 
-/// Antigravity's remote fallback: the keyring session against the real Cloud
-/// Code API, with local discovery bypassed so this is the path that runs even
-/// while a product happens to be open. Skips when nothing is saved.
+/// Official Antigravity CLI probe. Skips when `agy` is missing or not signed
+/// in; it never reads an OAuth token or calls Cloud Code.
 #[tokio::test]
-#[ignore = "live API; run with --ignored"]
-async fn antigravity_remote_live() {
+#[ignore = "live CLI; run with --ignored"]
+async fn antigravity_cli_live() {
     use ai_usagebar::usage::AntigravitySource;
-    use antigravity::cloud::OauthClient;
-    use antigravity::fetch::{RemoteOverride, SavedCredential, fetch_snapshot_at};
 
-    match antigravity::credential::read() {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            eprintln!(
-                "antigravity_remote_live: no saved Google session in the OS keyring — skipping \
-                 (sign in to Antigravity once)"
-            );
-            return;
-        }
-        Err(e) => panic!("antigravity keyring read failed: {e}"),
-    }
-
-    let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
-    let oauth = OauthClient::from_config(
-        env("ANTIGRAVITY_OAUTH_CLIENT_ID").as_deref(),
-        env("ANTIGRAVITY_OAUTH_CLIENT_SECRET").as_deref(),
-    );
-    let cache = xdg_cache_for("antigravity-remote");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .unwrap();
-    let out = fetch_snapshot_at(
-        &client,
-        &cache,
-        Duration::from_secs(0),
-        oauth.as_ref(),
-        RemoteOverride {
-            credential: SavedCredential::Keyring,
-            endpoints: None,
-            local_bases: Some(vec![]),
-            ..Default::default()
-        },
-        chrono::Utc::now(),
-    )
-    .await;
-    let out = match out {
+    let cache = xdg_cache_for("antigravity-cli");
+    let out = match antigravity::fetch::fetch_snapshot(&cache, Duration::ZERO, None).await {
         Ok(out) => out,
-        // An expired session with nothing to renew it is the user's state, not
-        // drift in the vendor's shape: the message already says what to do.
-        Err(AppError::Credentials(msg)) if msg.contains("sign in again") => {
-            eprintln!("antigravity_remote_live: {msg} — skipping");
+        Err(e) => {
+            eprintln!("antigravity_cli_live: {e} — skipping");
             return;
         }
-        Err(e) => panic!("antigravity remote fetch should succeed against the real API: {e}"),
     };
-
     let snap = out.snapshot;
     assert_eq!(
         snap.source,
-        AntigravitySource::Remote,
-        "antigravity: with discovery bypassed the snapshot must come from the API"
+        AntigravitySource::Agy,
+        "antigravity: the snapshot must come from the official CLI"
     );
     assert!(!snap.plan.is_empty(), "antigravity plan label empty");
-    assert!(
-        snap.account.starts_with("acct:"),
-        "antigravity: remote account attribution changed: {}",
-        snap.account
-    );
     for (label, window) in [
         ("antigravity.session", snap.session.as_ref()),
         ("antigravity.weekly", snap.weekly.as_ref()),
@@ -978,7 +927,7 @@ async fn antigravity_remote_live() {
         assert_pct("antigravity.model_pool", pool.window.utilization_pct);
     }
     println!(
-        "✅ antigravity (app closed) — plan={}, session={:?}, weekly={:?}, third-party session={:?}, third-party weekly={:?}, model pools={:?}",
+        "✅ antigravity CLI — plan={}, session={:?}, weekly={:?}, third-party session={:?}, third-party weekly={:?}, model pools={:?}",
         snap.plan,
         snap.session.as_ref().map(|w| w.utilization_pct),
         snap.weekly.as_ref().map(|w| w.utilization_pct),

@@ -1,5 +1,22 @@
 ## [Unreleased]
 
+### Added
+
+- **Antigravity reads its quota through the official `agy usage --json` probe**
+  (Antigravity CLI 1.5.22+). Older CLIs use the equivalent headless
+  `agy -p "/quota" --output-format json` form. Both are bounded by the existing
+  timeout and failure cooldown, and the CLI's own background updater stays off.
+
+### Removed
+
+- **Antigravity's direct Google OAuth/Cloud Code fallback and private
+  language-server probe are gone.** ai-usagebar no longer reads the OS keyring
+  or `antigravity-oauth-token`, refreshes an OAuth token, calls
+  `cloudcode-pa.googleapis.com`, or probes a local product's internal RPC.
+  `agy` owns the sign-in. The `oauth_client_id`, `oauth_client_secret`,
+  `oauth_fallback`, and `ide_language_server` keys are removed; existing
+  configurations that still set them are ignored.
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed
