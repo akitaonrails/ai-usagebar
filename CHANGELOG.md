@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Synthetic, DeepRelay, Experiential Labs, MartLLM and Ollama keep cached
+  readings tied to the API key.** Replacing the key no longer displays the
+  previous key's reading, either fresh or as the stale fallback while the new
+  key fails. Failures with the same key still retain their last good reading,
+  marked stale. Readings cached before this change are fetched again once,
+  after any active rate-limit timer. A new key does not inherit the old key's
+  known rate-limit timer, and an unreadable Ollama cache no longer bypasses an
+  active one (#738).
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed
