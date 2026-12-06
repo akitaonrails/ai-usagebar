@@ -704,4 +704,70 @@ mod tests {
         ));
         request.assert_async().await;
     }
+
+    /// Replacing the key can select another DeepRelay account. Inside the TTL
+    /// the new key is still asked for its own plan and wallet, and a refused
+    /// key gets its own error, not the previous key's plan as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_plan() {
+        let mut server = mockito::Server::new_async().await;
+        let old = server
+            .mock("GET", "/billing/subscription")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(SUBSCRIPTION)
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/billing/subscription")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(PAYG_SUBSCRIPTION)
+            .expect(1)
+            .create_async()
+            .await;
+        let new_wallet = server
+            .mock("GET", "/billing/balance")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(BALANCE)
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/billing/subscription")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_dir, cache) = cache();
+        let client = reqwest::Client::new();
+        let endpoints = endpoints(&server);
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.plan, "Plus");
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.plan, "Pay as you go");
+        assert_eq!(replaced.snapshot.balance_usd, Some(12.34));
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        new_wallet.assert_async().await;
+        refused.assert_async().await;
+    }
 }
