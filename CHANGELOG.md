@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Fixed
+
+- **SuperGrok reads the xAI login out of `auth.json` instead of the first key
+  it finds.** Grok Build's unified sign-in can write a `cursor::session` entry
+  beside the `https://auth.x.ai` one. The Cursor key sorted first, so it was
+  sent to the Grok billing host and rejected with HTTP 401, leaking an
+  unrelated credential. The xAI record now wins; a file with no xAI login keeps
+  the previous fallback (#735).
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed

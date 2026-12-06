@@ -115,10 +115,34 @@ pub async fn fetch_plan_display_with(auth_path: &Path, base_url: &str) -> Result
 /// Locate the Grok Build login's long-lived `key` in `auth.json`.
 ///
 /// The file maps issuer-prefixed client ids to login records that carry a
-/// `key`. The first non-empty key wins; parsing stays bounded so a replaced
-/// or oversized file cannot stall or exhaust the fetch.
+/// `key`. An `https://auth.x.ai` record wins over any other login sharing the
+/// file; parsing stays bounded so a replaced or oversized file cannot stall or
+/// exhaust the fetch.
 pub(crate) fn read_billing_key(auth_path: &Path) -> Result<String> {
     read_billing_login(auth_path).map(|(key, _)| key)
+}
+
+/// Whether a login belongs to xAI, the only issuer whose key the Grok billing
+/// host accepts. The scope name carries the issuer; a record can also spell it
+/// out in `oidc_issuer`.
+fn is_xai_login(scope: &str, entry: &Value) -> bool {
+    scope.starts_with("https://auth.x.ai::")
+        || entry["oidc_issuer"].as_str() == Some("https://auth.x.ai")
+}
+
+/// Expiry of an OIDC login record, from `expires_at` or, failing that, the
+/// access token's own `exp` claim. Logins that are not OIDC never expire here.
+fn login_expiry(entry: &Value, key: &str) -> Option<DateTime<Utc>> {
+    if entry["auth_mode"].as_str() != Some("oidc") {
+        return None;
+    }
+    entry["expires_at"]
+        .as_str()
+        .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+        .or_else(|| {
+            let exp = crate::jwt::claims(key)?.get("exp")?.as_i64()?;
+            DateTime::from_timestamp(exp, 0)
+        })
 }
 
 fn read_billing_login(auth_path: &Path) -> Result<(String, Option<DateTime<Utc>>)> {
@@ -142,28 +166,32 @@ fn read_billing_login(auth_path: &Path) -> Result<(String, Option<DateTime<Utc>>
             "Grok Build login file has an unexpected shape; run `grok login`".into(),
         ));
     };
-    for entry in entries.values() {
-        if let Some(key) = entry.get("key").and_then(Value::as_str) {
-            let key = key.trim();
-            if !key.is_empty() {
-                let expires_at = if entry["auth_mode"].as_str() == Some("oidc") {
-                    entry["expires_at"]
-                        .as_str()
-                        .and_then(|s| s.parse::<DateTime<Utc>>().ok())
-                        .or_else(|| {
-                            let exp = crate::jwt::claims(key)?.get("exp")?.as_i64()?;
-                            DateTime::from_timestamp(exp, 0)
-                        })
-                } else {
-                    None
-                };
-                return Ok((key.to_string(), expires_at));
-            }
+    // Grok Build's unified sign-in can write a `cursor::session` login beside
+    // the `https://auth.x.ai` one, and other tools can add their own. Only an
+    // xAI login belongs in the Grok billing request: a foreign key is rejected
+    // (HTTP 401) and would send an unrelated credential to the billing host.
+    // Prefer xAI, keeping the first usable key as a fallback for files that
+    // carry no xAI login.
+    let mut fallback: Option<(String, Option<DateTime<Utc>>)> = None;
+    for (scope, entry) in entries {
+        let Some(key) = entry.get("key").and_then(Value::as_str) else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            continue;
+        }
+        let login = (key.to_string(), login_expiry(entry, key));
+        if is_xai_login(scope, entry) {
+            return Ok(login);
+        }
+        if fallback.is_none() {
+            fallback = Some(login);
         }
     }
-    Err(AppError::Credentials(
-        "Grok Build login file has no billing key; run `grok login`".into(),
-    ))
+    fallback.ok_or_else(|| {
+        AppError::Credentials("Grok Build login file has no billing key; run `grok login`".into())
+    })
 }
 
 #[cfg(test)]
@@ -219,6 +247,37 @@ mod tests {
             .unwrap();
         m.assert_async().await;
         drop(response);
+    }
+
+    #[tokio::test]
+    async fn the_xai_login_wins_over_a_cursor_session_in_the_same_file() {
+        // Grok Build's unified sign-in writes `cursor::session` first (it sorts
+        // before `https://auth.x.ai::…`), and that key was the one sent to the
+        // billing host. The xAI record must win, whitespace trimmed.
+        let file = auth_file(
+            br#"{"cursor::session":{"auth_mode":"oidc","key":"cursor-key","expires_at":"2027-02-04T05:02:13Z"},"https://auth.x.ai::client-a":{"auth_mode":"oidc","key":"  xai-key  ","expires_at":"2026-10-01T12:00:00Z"}}"#,
+        );
+        let mut server = mockito::Server::new_async().await;
+        let m = server
+            .mock("GET", "/v1/billing?format=credits")
+            .match_header("Authorization", "Bearer xai-key")
+            .with_body(r#"{"config":{"creditUsagePercent":10.0,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-09-05T18:45:31Z"}}}"#)
+            .create_async()
+            .await;
+        let now = "2026-10-01T11:59:59Z".parse().unwrap();
+        let response = fetch_billing_at(file.path(), &server.url(), now)
+            .await
+            .unwrap();
+        m.assert_async().await;
+        drop(response);
+    }
+
+    #[test]
+    fn a_file_without_an_xai_login_keeps_the_first_key_as_before() {
+        let file = auth_file(
+            br#"{"issuer::client":{"auth_mode":"oidc","key":"secret-key","expires_at":"2027-02-04T05:02:13Z"}}"#,
+        );
+        assert_eq!(read_billing_key(file.path()).unwrap(), "secret-key");
     }
 
     #[tokio::test]
