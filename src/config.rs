@@ -2472,9 +2472,9 @@ fn default_grok_binary() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(executable))
 }
 
-/// Antigravity reads its quota through the official `agy` CLI: `usage --json`
-/// on 1.5.22+ and the headless `-p "/quota"` form on older CLIs. No OAuth
-/// client, token, or Cloud Code endpoint is used.
+/// Antigravity reads its quota through the official `agy usage --json` probe
+/// (Antigravity CLI 1.5.22+). No OAuth client, token, `-p` wrapper, or Cloud
+/// Code endpoint is used.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AntigravityConfig {

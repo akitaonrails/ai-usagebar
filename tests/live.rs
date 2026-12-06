@@ -64,10 +64,10 @@
 //! - **SuperGrok**: asks the official Grok Build CLI's `x.ai/billing` ACP
 //!   extension, then asserts usage percent and plan. Set
 //!   `SUPERGROK_GROK_BINARY` to the trusted official executable.
-//! - **Antigravity (official CLI)**: runs `agy usage --json` (or the older
-//!   headless `/quota` form) and asserts the reported windows are bounded
-//!   percentages. `antigravity_cli_live` skips when `agy` is missing or not
-//!   signed in. It never reads a token, the keyring, or Cloud Code.
+//! - **Antigravity (official CLI)**: runs `agy usage --json` and asserts the
+//!   reported windows are bounded percentages. `antigravity_cli_live` skips
+//!   when `agy` is missing or not signed in. It never reads a token, the
+//!   keyring, or Cloud Code.
 
 use std::time::Duration;
 

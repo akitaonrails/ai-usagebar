@@ -1106,9 +1106,8 @@ async fn build_outcome(
             Ok(outcome.into())
         }
         VendorId::Antigravity => {
-            // CLI-only: the official `agy usage --json` probe, with the
-            // headless `/quota` form for older CLIs. No OAuth token or Cloud
-            // Code request is made.
+            // CLI-only: the official `agy usage --json` probe. No OAuth token,
+            // `-p` wrapper, or Cloud Code request is made.
             let cache = crate::cache::Cache::for_vendor("antigravity")?;
             let outcome = crate::antigravity::fetch::fetch_snapshot(
                 &cache,

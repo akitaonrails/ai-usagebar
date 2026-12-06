@@ -610,9 +610,9 @@ pub enum AntigravitySource {
     Remote,
     /// The running `agy` CLI's official status-line payload.
     Statusline,
-    /// `agy`'s own reading: `usage --json` on CLI 1.5.22+, or the headless
-    /// `-p "/quota"` form on older CLIs. These are the figures its Models &
-    /// Quota page shows, so the panel has nothing to qualify.
+    /// `agy`'s own reading through the official `usage --json` probe (CLI
+    /// 1.5.22+). These are the figures its Models & Quota page shows, so the
+    /// panel has nothing to qualify.
     Agy,
 }
 

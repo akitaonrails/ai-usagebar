@@ -591,12 +591,11 @@ enabled = false
 enabled = false
 # secrets_path = "~/Library/Application Support/Grok Bot/sand-secrets.json"
 
-# Google Antigravity. Quota is read through the official `agy` CLI:
-# `agy usage --json` on CLI 1.5.22+, and the equivalent headless
-# `agy -p "/quota" --output-format json` on older CLIs. The CLI owns its own
-# sign-in; ai-usagebar never reads OAuth tokens, calls `cloudcode-pa`, or talks
-# to a private language-server RPC. Readings are taken at most every two
-# minutes; when `agy` cannot answer, the last reading is kept stale.
+# Google Antigravity. Quota is read through the official `agy usage --json`
+# probe (Antigravity CLI 1.5.22+). The CLI owns its own sign-in; ai-usagebar
+# never reads OAuth tokens, calls `cloudcode-pa`, wraps an older `-p` prompt,
+# or talks to a private language-server RPC. Readings are taken at most every
+# two minutes; when `agy` cannot answer, the last reading is kept stale.
 [antigravity]
 enabled = false
 # `agy` is discovered on PATH and in ~/.local/bin. Pin the exact executable

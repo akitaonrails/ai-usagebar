@@ -462,8 +462,8 @@ async fn orcarouter_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
     ))
 }
 
-/// Antigravity quota comes from the official `agy` CLI (`usage --json`, or the
-/// headless `/quota` form on older CLIs). No API key, OAuth token, or Cloud
+/// Antigravity quota comes from the official `agy usage --json` probe
+/// (Antigravity CLI 1.5.22+). No API key, OAuth token, `-p` wrapper, or Cloud
 /// Code request is involved.
 async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
     let cache = vendor_cache(cli, "antigravity")?;

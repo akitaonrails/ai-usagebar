@@ -3,9 +3,10 @@
 ### Added
 
 - **Antigravity reads its quota through the official `agy usage --json` probe**
-  (Antigravity CLI 1.5.22+). Older CLIs use the equivalent headless
-  `agy -p "/quota" --output-format json` form. Both are bounded by the existing
-  timeout and failure cooldown, and the CLI's own background updater stays off.
+  (Antigravity CLI 1.5.22+). It is bounded by the existing timeout and failure
+  cooldown, and the CLI's own background updater stays off. There is no older
+  `agy -p` wrapper: a CLI without the subcommand gets an actionable update
+  message instead.
 
 ### Removed
 

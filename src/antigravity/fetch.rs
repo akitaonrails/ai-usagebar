@@ -3,9 +3,9 @@
 //! The collector used to read a local language server's private RPC and, when
 //! no product was running, the saved Google OAuth session against Cloud Code.
 //! Both are gone. `agy usage --json` (Antigravity CLI 1.5.22+) is the official
-//! read-only probe; the headless `agy -p "/quota"` form is its pre-1.5.22
-//! equivalent. The CLI owns the sign-in, so this module never reads, copies, or
-//! sends an OAuth token.
+//! read-only probe; there is no older-CLI `-p` fallback.
+//! The CLI owns the sign-in, so this module never reads, copies, or sends an
+//! OAuth token.
 //!
 //! A cached reading is reused within its TTL. A failed or absent CLI serves the
 //! last good reading stale when one exists, and otherwise returns an actionable
@@ -26,10 +26,11 @@ const DEFAULT_PLAN: &str = "Antigravity";
 /// The one account the CLI cache can identify without reading a credential.
 /// It is deliberately not an email or a token fingerprint.
 const ACCOUNT: &str = "acct:agy";
-const NO_AGY: &str = "Antigravity: `agy` is not installed. Install the Antigravity CLI, run `agy`, \
-                     and sign in; quota is read from its official `usage --json` command.";
-const NO_READING: &str = "Antigravity: `agy` did not return a quota reading. Run `agy` and sign \
-                          in, then retry.";
+const NO_AGY: &str = "Antigravity: `agy` is not installed. Install Antigravity CLI 1.5.22 or \
+                     newer, run `agy`, and sign in; quota is read from its official \
+                     `usage --json` command.";
+const NO_READING: &str = "Antigravity: `agy usage --json` did not return a quota reading. Update \
+                          to Antigravity CLI 1.5.22 or newer, run `agy`, and sign in, then retry.";
 
 /// This vendor's [`Outcome`](crate::outcome::Outcome) — the shared shape,
 /// specialised to its snapshot.

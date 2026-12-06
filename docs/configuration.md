@@ -297,11 +297,10 @@ enabled = false            # disabled by default; enable after signing in to the
 
 [antigravity]
 enabled = false            # opt in after signing in with `agy`
-# Quota comes from the official CLI: `agy usage --json` (Antigravity CLI
-# 1.5.22+) or the equivalent headless
-# `agy -p "/quota" --output-format json` on older CLIs, at most every two
-# minutes. The CLI owns its sign-in; ai-usagebar never reads OAuth tokens,
-# calls `cloudcode-pa.googleapis.com`, or probes a private language-server RPC.
+# Quota comes from the official `agy usage --json` probe (Antigravity CLI
+# 1.5.22+), at most every two minutes. The CLI owns its sign-in;
+# ai-usagebar never reads OAuth tokens, calls `cloudcode-pa.googleapis.com`,
+# wraps an older `-p` prompt, or probes a private language-server RPC.
 # When the CLI cannot answer, the last reading is kept stale.
 # `agy` is discovered on PATH and in ~/.local/bin. Set
 # `agy_binary = "~/.local/bin/agy"` to pin the exact executable.
