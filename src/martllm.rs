@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::cache::{Cache, acquire_lock_async, human_backoff};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::format::{placeholders, substitute, updated_at_hm, usd};
-use crate::outcome::{Outcome, fallback};
+use crate::outcome::{Outcome, fallback, fresh_scoped};
 use crate::pango::{balance_severity, color_span, escape, severity_color};
 use crate::theme::Theme;
 use crate::tooltip::{Line, render_bordered};
@@ -47,18 +47,13 @@ async fn fetch_snapshot_at(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    if let Some(bytes) = cache.fresh_payload(ttl)?
-        && let Ok(snapshot) = parse_balance(&bytes)
-    {
-        return Ok(Outcome::cached(snapshot, cache, false));
-    }
+    let target = target_key(key, endpoint);
+    let cached = |bytes: &[u8]| parse_cache(bytes, &target);
 
-    // Do not retry a rate-limited endpoint because the cached JSON was invalid.
-    if let Some(remaining) = cache.backoff_remaining() {
-        return Err(AppError::Http {
-            status: 429,
-            body: format!("rate limited; next attempt in {}", human_backoff(remaining)),
-        });
+    // Do not retry a rate-limited endpoint because the cached JSON was invalid
+    // or written before the key was recorded.
+    if let Some(outcome) = fresh_scoped(cache, &target, ttl, |bytes, _| cached(bytes))? {
+        return Ok(outcome);
     }
 
     let request = async {
@@ -89,10 +84,11 @@ async fn fetch_snapshot_at(
     match result {
         Ok(snapshot) => {
             // Persist the three documented amounts, never arbitrary response fields.
-            cache.write_payload(&serde_json::to_vec(&snapshot)?)?;
+            let payload = serde_json::json!({ "target": target, "snapshot": snapshot });
+            cache.write_payload(&serde_json::to_vec(&payload)?)?;
             Ok(Outcome::fresh(snapshot))
         }
-        Err(error) if error.is_transient() => fallback(cache, None, error, parse_balance),
+        Err(error) if error.is_transient() => fallback(cache, None, error, cached),
         Err(error) => {
             cache.mark_stale();
             let (status, message) = match &error {
@@ -100,9 +96,32 @@ async fn fetch_snapshot_at(
                 other => (0, other.to_string()),
             };
             let diagnostic = cache.write_last_error(status, &message);
-            fallback(cache, Some(diagnostic), error, parse_balance)
+            fallback(cache, Some(diagnostic), error, cached)
         }
     }
+}
+
+/// Identity of the key the cached wallet was read with. Replacing the key can
+/// select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(key: &str, endpoint: &str) -> String {
+    scoped_target(&[key, endpoint])
+}
+
+/// The cache holds the three amounts under the key's `target`, and they are
+/// checked again as a response would be.
+fn parse_cache(bytes: &[u8], target: &str) -> Result<MartLlmSnapshot> {
+    let cached: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| AppError::Schema("MartLLM balance cache is invalid".into()))?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's wallet.
+    if cached["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "MartLLM balance cache belongs to a different key; refetching".into(),
+        ));
+    }
+    parse_balance(&serde_json::to_vec(&cached["snapshot"])?)
 }
 
 fn parse_balance(bytes: &[u8]) -> Result<MartLlmSnapshot> {
@@ -240,7 +259,8 @@ mod tests {
         ok.remove_async().await;
         let cached = cache.maybe_payload().unwrap().unwrap();
         let fields: serde_json::Value = serde_json::from_slice(&cached).unwrap();
-        assert_eq!(fields.as_object().unwrap().len(), 3);
+        assert_eq!(fields.as_object().unwrap().len(), 2);
+        assert_eq!(fields["snapshot"].as_object().unwrap().len(), 3);
         assert!(!String::from_utf8(cached).unwrap().contains("test-key"));
         let auth = server
             .mock("GET", "/v1/balance")
