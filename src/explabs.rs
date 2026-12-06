@@ -541,4 +541,61 @@ mod tests {
         );
         unauthorized.assert_async().await;
     }
+
+    /// Replacing the key can select another Experiential Labs account. Inside
+    /// the TTL the new key is still asked for its own wallet, and a refused key
+    /// gets its own error, not the previous key's wallet as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::at(dir.path().join("explabs"));
+        let mut server = mockito::Server::new_async().await;
+        let endpoint = format!("{}/api/v1/credits", server.url());
+        let client = crate::widget::run::http_client().unwrap();
+        let old = server
+            .mock("GET", "/api/v1/credits")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(PRO)
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/api/v1/credits")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(FREE)
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/api/v1/credits")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot_at(&client, "old-key", &cache, ttl, &endpoint, now())
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.balance_usd, 32.5);
+
+        let replaced = fetch_snapshot_at(&client, "new-key", &cache, ttl, &endpoint, now())
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.balance_usd, -2.0);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot_at(&client, "refused-key", &cache, ttl, &endpoint, now())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
+    }
 }
