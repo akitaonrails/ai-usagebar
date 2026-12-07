@@ -1158,6 +1158,18 @@ assert.equal(resetAlternate(badStampRow, 'exact', resetNow, utc), '');
   assert.equal(popoverShortcut(chord('&', 'Digit1'), 'macos'), 0, 'AZERTY');
   assert.equal(popoverShortcut(chord(',', 'KeyM'), 'macos'), 'settings', 'comma by character');
   assert.equal(popoverShortcut(chord('0', 'Digit0'), 'macos'), null);
+  assert.equal(popoverShortcut(chord(',', 'Comma', { isComposing: true }), 'macos'), null);
+  assert.equal(popoverShortcut(chord('1', 'Digit1', { repeat: true }), 'macos'), null);
+  assert.equal(popoverShortcut(chord('1', 'Digit1', {
+    target: { isContentEditable: true, closest: () => null },
+  }), 'macos'), null);
+  const control = (tag) => ({
+    closest: (selector) => selector.split(', ').includes(tag) ? {} : null,
+  });
+  for (const tag of ['input', 'textarea', 'select', '[role="textbox"]', '[role="combobox"]']) {
+    assert.equal(popoverShortcut(chord(',', 'Comma', { target: control(tag) }), 'macos'), null, tag);
+  }
+  assert.equal(popoverShortcut(chord('1', 'Digit1', { target: control('button') }), 'macos'), 0);
   for (const mods of [{ metaKey: false }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }]) {
     assert.equal(popoverShortcut(chord(',', 'Comma', mods), 'macos'), null);
     assert.equal(popoverShortcut(chord('1', 'Digit1', mods), 'macos'), null);
@@ -1177,7 +1189,7 @@ assert.equal(resetAlternate(badStampRow, 'exact', resetNow, utc), '');
   let asked = '';
   assert.equal(shortcutBlocked({ querySelector: (selector) => { asked = selector; return {}; } }), true);
   assert.equal(shortcutBlocked({ querySelector: () => null }), false);
-  for (const slot of ['popover-content', 'dropdown-menu-content', 'select-content', 'dialog-content']) {
+  for (const slot of ['popover-content', 'dropdown-menu-content', 'dropdown-menu-sub-content', 'select-content', 'dialog-content']) {
     assert.ok(asked.includes(`[data-slot="${slot}"][data-state="open"]`), slot);
   }
   assert.ok(asked.includes('[data-recording]'));

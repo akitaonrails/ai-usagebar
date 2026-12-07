@@ -2528,6 +2528,11 @@ export function displayShortcut(value, os) {
 export function popoverShortcut(event, os) {
   if (os !== "macos" || !event) return null;
   if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null;
+  if (event.isComposing || event.repeat) return null;
+  // Navigating away from a focused editor can discard an unsaved value.
+  const active = event.target;
+  if (active?.isContentEditable ||
+      active?.closest?.('input, textarea, select, [role="textbox"], [role="combobox"]')) return null;
   if (event.key === ",") return "settings";
   const digit = /^Digit([1-9])$/.exec(event.code || "");
   return digit ? Number(digit[1]) - 1 : null;
@@ -2543,6 +2548,7 @@ export function tabShortcutDigit(index, os) {
 export const SHORTCUT_BLOCKERS = [
   '[data-slot="popover-content"][data-state="open"]',
   '[data-slot="dropdown-menu-content"][data-state="open"]',
+  '[data-slot="dropdown-menu-sub-content"][data-state="open"]',
   '[data-slot="select-content"][data-state="open"]',
   '[data-slot="dialog-content"][data-state="open"]',
   "[data-recording]",
