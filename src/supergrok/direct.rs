@@ -137,16 +137,16 @@ fn xai_scope_priority(scope: &str, entry: &Value) -> Option<u8> {
     }
 }
 
-/// Expiry of an OIDC login record, from `expires_at` or, failing that, the
-/// access token's own `exp` claim. Logins that are not OIDC never expire here.
+/// Respect the recorded expiry for either login format. OIDC records can
+/// also provide the expiry in the access token's own `exp` claim.
 fn login_expiry(entry: &Value, key: &str) -> Option<DateTime<Utc>> {
-    if entry["auth_mode"].as_str() != Some("oidc") {
-        return None;
-    }
     let saved = entry["expires_at"]
         .as_str()
         .and_then(|s| s.parse::<DateTime<Utc>>().ok());
     let token = (|| {
+        if entry["auth_mode"].as_str() != Some("oidc") {
+            return None;
+        }
         let exp = crate::jwt::claims(key)?.get("exp")?.as_i64()?;
         DateTime::from_timestamp(exp, 0)
     })();
@@ -289,6 +289,18 @@ mod tests {
     fn the_documented_legacy_login_remains_supported() {
         let file = auth_file(br#"{"https://accounts.x.ai/sign-in":{"key":"legacy-key"}}"#);
         assert_eq!(read_billing_key(file.path()).unwrap(), "legacy-key");
+    }
+
+    #[test]
+    fn the_documented_legacy_login_honors_a_saved_expiry() {
+        let file = auth_file(
+            br#"{"https://accounts.x.ai/sign-in":{"key":"legacy-key","expires_at":"2026-10-01T12:00:00Z"}}"#,
+        );
+        let now = "2026-10-01T12:00:00Z".parse().unwrap();
+        assert!(matches!(
+            read_billing_key_at(file.path(), now),
+            Err(AppError::Credentials(message)) if message.contains("login expired")
+        ));
     }
 
     #[test]
