@@ -10,6 +10,12 @@
   currency explicitly. When unset, DeepSeek still prefers USD and falls
   back to CNY (#740).
 
+- **The GNOME desktop widget can sit on any monitor and list every provider.**
+  A Monitor setting places it on the n-th monitor (0 keeps the primary, and an
+  absent monitor falls back to it). Layout → List stacks the chosen providers
+  instead of showing tabs; when they do not fit the monitor's height, the card
+  stops there and the list scrolls under the first header.
+
 ### Fixed
 
 - The legacy macOS menu bar honors scalar config preferences, including

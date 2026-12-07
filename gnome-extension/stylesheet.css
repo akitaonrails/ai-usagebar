@@ -157,6 +157,19 @@
     padding-bottom: 6px;
 }
 
+.aiub-desktop-list {
+    spacing: 10px;
+}
+
+.aiub-desktop.aiub-compact .aiub-desktop-list {
+    spacing: 6px;
+}
+
+.aiub-desktop-separator {
+    height: 1px;
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
 .aiub-desktop .aiub-tab {
     padding: 2px 8px;
 }
