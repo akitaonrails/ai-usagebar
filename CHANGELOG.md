@@ -6,6 +6,10 @@
   select the Nth provider tab of the Native dashboard. The Options menu and the
   tab tooltips show the keys. A Global Shortcut set to the same keys wins.
 
+- Set `DEEPSEEK_CURRENCY=CNY` or `USD` to choose the DeepSeek balance
+  currency explicitly. When unset, DeepSeek still prefers USD and falls
+  back to CNY (#740).
+
 ### Fixed
 
 - The legacy macOS menu bar honors scalar config preferences, including

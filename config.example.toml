@@ -377,6 +377,8 @@ api_key_env = "OPENROUTER_API_KEY"
 
 [deepseek]
 # Disabled by default — enable once you've set a key (env var or inline).
+# Set DEEPSEEK_CURRENCY=CNY or USD in the app's environment to select that
+# currency explicitly. Unset it to prefer USD and use CNY when USD is absent.
 # Saving a key in the Settings overlay writes the inline fallback AND flips
 # `enabled` to true; clearing the field removes the inline key again.
 enabled = false

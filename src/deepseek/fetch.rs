@@ -6,7 +6,7 @@ use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::DeepseekSnapshot;
 
-use super::types::BalanceResponse;
+use super::types::{BalanceResponse, CurrencyPreference};
 
 pub const BASE_URL: &str = "https://api.deepseek.com";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -36,34 +36,74 @@ pub async fn fetch_snapshot(
     endpoints: &Endpoints,
     cache_ttl: Duration,
 ) -> Result<FetchOutcome> {
+    fetch_snapshot_for(
+        client,
+        api_key,
+        cache,
+        endpoints,
+        cache_ttl,
+        CurrencyPreference::Auto,
+    )
+    .await
+}
+
+pub(crate) async fn fetch_configured_snapshot(
+    client: &reqwest::Client,
+    api_key: &str,
+    cache: &Cache,
+    endpoints: &Endpoints,
+    cache_ttl: Duration,
+) -> Result<FetchOutcome> {
+    fetch_snapshot_for(
+        client,
+        api_key,
+        cache,
+        endpoints,
+        cache_ttl,
+        CurrencyPreference::from_env()?,
+    )
+    .await
+}
+
+async fn fetch_snapshot_for(
+    client: &reqwest::Client,
+    api_key: &str,
+    cache: &Cache,
+    endpoints: &Endpoints,
+    cache_ttl: Duration,
+    preference: CurrencyPreference,
+) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
     let target = target_key(api_key, endpoints);
+    // Currency changes affect the projection, not the API account. In
+    // particular, they must not clear this source's rate-limit timer.
+    let parse = |bytes: &[u8]| parse_cache(bytes, &target, preference);
 
-    if let Some(outcome) = crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| {
-        parse_cache(bytes, &target)
-    })? {
+    if let Some(outcome) =
+        crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| parse(bytes))?
+    {
         return Ok(outcome);
     }
     // Corrupt fresh cache: fall through to live fetch rather than return a
     // fabricated zero balance.
 
-    match fetch_live(client, &endpoints.balance, api_key).await {
+    match fetch_live(client, &endpoints.balance, api_key, preference).await {
         Ok(snap) => {
-            let bytes = serde_json::to_vec(&snap_to_json(&snap, &target))?;
+            let bytes = serde_json::to_vec(&snap_to_json(&snap, &target, preference))?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
-        Err(e) if e.is_transient() => fallback_silent(cache, &target, e),
+        Err(e) if e.is_transient() => crate::outcome::fallback(cache, None, e, parse),
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
-            fallback_with_error(cache, last_error, &target, AppError::Http { status, body })
+            crate::outcome::fallback(cache, last_error, AppError::Http { status, body }, parse)
         }
         Err(e) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &e.to_string()));
-            fallback_with_error(cache, last_error, &target, e)
+            crate::outcome::fallback(cache, last_error, e, parse)
         }
     }
 }
@@ -76,30 +116,30 @@ fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
     scoped_target(&[api_key, &endpoints.balance])
 }
 
-fn fallback_silent(cache: &Cache, target: &str, original: AppError) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, None, original, |bytes| parse_cache(bytes, target))
-}
-
-fn fallback_with_error(
-    cache: &Cache,
-    last_error: Option<(u16, String)>,
-    target: &str,
-    original: AppError,
-) -> Result<FetchOutcome> {
-    crate::outcome::fallback(cache, last_error, original, |bytes| {
-        parse_cache(bytes, target)
-    })
-}
-
 /// Cached money is required, not optional: a truncated or half-written payload
 /// must be refetched rather than rendered as a $0.00 balance.
-fn parse_cache(bytes: &[u8], target: &str) -> Result<DeepseekSnapshot> {
+fn parse_cache(
+    bytes: &[u8],
+    target: &str,
+    preference: CurrencyPreference,
+) -> Result<DeepseekSnapshot> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
     // A payload written under another key, or before the key was recorded,
     // can be another account's balance.
     if v["target"].as_str() != Some(target) {
         return Err(AppError::Schema(
             "deepseek cache belongs to a different key; refetching".into(),
+        ));
+    }
+    let cached_preference = &v["selected_currency"];
+    // An older snapshot without this field was always selected automatically.
+    let preference_matches = match preference.selected() {
+        Some(currency) => cached_preference.as_str() == Some(currency),
+        None => cached_preference.is_null(),
+    };
+    if !preference_matches {
+        return Err(AppError::Schema(
+            "deepseek cache used a different currency preference; refetching".into(),
         ));
     }
     let money = |name: &str| -> Result<f64> {
@@ -122,6 +162,14 @@ fn parse_cache(bytes: &[u8], target: &str) -> Result<DeepseekSnapshot> {
             "deepseek cache has unsupported currency {currency:?}"
         )));
     }
+    if preference
+        .selected()
+        .is_some_and(|wanted| wanted != currency)
+    {
+        return Err(AppError::Schema(
+            "deepseek cache has a different currency than selected".into(),
+        ));
+    }
     Ok(DeepseekSnapshot {
         is_available: v["is_available"]
             .as_bool()
@@ -133,9 +181,14 @@ fn parse_cache(bytes: &[u8], target: &str) -> Result<DeepseekSnapshot> {
     })
 }
 
-fn snap_to_json(snap: &DeepseekSnapshot, target: &str) -> serde_json::Value {
+fn snap_to_json(
+    snap: &DeepseekSnapshot,
+    target: &str,
+    preference: CurrencyPreference,
+) -> serde_json::Value {
     serde_json::json!({
         "target": target,
+        "selected_currency": preference.selected(),
         "is_available": snap.is_available,
         "balance": snap.balance,
         "granted": snap.granted,
@@ -148,6 +201,7 @@ async fn fetch_live(
     client: &reqwest::Client,
     url: &str,
     api_key: &str,
+    preference: CurrencyPreference,
 ) -> Result<DeepseekSnapshot> {
     let resp = tokio::time::timeout(
         HTTP_TIMEOUT,
@@ -173,7 +227,7 @@ async fn fetch_live(
 
     let r: BalanceResponse = serde_json::from_slice(&bytes)
         .map_err(|e| AppError::Schema(format!("deepseek balance response: {e}")))?;
-    r.into_snapshot()
+    r.into_snapshot_for(preference)
 }
 
 #[cfg(test)]
@@ -188,6 +242,61 @@ mod tests {
         (td, cache)
     }
 
+    #[tokio::test]
+    async fn currency_change_keeps_the_source_backoff_but_not_the_old_projection() {
+        let (_td, cache) = cache_fixture();
+        let mut server = mockito::Server::new_async().await;
+        let endpoints = Endpoints {
+            balance: format!("{}/user/balance", server.url()),
+        };
+        let balances = server
+            .mock("GET", "/user/balance")
+            .with_body(r#"{
+                "is_available":true,
+                "balance_infos":[
+                    {"currency":"USD","total_balance":"2.00","granted_balance":"0.00","topped_up_balance":"2.00"},
+                    {"currency":"CNY","total_balance":"12.00","granted_balance":"0.00","topped_up_balance":"12.00"}
+                ]
+            }"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let client = reqwest::Client::new();
+        let ttl = Duration::from_secs(300);
+        let fetch = |preference| {
+            fetch_snapshot_for(&client, "test-key", &cache, &endpoints, ttl, preference)
+        };
+
+        let automatic = fetch(CurrencyPreference::Auto).await.unwrap();
+        assert_eq!(automatic.snapshot.currency, "USD");
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        let still_automatic = fetch(CurrencyPreference::Auto).await.unwrap();
+        assert!(still_automatic.stale);
+        assert_eq!(still_automatic.snapshot.currency, "USD");
+        assert!(matches!(
+            fetch(CurrencyPreference::Cny).await,
+            Err(AppError::Http { status: 429, .. })
+        ));
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+
+        std::fs::write(cache.retry_after_path(), "0").unwrap();
+        let cny = fetch(CurrencyPreference::Cny).await.unwrap();
+        assert!(!cny.stale);
+        assert_eq!(cny.snapshot.currency, "CNY");
+        assert!((cny.snapshot.balance - 12.0).abs() < 1e-9);
+        assert_eq!(
+            fetch(CurrencyPreference::Cny)
+                .await
+                .unwrap()
+                .snapshot
+                .currency,
+            "CNY"
+        );
+        balances.assert_async().await;
+    }
+
     #[test]
     fn cached_unknown_currency_is_rejected_like_a_live_response() {
         let target = target_key("sk-test", &Endpoints::default());
@@ -199,7 +308,12 @@ mod tests {
             "topped_up": 0.0,
             "currency": "EUR"
         });
-        let error = parse_cache(cache.to_string().as_bytes(), &target).unwrap_err();
+        let error = parse_cache(
+            cache.to_string().as_bytes(),
+            &target,
+            CurrencyPreference::Auto,
+        )
+        .unwrap_err();
         assert!(
             error.to_string().contains("unsupported currency"),
             "{error}"
