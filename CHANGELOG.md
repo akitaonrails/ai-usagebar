@@ -46,6 +46,13 @@
   known rate-limit timer, and an unreadable Ollama cache no longer bypasses an
   active one (#738).
 
+### Security
+
+- Require `serde_json` 1.0.157 or later for fixes to raw JSON validation
+  and stack exhaustion when parsing untrusted JSON
+  ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html),
+  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)).
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed
