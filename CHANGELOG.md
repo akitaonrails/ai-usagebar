@@ -16,6 +16,11 @@
   installation instructions also select the binaries shipped in the Linux
   archives.
 
+- **SuperGrok selects a current first-party Grok Build login.** Direct
+  billing calls ignore other tools' sign-ins and keep supporting Grok
+  Build's documented older login record. If neither first-party record is
+  available, ai-usagebar still tries the CLI's billing extension (#735).
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed

@@ -25,9 +25,12 @@ the CLI changes.
 
 ai-usagebar reuses the login the CLI already wrote. It reads `auth.json` for
 the key, sends that key only in the `Authorization` header of the billing
-request, and does not copy, cache, refresh, or write the key back. Token
-refresh stays with the Grok CLI. If the saved OIDC access token has expired,
-the widget skips the direct billing request. It still tries the CLI's
+request, and does not copy, cache, refresh, or write the key back. Direct
+requests use either a current `https://auth.x.ai` login or the older
+`https://accounts.x.ai/sign-in` record; other sign-ins in the file are not
+billing credentials. Token refresh stays with the Grok CLI. If no current
+first-party login is available, ai-usagebar skips the direct request and
+tries the CLI's
 `x.ai/billing` ACP extension (`grok agent stdio`) as it does on a direct
 request failure. If neither returns a reading, run `grok login` and refresh
 the widget.
