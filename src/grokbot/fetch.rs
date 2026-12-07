@@ -86,15 +86,10 @@ pub async fn fetch_snapshot_with(
 
     // The cache is scoped to the sign-in: a re-login in the app must not keep
     // serving the previous session's payload.
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &creds.fingerprint)
-    {
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_cache_at(bytes, &creds.fingerprint)
+    })? {
         return Ok(outcome);
-    }
-    // A previous sign-in's payload can be offered during backoff but cannot
-    // be reused. Keep the cooldown instead of re-requesting and extending it.
-    if let Some(remaining) = cache.backoff_remaining() {
-        return Err(crate::cache::rate_limit_error(remaining));
     }
 
     match fetch_live(client, endpoints, cache, creds).await {
@@ -143,16 +138,6 @@ fn error_to_pair(e: &AppError) -> Option<(u16, String)> {
         AppError::Credentials(msg) => Some((0, msg.clone())),
         e => Some((0, e.to_string())),
     }
-}
-
-fn reuse_cache(
-    bytes: &[u8],
-    cache: &Cache,
-    stale: bool,
-    fingerprint: &str,
-) -> Result<FetchOutcome> {
-    let snap = parse_cache_at(bytes, fingerprint)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn parse_cache_at(bytes: &[u8], fingerprint: &str) -> Result<GrokbotSnapshot> {

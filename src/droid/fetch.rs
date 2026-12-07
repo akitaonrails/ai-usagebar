@@ -132,15 +132,10 @@ async fn fetch_snapshot_with(
         });
     }
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, &credentials.fingerprint)
-    {
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_cache_at(bytes, &credentials.fingerprint)
+    })? {
         return Ok(outcome);
-    }
-    // Backoff can offer bytes from a previous login that reuse rejects.
-    // Rejecting that reading must not permit another rate-limited request.
-    if let Some(remaining) = cache.backoff_remaining() {
-        return Err(crate::cache::rate_limit_error(remaining));
     }
 
     match limits_call(client, credentials, endpoints).await {
@@ -217,11 +212,6 @@ fn error_to_pair(error: &AppError) -> (u16, String) {
         AppError::Credentials(message) => (0, message.clone()),
         _ => (0, "Droid limits request failed; details suppressed".into()),
     }
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, fingerprint: &str) -> Result<FetchOutcome> {
-    let snapshot = parse_cache_at(bytes, fingerprint)?;
-    Ok(crate::outcome::Outcome::cached(snapshot, cache, false))
 }
 
 fn snapshot_to_cache(snapshot: &DroidSnapshot, fingerprint: &str) -> serde_json::Value {

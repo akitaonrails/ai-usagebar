@@ -2,10 +2,9 @@
 
 ### Fixed
 
-- Droid and Grok Bot honor the active rate-limit cooldown when the cached
-  reading belongs to a previous login. Repeated polls no longer retry and
-  extend a 429 backoff after switching accounts; usable cached readings still
-  remain available as stale data.
+- Droid, Grok Bot and Model Studio honor rate limits when the cached reading
+  belongs to a previous login. Polls no longer extend the 429 cooldown after
+  switching accounts; usable readings still appear as stale.
 
 ## [1.57.2] — 2026-12-04
 

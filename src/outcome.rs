@@ -87,6 +87,21 @@ impl<T> Outcome<T> {
     }
 }
 
+/// Reuse a validated snapshot or, if the source is rate-limited, wait even
+/// when the available payload cannot be decoded for this request.
+pub(crate) fn fresh_cached<T>(
+    cache: &Cache,
+    ttl: Duration,
+    parse: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<Option<Outcome<T>>> {
+    fresh_cached_at(
+        cache,
+        ttl,
+        SystemTime::now(),
+        Some(|bytes: &[u8], _| parse(bytes)),
+    )
+}
+
 /// Preflight for sources that share a cache directory across key changes.
 /// A backed-off source may only show a decodable snapshot of its own, and
 /// must not fall through to the wire when that snapshot is absent or damaged.
@@ -99,8 +114,17 @@ pub(crate) fn fresh_scoped<T>(
 ) -> Result<Option<Outcome<T>>> {
     let now = SystemTime::now();
     let bound = cache.bind_json_target(target, now)?;
+    fresh_cached_at(cache, ttl, now, bound.then_some(parse))
+}
+
+fn fresh_cached_at<T>(
+    cache: &Cache,
+    ttl: Duration,
+    now: SystemTime,
+    parse: Option<impl FnOnce(&[u8], bool) -> Result<T>>,
+) -> Result<Option<Outcome<T>>> {
     let backoff = cache.backoff_remaining_at(now);
-    if bound
+    if let Some(parse) = parse
         && let Some(bytes) = cache.fresh_payload_at(ttl, now)?
         && let Ok(snapshot) = parse(&bytes, backoff.is_some())
     {
@@ -217,6 +241,25 @@ mod tests {
 
     fn parse_fails(_: &[u8]) -> Result<String> {
         Err(AppError::Schema("cached payload is not ours".into()))
+    }
+
+    #[test]
+    fn a_rejected_reading_does_not_override_backoff() {
+        let (_td, cache) = fixture();
+        cache.write_payload(b"last good").unwrap();
+        let ttl = Duration::from_secs(60);
+        assert!(fresh_cached(&cache, ttl, parse_fails).unwrap().is_none());
+
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        assert!(matches!(
+            fresh_cached(&cache, ttl, parse_fails),
+            Err(AppError::Http { status: 429, .. })
+        ));
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+        let hit = fresh_cached(&cache, ttl, parse_ok).unwrap().unwrap();
+        assert_eq!(hit.snapshot, "last good");
+        assert!(hit.stale);
     }
 
     #[test]
