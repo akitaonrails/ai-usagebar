@@ -1,6 +1,6 @@
 [package]
 name = "ai-usagebar"
-version = "1.57.2"
+version = "1.58.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"

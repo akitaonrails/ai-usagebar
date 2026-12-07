@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "ai-usagebar"
-version = "1.57.2"
+version = "1.58.0"
 dependencies = [
  "aes",
  "aes-gcm",

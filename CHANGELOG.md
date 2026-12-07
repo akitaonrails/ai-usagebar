@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [1.58.0] — 2026-12-07
+
 ### Added
 
 - On macOS, with the popover focused, Cmd+, opens Settings and Cmd+1 to Cmd+9
@@ -6092,7 +6094,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.2...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.58.0...HEAD
+[1.58.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.2...v1.58.0
 [1.57.2]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.1...v1.57.2
 [1.57.1]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.0...v1.57.1
 [1.57.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.56.0...v1.57.0
