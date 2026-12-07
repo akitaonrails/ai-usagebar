@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import MdiCogOutline from "~icons/mdi/cog-outline";
 import MdiRefresh from "~icons/mdi/refresh";
 import { Hint } from "@/components/Hint";
@@ -6,11 +6,12 @@ import { IconButton } from "@/components/IconButton";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { ProviderSection } from "@/components/ProviderSection";
 import type { RowAction } from "@/components/RowMenu";
-import { accountSwitchFor, activeAccountTab, groupDisplayName, hiddenMetricKeys, incidentTone, nextUpdateLabel, providerGroups, rowKey, sendCommand } from "../model.js";
+import { accountSwitchFor, activeAccountTab, groupDisplayName, hiddenMetricKeys, incidentTone, nextUpdateLabel, providerGroups, rowKey, sendCommand, tabShortcutDigit } from "../model.js";
 import { DashboardBanners } from "./Dashboard";
 import type { Card, Layout, MetricRow, Payload } from "@/lib/types";
 import { m } from "@/paraglide/messages.js";
 import { useI18n } from "@/lib/i18n";
+import { usePopoverShortcut } from "@/lib/popoverShortcut";
 import { wheelScrollRef } from "@/lib/wheelScroll";
 
 interface NativeDashboardProps {
@@ -31,6 +32,8 @@ interface NativeDashboardProps {
   onSwitchAccount: (vendor: string, label: string) => void;
   onToggleCollapse: (id: string) => void;
   onToggleShowAs: () => void;
+  /** Whether ⌘1 to ⌘9 may select a tab; false while the popover is locked. */
+  shortcutsEnabled?: boolean;
 }
 
 function primaryMetric(card: Card): MetricRow | undefined {
@@ -91,6 +94,7 @@ export function NativeDashboard({
   onSwitchAccount,
   onToggleCollapse,
   onToggleShowAs,
+  shortcutsEnabled = false,
 }: NativeDashboardProps) {
   const { language } = useI18n();
   const groups = providerGroups(cards);
@@ -118,6 +122,18 @@ export function NativeDashboard({
       if (group) sendCommand("select-provider", { id: activeCardOf(group).id });
     }
   }
+  // Keyed by provider id so a shortcut reaches the button without a selector built from the id.
+  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
+  usePopoverShortcut(payload.os, shortcutsEnabled, (target) => {
+    if (target === "settings") return false;
+    const group = groups[target];
+    // Claimed even past the last tab: an unclaimed Cmd chord goes back to macOS, which can beep.
+    if (group) {
+      selectProvider(group.id);
+      tabRefs.current.get(group.id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    return true;
+  });
   const selectedAccount = selectedCard ? accountSwitchFor(selectedCard.id, payload.accounts) : null;
   const updated = payload.generatedAt > 0
     ? Math.max(0, Math.floor((nowMs - payload.generatedAt) / 60_000))
@@ -151,21 +167,27 @@ export function NativeDashboard({
       {cards.length ? (
         <>
           <div ref={wheelScrollRef} className="native-tabs native-provider-tabs" role="group" aria-label={m.providers()}>
-            {groups.map((group) => {
+            {groups.map((group, index) => {
               const active = selected?.id === group.id;
               const card = activeCardOf(group);
               const name = nameOf(group);
               const preview = providerPreview(card, layout);
               const incident = group.cards.map((item) => item.incident).find(Boolean) || null;
               const hintText = incident ? `${name} — ${incident.title}` : name;
+              const shortcutDigit = tabShortcutDigit(index, payload.os);
               const tabLabel = preview ? `${name} ${preview}` : name;
               // Logo and value only, to fit more tabs: the name is in the hint, the label and the card below.
               return (
-                <Hint key={group.id} content={hintText}>
+                <Hint key={group.id} content={shortcutDigit ? `${hintText} (⌘${shortcutDigit})` : hintText}>
                   <button
                     type="button"
                     aria-label={incident ? `${tabLabel}, ${m.incident_active({ title: incident.title })}` : tabLabel}
+                    aria-keyshortcuts={shortcutDigit ? `Meta+${shortcutDigit}` : undefined}
                     aria-pressed={active}
+                    ref={(node) => {
+                      if (node) tabRefs.current.set(group.id, node);
+                      else tabRefs.current.delete(group.id);
+                    }}
                     className="native-tab"
                     data-active={active}
                     data-incident={incident?.severity}

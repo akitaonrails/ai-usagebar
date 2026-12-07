@@ -286,17 +286,20 @@ try {
     ...card, id: 'anthropic@work', title: 'Claude · work',
     rows: [quotaRow('Session', 90), { ...card.rows[1] }],
   };
-  const multiAccount = (accountTab = {}, primary = payload.primary) => renderToStaticMarkup(React.createElement(TooltipProvider, {},
+  const multiAccount = (accountTab = {}, primary = payload.primary, os = '') => renderToStaticMarkup(React.createElement(TooltipProvider, {},
     React.createElement(LanguageProvider, { language: 'en' },
       React.createElement(NativeDashboard, {
         cards: [card, workCard, { ...card, id: 'zai', title: 'Z.AI', rows: [quotaRow('Session', 10)] }],
         hint: false,
         layout: { ...emptyLayout(), popoverStyle: 'native', accountTab },
-        nowMs, payload: { ...payload, primary },
+        nowMs, payload: { ...payload, primary, os },
         onCustomizeProvider() {}, onDismissHint() {}, onOpenCustomize() {}, onOpenSettings() {},
         onRowAction() {}, onRowMenuOpenChange() {}, onSelectAccount() {},
         onSwitchAccount() {}, onToggleCollapse() {}, onToggleShowAs() {},
       }))));
+  const macTabs = multiAccount({}, payload.primary, 'macos');
+  assert.deepEqual(macTabs.match(/aria-keyshortcuts="[^"]*"/g), ['aria-keyshortcuts="Meta+1"', 'aria-keyshortcuts="Meta+2"']);
+  assert.doesNotMatch(multiAccount({}, payload.primary, 'windows'), /aria-keyshortcuts/);
   const tabs = multiAccount();
   // One provider tab per provider, not one per account: Claude and Z.AI.
   assert.equal((tabs.match(/class="native-tab"/g) || []).length, 2);
@@ -543,6 +546,7 @@ try {
   assert.match(iconButtonTag(topBar({ onReset() {}, resetArmed: true, resetLabel: 'Reset All Customization', onDetect() {} }), 'Click again to confirm')[0], /data-armed=""/);
   // The wiring (static): App offers Detect only on the Classic Customize screen.
   const appSource = await readFile(new URL('./src/App.tsx', import.meta.url), 'utf8');
+  assert.match(appSource, /shortcutsEnabled=\{!locked\}/);
   assert.match(appSource, /onDetect=\{screen === "customize" && !native \?/);
   // The single provider list: an enabled row that still needs its credential
   // keeps the hint off the row's text — it rides an alert icon beside the name

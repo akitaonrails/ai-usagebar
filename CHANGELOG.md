@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- On macOS, with the popover focused, Cmd+, opens Settings and Cmd+1 to Cmd+9
+  select the Nth provider tab of the Native dashboard. The Options menu and the
+  tab tooltips show the keys. A Global Shortcut set to the same keys wins.
+
 ### Fixed
 
 - The legacy macOS menu bar honors scalar config preferences, including

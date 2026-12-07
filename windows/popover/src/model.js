@@ -2521,6 +2521,43 @@ export function displayShortcut(value, os) {
     .join("+");
 }
 
+// The macOS popover's own chords: Cmd+, opens Settings and Cmd+1..9 pick a tab
+// (a zero-based index). Command alone, so Ctrl, Option or Shift is a different
+// chord. Digits match `code` so they survive other layouts (AZERTY's `&` is
+// Digit1); the comma matches `key`, because its position moves between layouts.
+export function popoverShortcut(event, os) {
+  if (os !== "macos" || !event) return null;
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return null;
+  if (event.isComposing || event.repeat) return null;
+  // Navigating away from a focused editor can discard an unsaved value.
+  const active = event.target;
+  if (active?.isContentEditable ||
+      active?.closest?.('input, textarea, select, [role="textbox"], [role="combobox"]')) return null;
+  if (event.key === ",") return "settings";
+  const digit = /^Digit([1-9])$/.exec(event.code || "");
+  return digit ? Number(digit[1]) - 1 : null;
+}
+
+// The digit that selects the tab at `index`; only ⌘1 to ⌘9 exist, and only on macOS.
+export function tabShortcutDigit(index, os) {
+  return os === "macos" && index >= 0 && index <= 8 ? String(index + 1) : "";
+}
+
+// Open Radix surfaces (and the shortcut recorder) own the keyboard; a hover
+// tooltip is deliberately absent, since it never takes keys.
+export const SHORTCUT_BLOCKERS = [
+  '[data-slot="popover-content"][data-state="open"]',
+  '[data-slot="dropdown-menu-content"][data-state="open"]',
+  '[data-slot="dropdown-menu-sub-content"][data-state="open"]',
+  '[data-slot="select-content"][data-state="open"]',
+  '[data-slot="dialog-content"][data-state="open"]',
+  "[data-recording]",
+].join(", ");
+
+export function shortcutBlocked(root) {
+  return !!root.querySelector(SHORTCUT_BLOCKERS);
+}
+
 // Collapses "system" into the scheme the OS currently prefers.
 export function resolvedTheme(theme) {
   const value = normalizeTheme(theme);
