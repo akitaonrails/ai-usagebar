@@ -578,10 +578,9 @@ For each API-key vendor, ai-usagebar checks in this order:
 - SuperGrok credentials stay inside Grok Build. ai-usagebar reads the login's
   `key` from `auth.json` and uses it in the outgoing `Authorization` headers
   of the billing request and the remaining-resets RPC; it never copies,
-  caches, refreshes, or writes that key back. When the file holds more than
-  one login, only the `https://auth.x.ai` entry is used, so a `cursor::session`
-  entry written alongside it is never sent to the billing host. Auth/config
-  files are also hashed as opaque bytes to separate caches between logins.
+  caches, refreshes, or writes that key back. The direct requests use only a
+  current first-party Grok Build login, not other entries in the same file.
+  Auth/config files are hashed as opaque bytes to separate caches between logins.
 - Cursor's `state.vscdb` and `cursor-agent` fallback `auth.json` are read-only.
 - Antigravity's keyring entry and CLI OAuth file are read-only. A refreshed
   access token goes to `antigravity/oauth.json` in the cache dir (mode `600` on
