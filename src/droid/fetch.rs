@@ -132,9 +132,9 @@ async fn fetch_snapshot_with(
         });
     }
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, &credentials.fingerprint)
-    {
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_cache_at(bytes, &credentials.fingerprint)
+    })? {
         return Ok(outcome);
     }
 
@@ -212,11 +212,6 @@ fn error_to_pair(error: &AppError) -> (u16, String) {
         AppError::Credentials(message) => (0, message.clone()),
         _ => (0, "Droid limits request failed; details suppressed".into()),
     }
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, fingerprint: &str) -> Result<FetchOutcome> {
-    let snapshot = parse_cache_at(bytes, fingerprint)?;
-    Ok(crate::outcome::Outcome::cached(snapshot, cache, false))
 }
 
 fn snapshot_to_cache(snapshot: &DroidSnapshot, fingerprint: &str) -> serde_json::Value {
@@ -633,6 +628,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_changed_login_429_honors_the_existing_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let limited = request_mock(&mut server)
+            .with_status(429)
+            .expect(1)
+            .create_async()
+            .await;
+        let (_dir, cache) = cache_fixture();
+        let old_account = crate::cache::fingerprint_of("previous-organization");
+        let old_payload =
+            serde_json::to_vec(&snapshot_to_cache(&snapshot(), &old_account)).unwrap();
+        cache.write_payload(&old_payload).unwrap();
+        let client = safe_client();
+        let credentials = credentials();
+        let endpoints = Endpoints { base: server.url() };
+        let ttl = Duration::from_secs(60);
+
+        let first = fetch_snapshot_with(&client, &credentials, &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(matches!(first, AppError::Http { status: 429, .. }));
+        assert!(cache.backoff_remaining().is_some());
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        let diagnostic = std::fs::read(cache.last_error_path()).unwrap();
+
+        // The new login cannot use the old payload, but its next poll must
+        // still honor the 429 instead of making and re-arming another request.
+        let second = fetch_snapshot_with(&client, &credentials, &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(matches!(second, AppError::Http { status: 429, .. }));
+        limited.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), old_payload);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+        assert_eq!(std::fs::read(cache.last_error_path()).unwrap(), diagnostic);
+
+        // Expiring the marker restores the normal refetch for the new login.
+        std::fs::write(cache.retry_after_path(), "0").unwrap();
+        limited.remove_async().await;
+        let refreshed = request_mock(&mut server)
+            .with_status(200)
+            .with_body(response_body())
+            .expect(1)
+            .create_async()
+            .await;
+        let outcome = fetch_snapshot_with(&client, &credentials, &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        refreshed.assert_async().await;
+        assert!(!outcome.stale);
+        assert_eq!(outcome.snapshot.session.unwrap().utilization_pct, 42);
+        assert!(cache.backoff_remaining().is_none());
+    }
+
+    #[tokio::test]
     async fn a_429_arms_the_backoff_and_the_next_refresh_stays_off_the_wire() {
         let credentials = credentials();
         let mut server = mockito::Server::new_async().await;
@@ -714,6 +764,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(first.snapshot, snapshot());
+        assert!(first.stale);
+        assert_eq!(
+            first.last_error.as_ref().map(|(status, _)| *status),
+            Some(429)
+        );
         let second = fetch_snapshot_with(
             &safe_client(),
             &credentials,
@@ -724,6 +779,11 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(second.snapshot, snapshot());
+        assert!(second.stale);
+        assert_eq!(
+            second.last_error.as_ref().map(|(status, _)| *status),
+            Some(429)
+        );
         request.assert_async().await;
     }
 

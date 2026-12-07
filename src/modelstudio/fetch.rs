@@ -78,9 +78,9 @@ pub async fn fetch_snapshot_with(
 
     // The cache is scoped to the login: a re-login must not keep serving the
     // previous session's figures.
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &creds.fingerprint)
-    {
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_cache_at(bytes, &creds.fingerprint)
+    })? {
         return Ok(outcome);
     }
 
@@ -130,16 +130,6 @@ fn error_to_pair(e: &AppError) -> Option<(u16, String)> {
         AppError::Credentials(msg) => Some((0, msg.clone())),
         e => Some((0, e.to_string())),
     }
-}
-
-fn reuse_cache(
-    bytes: &[u8],
-    cache: &Cache,
-    stale: bool,
-    fingerprint: &str,
-) -> Result<FetchOutcome> {
-    let snap = parse_cache_at(bytes, fingerprint)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 async fn usage_call(
@@ -627,6 +617,43 @@ mod tests {
             42,
             "refetched, not 99"
         );
+    }
+
+    #[tokio::test]
+    async fn a_changed_login_429_honors_the_existing_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let creds = creds(ConsoleRegion::CnBeijing, ConsoleSite::Domestic);
+        let request = gateway_mock(&mut server, &creds)
+            .expect(0)
+            .create_async()
+            .await;
+        let (_dir, cache) = cache_fixture();
+        let prior = ModelStudioSnapshot {
+            session: Some(UsageWindow {
+                utilization_pct: 99,
+                resets_at: None,
+                window_duration: FIVE_HOUR_WINDOW,
+            }),
+            weekly: None,
+            monthly: None,
+        };
+        let bytes = serde_json::to_vec(&snap_to_json(&prior, "previous-login")).unwrap();
+        cache.write_payload(&bytes).unwrap();
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        let result = fetch_snapshot_with(
+            &reqwest::Client::new(),
+            &creds,
+            &cache,
+            &Endpoints { base: server.url() },
+            Duration::from_secs(60),
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Http { status: 429, .. })));
+        request.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), bytes);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
     }
 
     #[tokio::test]

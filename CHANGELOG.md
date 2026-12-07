@@ -21,6 +21,10 @@
   Build's documented older login record. If neither first-party record is
   available, ai-usagebar still tries the CLI's billing extension (#735).
 
+- Droid, Grok Bot and Model Studio honor rate limits when the cached reading
+  belongs to a previous login. Polls no longer extend the 429 cooldown after
+  switching accounts; usable readings still appear as stale.
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed
