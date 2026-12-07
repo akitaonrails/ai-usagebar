@@ -343,6 +343,11 @@ restart. It re-arms across an editor's atomic save, and a half-written file
 mid-edit is ignored (the running config is kept until the file parses again).
 The TUI does the same, polling the file every couple of seconds.
 
+The legacy menu bar's preference readers accept LF and CRLF line endings and
+comments after section headers, such as `[openai] # Work accounts`.
+These do not change whether `show_default_account = false` hides the unnamed
+account when named accounts are configured.
+
 ## How it works
 
 Runs `ai-usagebar --vendor <v> --format '{plan};;{session_pct};;…'`, parses the
