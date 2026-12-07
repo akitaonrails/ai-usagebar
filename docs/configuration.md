@@ -553,6 +553,13 @@ the currency that vendor already reports:
 display_limit = 200        # you topped up $200 and want to watch it burn down
 ```
 
+For DeepSeek, set `DEEPSEEK_CURRENCY=CNY` or `USD` in the environment that
+launches the tray, TUI, or widget to select that balance for all accounts.
+An explicit currency must be present in the API response; it is not converted
+or replaced by the other currency. Leave the variable unset to keep the
+USD-first default with CNY as a fallback. Specify `display_limit` in the
+units of the selected balance.
+
 It must be finite and greater than zero; anything else fails at load with the
 offending section named. There is no default and no built-in figure: leave it
 out and nothing changes.

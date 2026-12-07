@@ -19,6 +19,39 @@ pub struct BalanceInfo {
     pub topped_up_balance: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CurrencyPreference {
+    #[default]
+    Auto,
+    Usd,
+    Cny,
+}
+
+impl CurrencyPreference {
+    pub(super) fn from_env() -> Result<Self> {
+        Self::from_env_value(std::env::var("DEEPSEEK_CURRENCY").as_deref())
+    }
+
+    fn from_env_value(value: std::result::Result<&str, &std::env::VarError>) -> Result<Self> {
+        match value {
+            Err(std::env::VarError::NotPresent) => Ok(Self::Auto),
+            Ok(value) if value.trim().eq_ignore_ascii_case("usd") => Ok(Self::Usd),
+            Ok(value) if value.trim().eq_ignore_ascii_case("cny") => Ok(Self::Cny),
+            _ => Err(AppError::Other(
+                "DEEPSEEK_CURRENCY must be USD or CNY, or be unset".into(),
+            )),
+        }
+    }
+
+    pub(super) fn selected(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Usd => Some("USD"),
+            Self::Cny => Some("CNY"),
+        }
+    }
+}
+
 impl BalanceResponse {
     /// Project the wire response into the canonical snapshot.
     ///
@@ -26,6 +59,13 @@ impl BalanceResponse {
     /// deserialize into a confident $0.00 that then overwrote a good cache.
     /// Drift must surface as a schema error instead.
     pub fn into_snapshot(self) -> Result<DeepseekSnapshot> {
+        self.into_snapshot_for(CurrencyPreference::Auto)
+    }
+
+    pub(super) fn into_snapshot_for(
+        self,
+        preference: CurrencyPreference,
+    ) -> Result<DeepseekSnapshot> {
         // The documented endpoint reports USD and/or CNY. Rendering an unknown
         // currency through the USD-scale balance UI would attach meaning and
         // severity thresholds we cannot justify, so do not select one merely
@@ -40,7 +80,15 @@ impl BalanceResponse {
             }
             Ok(first)
         }
-        let info = unique(&self.balance_infos, "USD")?
+        let info =
+            if let Some(wanted) = preference.selected() {
+                unique(&self.balance_infos, wanted)?.ok_or_else(|| {
+                    AppError::Schema(format!(
+                        "deepseek: response had no {wanted} balance (DEEPSEEK_CURRENCY)"
+                    ))
+                })?
+            } else {
+                unique(&self.balance_infos, "USD")?
             .or(unique(&self.balance_infos, "CNY")?)
             .ok_or_else(|| {
                 let currencies = self
@@ -54,7 +102,8 @@ impl BalanceResponse {
                 } else {
                     format!("deepseek: response carried no USD or CNY balance (saw {currencies})")
                 })
-            })?;
+            })?
+            };
 
         Ok(DeepseekSnapshot {
             is_available: self.is_available,
@@ -96,6 +145,12 @@ mod tests {
             ]
         }"#;
         let r: BalanceResponse = serde_json::from_str(raw).unwrap();
+        let cny = r
+            .clone()
+            .into_snapshot_for(CurrencyPreference::Cny)
+            .unwrap();
+        assert_eq!(cny.currency, "CNY");
+        assert!((cny.balance - 10.00).abs() < 1e-9);
         let snap = r.into_snapshot().unwrap();
         assert!(snap.is_available);
         assert_eq!(snap.currency, "USD");
@@ -111,9 +166,23 @@ mod tests {
             ]
         }"#;
         let r: BalanceResponse = serde_json::from_str(raw).unwrap();
+        assert!(matches!(
+            r.clone().into_snapshot_for(CurrencyPreference::Usd),
+            Err(AppError::Schema(message)) if message.contains("no USD balance")
+        ));
         let snap = r.into_snapshot().unwrap();
         assert_eq!(snap.currency, "CNY");
         assert!((snap.balance - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn validates_the_currency_override_without_ambient_environment() {
+        use CurrencyPreference::{Auto, Cny, Usd};
+        let parse = CurrencyPreference::from_env_value;
+        assert_eq!(parse(Ok("USD")).unwrap(), Usd);
+        assert_eq!(parse(Ok(" cny ")).unwrap(), Cny);
+        assert_eq!(parse(Err(&std::env::VarError::NotPresent)).unwrap(), Auto);
+        assert!(parse(Ok("EUR")).is_err());
     }
 
     /// The legitimate zero: a drained account still renders, it is not an error.

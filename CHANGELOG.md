@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- Set `DEEPSEEK_CURRENCY=CNY` or `USD` to choose the DeepSeek balance
+  currency explicitly. When unset, DeepSeek still prefers USD and falls
+  back to CNY (#740).
+
 ## [1.57.2] — 2026-12-04
 
 ### Fixed

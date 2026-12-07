@@ -1202,7 +1202,14 @@ async fn deepseek_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
     let endpoints = deepseek::fetch::Endpoints::default();
     let outcome = match fetch_api_keyed(
         async {
-            deepseek::fetch_snapshot(&client, &api_key, &cache, &endpoints, DEFAULT_TTL).await
+            deepseek::fetch::fetch_configured_snapshot(
+                &client,
+                &api_key,
+                &cache,
+                &endpoints,
+                DEFAULT_TTL,
+            )
+            .await
         },
         &api_key,
     )

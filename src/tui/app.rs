@@ -890,9 +890,11 @@ async fn build_outcome(
             let endpoints = crate::deepseek::fetch::Endpoints::default();
             let outcome = fetch_api_keyed(
                 async {
-                    crate::deepseek::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
-                        .await
-                        .map(Into::into)
+                    crate::deepseek::fetch::fetch_configured_snapshot(
+                        client, &api_key, &cache, &endpoints, ttl,
+                    )
+                    .await
+                    .map(Into::into)
                 },
                 &api_key,
             )
