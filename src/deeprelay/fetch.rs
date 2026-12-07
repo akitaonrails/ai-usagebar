@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::DeepRelaySnapshot;
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -39,31 +39,34 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key, endpoints);
     let parse_cache = |bytes: &[u8]| -> Result<DeepRelaySnapshot> {
-        let payload: CachedPayload = serde_json::from_slice(bytes)
+        let cached: serde_json::Value = serde_json::from_slice(bytes)
+            .map_err(|_| AppError::Schema("DeepRelay billing cache is invalid".into()))?;
+        // A payload written under another key, or before the key was
+        // recorded, can be another account's plan and wallet.
+        if cached["target"].as_str() != Some(target.as_str()) {
+            return Err(AppError::Schema(
+                "DeepRelay billing cache belongs to a different key; refetching".into(),
+            ));
+        }
+        let payload: CachedPayload = serde_json::from_value(cached["billing"].clone())
             .map_err(|_| AppError::Schema("DeepRelay billing cache is invalid".into()))?;
         payload.snapshot()
     };
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(snapshot) = parse_cache(&bytes)
+    // An unparseable cache, or one written before the key was recorded, still
+    // must not bypass an active 429 backoff.
+    if let Some(outcome) =
+        crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| parse_cache(bytes))?
     {
-        return Ok(crate::outcome::Outcome::cached(snapshot, cache, false));
-    }
-    // An unparseable cache still must not bypass an active 429 backoff.
-    if let Some(remaining) = cache.backoff_remaining() {
-        return Err(AppError::Http {
-            status: 429,
-            body: format!(
-                "rate limited; next attempt in {}",
-                crate::cache::human_backoff(remaining)
-            ),
-        });
+        return Ok(outcome);
     }
 
     match request(client, api_key, endpoints).await {
         Ok((payload, snapshot)) => {
-            cache.write_payload(&serde_json::to_vec(&payload)?)?;
+            let cached = serde_json::json!({ "target": target, "billing": payload });
+            cache.write_payload(&serde_json::to_vec(&cached)?)?;
             Ok(crate::outcome::Outcome::fresh(snapshot))
         }
         Err(error) if error.is_transient() => {
@@ -79,6 +82,14 @@ pub async fn fetch_snapshot(
             crate::outcome::fallback(cache, Some(diagnostic), error, parse_cache)
         }
     }
+}
+
+/// Identity of the key the cached plan and wallet were read with. Replacing
+/// the key can select another account, so a payload is reused, fresh or as a
+/// stale fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.subscription, &endpoints.balance])
 }
 
 /// The wallet is only worth a second request when it can change what the user
@@ -194,16 +205,25 @@ mod tests {
 
     const SUBSCRIPTION: &str = include_str!("../../tests/fixtures/deeprelay/subscription.json");
 
-    /// The cache holds the subscription *and* the wallet, so a seeded cache is
-    /// the wrapped shape, not the bare response.
-    fn cached_body() -> Vec<u8> {
-        format!(r#"{{"subscription":{SUBSCRIPTION}}}"#).into_bytes()
+    /// The cache holds the subscription *and* the wallet under the key's
+    /// target, so a seeded cache is the wrapped shape, not the bare response.
+    fn cached_body(endpoints: &Endpoints) -> Vec<u8> {
+        let billing = format!(r#"{{"subscription":{SUBSCRIPTION}}}"#);
+        cached_for("drl-test", &billing, endpoints)
     }
     const BALANCE: &str = r#"{"balance_cents":1234,"auto_pay_enabled":false,"auto_pay_threshold_cents":0,"auto_pay_amount_cents":0,"burn_cents_per_hour":0}"#;
     const PAYG_SUBSCRIPTION: &str = r#"{"subscribed":false,"plan":null,"quota":null,"usage":null}"#;
 
-    fn cached_payg_body() -> Vec<u8> {
-        format!(r#"{{"subscription":{PAYG_SUBSCRIPTION},"balance":{BALANCE}}}"#).into_bytes()
+    fn cached_payg_body(endpoints: &Endpoints) -> Vec<u8> {
+        let billing = format!(r#"{{"subscription":{PAYG_SUBSCRIPTION},"balance":{BALANCE}}}"#);
+        cached_for("drl-test", &billing, endpoints)
+    }
+
+    fn cached_for(key: &str, billing: &str, endpoints: &Endpoints) -> Vec<u8> {
+        let billing: serde_json::Value = serde_json::from_str(billing).unwrap();
+        let payload =
+            serde_json::json!({ "target": target_key(key, endpoints), "billing": billing });
+        serde_json::to_vec(&payload).unwrap()
     }
 
     fn endpoints(server: &mockito::Server) -> Endpoints {
@@ -345,13 +365,13 @@ mod tests {
                     .expect(1)
                     .create_async()
                     .await;
+                let endpoints = endpoints(&server);
                 let (_dir, cache) = cache();
-                let cached = cached_payg_body();
+                let cached = cached_payg_body(&endpoints);
                 if warm_cache {
                     cache.write_payload(&cached).unwrap();
                 }
                 let client = reqwest::Client::new();
-                let endpoints = endpoints(&server);
 
                 let result =
                     fetch_snapshot(&client, "drl-test", &cache, &endpoints, Duration::ZERO).await;
@@ -373,7 +393,12 @@ mod tests {
                             AppError::Http { status, .. } if status == error_code
                         ) || matches!(error, AppError::Schema(_)) && error_code == 0
                     );
-                    assert!(!cache.payload_path().exists());
+                    // Only the key's ownership marker is on disk.
+                    let marker = cache.maybe_payload().unwrap().unwrap();
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&marker).unwrap(),
+                        serde_json::json!({ "target": target_key("drl-test", &endpoints) })
+                    );
                 }
                 assert!(cache.is_stale());
                 assert_eq!(
@@ -427,7 +452,7 @@ mod tests {
         let mut endpoints = endpoints(&server);
         endpoints.balance = format!("http://{unavailable}/billing/balance");
         let (_dir, cache) = cache();
-        let cached = cached_payg_body();
+        let cached = cached_payg_body(&endpoints);
         cache.write_payload(&cached).unwrap();
 
         let outcome = fetch_snapshot(
@@ -467,15 +492,16 @@ mod tests {
             .with_body(r#"{"detail":"wallet key canary","code":"unauthenticated"}"#)
             .create_async()
             .await;
+        let endpoints = endpoints(&server);
         let (_dir, cache) = cache();
-        let cached = cached_payg_body();
+        let cached = cached_payg_body(&endpoints);
         cache.write_payload(&cached).unwrap();
 
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
             "drl-test",
             &cache,
-            &endpoints(&server),
+            &endpoints,
             Duration::ZERO,
         )
         .await
@@ -508,9 +534,11 @@ mod tests {
                 .expect(expected_requests)
                 .create_async()
                 .await;
+            let endpoints = endpoints(&server);
             let (_dir, cache) = cache();
-            let incomplete = format!(r#"{{"subscription":{PAYG_SUBSCRIPTION}}}"#);
-            cache.write_payload(incomplete.as_bytes()).unwrap();
+            let billing = format!(r#"{{"subscription":{PAYG_SUBSCRIPTION}}}"#);
+            let incomplete = cached_for("drl-test", &billing, &endpoints);
+            cache.write_payload(&incomplete).unwrap();
             let deadline = backed_off.then(|| {
                 cache.write_last_error(429, "rate limited");
                 std::fs::read(cache.retry_after_path()).unwrap()
@@ -520,7 +548,7 @@ mod tests {
                 &reqwest::Client::new(),
                 "drl-test",
                 &cache,
-                &endpoints(&server),
+                &endpoints,
                 Duration::from_secs(60),
             )
             .await;
@@ -528,10 +556,7 @@ mod tests {
             if let Some(deadline) = deadline {
                 assert!(matches!(result, Err(AppError::Http { status: 429, .. })));
                 assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
-                assert_eq!(
-                    std::fs::read(cache.payload_path()).unwrap(),
-                    incomplete.as_bytes()
-                );
+                assert_eq!(std::fs::read(cache.payload_path()).unwrap(), incomplete);
             } else {
                 let outcome = result.unwrap();
                 assert_eq!(outcome.snapshot.balance_usd, Some(12.34));
@@ -551,14 +576,15 @@ mod tests {
             .expect(0)
             .create_async()
             .await;
+        let endpoints = endpoints(&server);
         let (_dir, cache) = cache();
-        cache.write_payload(&cached_body()).unwrap();
+        cache.write_payload(&cached_body(&endpoints)).unwrap();
 
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
             "drl-test",
             &cache,
-            &endpoints(&server),
+            &endpoints,
             Duration::from_secs(60),
         )
         .await
@@ -632,14 +658,15 @@ mod tests {
             .with_body(r#"{"detail":"bad key canary","code":"unauthenticated"}"#)
             .create_async()
             .await;
+        let endpoints = endpoints(&server);
         let (_dir, cache) = cache();
-        cache.write_payload(&cached_body()).unwrap();
+        cache.write_payload(&cached_body(&endpoints)).unwrap();
 
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
             "drl-test",
             &cache,
-            &endpoints(&server),
+            &endpoints,
             Duration::ZERO,
         )
         .await
@@ -676,5 +703,71 @@ mod tests {
             AppError::Http { status: 429, body } if body.contains("next attempt in")
         ));
         request.assert_async().await;
+    }
+
+    /// Replacing the key can select another DeepRelay account. Inside the TTL
+    /// the new key is still asked for its own plan and wallet, and a refused
+    /// key gets its own error, not the previous key's plan as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_plan() {
+        let mut server = mockito::Server::new_async().await;
+        let old = server
+            .mock("GET", "/billing/subscription")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(SUBSCRIPTION)
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/billing/subscription")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(PAYG_SUBSCRIPTION)
+            .expect(1)
+            .create_async()
+            .await;
+        let new_wallet = server
+            .mock("GET", "/billing/balance")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(BALANCE)
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/billing/subscription")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_dir, cache) = cache();
+        let client = reqwest::Client::new();
+        let endpoints = endpoints(&server);
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.plan, "Plus");
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.plan, "Pay as you go");
+        assert_eq!(replaced.snapshot.balance_usd, Some(12.34));
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        new_wallet.assert_async().await;
+        refused.assert_async().await;
     }
 }

@@ -6,11 +6,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{Cache, acquire_lock_async, human_backoff};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::countdown;
 use crate::error::{AppError, Result};
 use crate::format::{clamp_pct, placeholders, substitute, updated_at_hm, usd};
-use crate::outcome::{Outcome, fallback};
+use crate::outcome::{Outcome, fallback, fresh_scoped};
 use crate::pango::{balance_severity, color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
 use crate::tooltip::{Line, render_bordered};
@@ -170,8 +170,17 @@ fn daily_window(used: f64, limit: f64, reset: DateTime<Utc>, free_core: bool) ->
     })
 }
 
-fn parse_cache(bytes: &[u8]) -> Result<Snapshot> {
-    let snapshot: Snapshot = serde_json::from_slice(bytes)
+fn parse_cache(bytes: &[u8], target: &str) -> Result<Snapshot> {
+    let cached: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| AppError::Schema("Experiential Labs cache is invalid".into()))?;
+    // A payload written under another key, or before the key was recorded,
+    // can be another account's wallet.
+    if cached["target"].as_str() != Some(target) {
+        return Err(AppError::Schema(
+            "Experiential Labs cache belongs to a different key; refetching".into(),
+        ));
+    }
+    let snapshot: Snapshot = serde_json::from_value(cached["snapshot"].clone())
         .map_err(|_| AppError::Schema("Experiential Labs cache is invalid".into()))?;
     finite_amount("Experiential Labs", "wallet balance", snapshot.balance_usd)?;
     if snapshot.daily.is_some_and(|daily| {
@@ -213,16 +222,10 @@ async fn fetch_snapshot_at(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-    if let Some(bytes) = cache.fresh_payload(ttl)?
-        && let Ok(snapshot) = parse_cache(&bytes)
-    {
-        return Ok(Outcome::cached(snapshot.current(now), cache, false));
-    }
-    if let Some(remaining) = cache.backoff_remaining() {
-        return Err(AppError::Http {
-            status: 429,
-            body: format!("rate limited; next attempt in {}", human_backoff(remaining)),
-        });
+    let target = target_key(key, endpoint);
+    let cached = |bytes: &[u8]| parse_cache(bytes, &target).map(|snap| snap.current(now));
+    if let Some(outcome) = fresh_scoped(cache, &target, ttl, |bytes, _| cached(bytes))? {
+        return Ok(outcome);
     }
 
     let request = async {
@@ -249,11 +252,11 @@ async fn fetch_snapshot_at(
             ))
         });
 
-    let cached = |bytes: &[u8]| parse_cache(bytes).map(|snapshot| snapshot.current(now));
     match result {
         Ok(snapshot) => {
             // The normalized payload omits response strings and unrelated fields.
-            cache.write_payload(&serde_json::to_vec(&snapshot)?)?;
+            let payload = serde_json::json!({ "target": target, "snapshot": snapshot });
+            cache.write_payload(&serde_json::to_vec(&payload)?)?;
             Ok(Outcome::fresh(snapshot.current(now)))
         }
         Err(error) if error.is_transient() => fallback(cache, None, error, cached),
@@ -267,6 +270,14 @@ async fn fetch_snapshot_at(
             fallback(cache, Some(diagnostic), error, cached)
         }
     }
+}
+
+/// Identity of the key the cached wallet was read with. Replacing the key can
+/// select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(key: &str, endpoint: &str) -> String {
+    scoped_target(&[key, endpoint])
 }
 
 fn build_placeholders(snap: &Snapshot, now: DateTime<Utc>) -> HashMap<&'static str, String> {
@@ -529,5 +540,62 @@ mod tests {
             (401, crate::error::AUTH_FAILURE_MESSAGE.into())
         );
         unauthorized.assert_async().await;
+    }
+
+    /// Replacing the key can select another Experiential Labs account. Inside
+    /// the TTL the new key is still asked for its own wallet, and a refused key
+    /// gets its own error, not the previous key's wallet as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_wallet() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::at(dir.path().join("explabs"));
+        let mut server = mockito::Server::new_async().await;
+        let endpoint = format!("{}/api/v1/credits", server.url());
+        let client = crate::widget::run::http_client().unwrap();
+        let old = server
+            .mock("GET", "/api/v1/credits")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(PRO)
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/api/v1/credits")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(FREE)
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/api/v1/credits")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot_at(&client, "old-key", &cache, ttl, &endpoint, now())
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.balance_usd, 32.5);
+
+        let replaced = fetch_snapshot_at(&client, "new-key", &cache, ttl, &endpoint, now())
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.balance_usd, -2.0);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot_at(&client, "refused-key", &cache, ttl, &endpoint, now())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
     }
 }

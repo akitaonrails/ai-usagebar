@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::SyntheticSnapshot;
 use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
@@ -36,33 +36,36 @@ pub async fn fetch_snapshot(
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
+    let target = target_key(api_key, endpoints);
     let parse_cache = |bytes: &[u8]| -> Result<SyntheticSnapshot> {
-        let response: Response = serde_json::from_slice(bytes)
+        let cached: serde_json::Value = serde_json::from_slice(bytes)
+            .map_err(|_| AppError::Schema("Synthetic quota cache is invalid".into()))?;
+        // A payload written under another key, or before the key was
+        // recorded, can be another account's quota.
+        if cached["target"].as_str() != Some(target.as_str()) {
+            return Err(AppError::Schema(
+                "Synthetic quota cache belongs to a different key; refetching".into(),
+            ));
+        }
+        let response: Response = serde_json::from_value(cached["response"].clone())
             .map_err(|_| AppError::Schema("Synthetic quota cache is invalid".into()))?;
         Ok(named(response.snapshot()?, plan_tier))
     };
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(snapshot) = parse_cache(&bytes)
+    // A cache written before the weekly-only quota change, or before the key
+    // was recorded, is not this key's reading, but rejecting it must not
+    // bypass an active backoff: the preflight keeps usable weekly figures and
+    // otherwise waits before refetching.
+    if let Some(outcome) =
+        crate::outcome::fresh_scoped(cache, &target, cache_ttl, |bytes, _| parse_cache(bytes))?
     {
-        return Ok(crate::outcome::Outcome::cached(snapshot, cache, false));
-    }
-    // A cache written before the weekly-only quota change is incompatible
-    // with this parser, but rejecting it must not bypass an active backoff.
-    // Keep usable weekly figures above; otherwise wait before refetching.
-    if let Some(remaining) = cache.backoff_remaining() {
-        return Err(AppError::Http {
-            status: 429,
-            body: format!(
-                "rate limited; next attempt in {}",
-                crate::cache::human_backoff(remaining)
-            ),
-        });
+        return Ok(outcome);
     }
 
     match request(client, api_key, endpoints).await {
         Ok((response, snapshot)) => {
-            cache.write_payload(&serde_json::to_vec(&response)?)?;
+            let payload = serde_json::json!({ "target": target, "response": response });
+            cache.write_payload(&serde_json::to_vec(&payload)?)?;
             Ok(crate::outcome::Outcome::fresh(named(snapshot, plan_tier)))
         }
         Err(error) if error.is_transient() => {
@@ -78,6 +81,14 @@ pub async fn fetch_snapshot(
             crate::outcome::fallback(cache, Some(diagnostic), error, parse_cache)
         }
     }
+}
+
+/// Identity of the key the cached quota was read with. Replacing the key can
+/// select another account, so a payload is reused, fresh or as a stale
+/// fallback, only under the key that wrote it. The cache stores a
+/// fingerprint, never the key.
+fn target_key(api_key: &str, endpoints: &Endpoints) -> String {
+    scoped_target(&[api_key, &endpoints.quotas])
 }
 
 /// Attach the configured plan tier label to a parsed wire snapshot.
@@ -126,6 +137,13 @@ mod tests {
     }
 
     const PLAN_BODY: &str = r#"{"planWeeklyLimit":{"nextRegenAt":"2026-11-01T00:00:00Z","percentRemaining":80,"nextRegenPercent":2}}"#;
+
+    fn cached_for(key: &str, body: &str, endpoints: &Endpoints) -> Vec<u8> {
+        let response: serde_json::Value = serde_json::from_str(body).unwrap();
+        let payload =
+            serde_json::json!({ "target": target_key(key, endpoints), "response": response });
+        serde_json::to_vec(&payload).unwrap()
+    }
 
     #[tokio::test]
     async fn legacy_cache_respects_backoff_and_refetches_after_expiry() {
@@ -197,17 +215,20 @@ mod tests {
             .expect(0)
             .create_async()
             .await;
+        let endpoints = Endpoints {
+            quotas: format!("{}/v2/quotas", server.url()),
+        };
         let (_dir, cache) = cache();
-        cache.write_payload(PLAN_BODY.as_bytes()).unwrap();
+        cache
+            .write_payload(&cached_for("syn-test", PLAN_BODY, &endpoints))
+            .unwrap();
         let diagnostic = cache.write_last_error(429, "rate limited");
 
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
             "syn-test",
             &cache,
-            &Endpoints {
-                quotas: format!("{}/v2/quotas", server.url()),
-            },
+            &endpoints,
             Duration::from_secs(60),
             Some("Standard"),
         )
@@ -292,17 +313,18 @@ mod tests {
                 .with_body(body)
                 .create_async()
                 .await;
+            let endpoints = Endpoints {
+                quotas: format!("{}/v2/quotas", server.url()),
+            };
             let (_dir, cache) = cache();
-            let good = PLAN_BODY.as_bytes();
-            cache.write_payload(good).unwrap();
+            let good = cached_for("syn-test", PLAN_BODY, &endpoints);
+            cache.write_payload(&good).unwrap();
 
             let outcome = fetch_snapshot(
                 &reqwest::Client::new(),
                 "syn-test",
                 &cache,
-                &Endpoints {
-                    quotas: format!("{}/v2/quotas", server.url()),
-                },
+                &endpoints,
                 Duration::ZERO,
                 None,
             )
@@ -330,15 +352,16 @@ mod tests {
             .with_body(INVALID_QUOTAS[0])
             .create_async()
             .await;
+        let endpoints = Endpoints {
+            quotas: format!("{}/v2/quotas", server.url()),
+        };
         let (_dir, cache) = cache();
 
         let error = fetch_snapshot(
             &reqwest::Client::new(),
             "syn-test",
             &cache,
-            &Endpoints {
-                quotas: format!("{}/v2/quotas", server.url()),
-            },
+            &endpoints,
             Duration::ZERO,
             None,
         )
@@ -346,7 +369,12 @@ mod tests {
         .unwrap_err();
 
         assert!(matches!(error, AppError::Schema(_)));
-        assert!(!cache.payload_path().exists());
+        // Only the key's ownership marker is on disk, never the invalid body.
+        let marker = cache.maybe_payload().unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&marker).unwrap(),
+            serde_json::json!({ "target": target_key("syn-test", &endpoints) })
+        );
         assert!(cache.is_stale());
         assert_eq!(cache.read_last_error(), Some((0, error.to_string())));
         request.assert_async().await;
@@ -361,19 +389,18 @@ mod tests {
             .with_body("secret@example.test credential=canary")
             .create_async()
             .await;
+        let endpoints = Endpoints {
+            quotas: format!("{}/v2/quotas", server.url()),
+        };
         let (_dir, cache) = cache();
         cache
-            .write_payload(
-                br#"{"planWeeklyLimit":{"nextRegenAt":"2026-11-01T00:00:00Z","percentRemaining":90,"nextRegenPercent":2}}"#,
-            )
+            .write_payload(&cached_for("syn-test", PLAN_BODY, &endpoints))
             .unwrap();
         let outcome = fetch_snapshot(
             &reqwest::Client::new(),
             "syn-test",
             &cache,
-            &Endpoints {
-                quotas: format!("{}/v2/quotas", server.url()),
-            },
+            &endpoints,
             Duration::ZERO,
             None,
         )
@@ -383,5 +410,74 @@ mod tests {
         let (_, message) = outcome.last_error.unwrap();
         assert_eq!(message, crate::error::AUTH_FAILURE_MESSAGE);
         assert!(!message.contains("canary"));
+    }
+
+    /// Replacing the key can select another Synthetic account. Inside the TTL
+    /// the new key is still asked for its own quota, and a refused key gets
+    /// its own error, not the previous key's quota as a stale reading.
+    #[tokio::test]
+    async fn a_replaced_key_never_reuses_the_previous_keys_quota() {
+        let mut server = mockito::Server::new_async().await;
+        let quota = |remaining: u8| {
+            serde_json::json!({
+                "planWeeklyLimit": {
+                    "nextRegenAt": "2026-11-01T00:00:00Z",
+                    "percentRemaining": remaining,
+                    "nextRegenPercent": 2,
+                },
+            })
+            .to_string()
+        };
+        let old = server
+            .mock("GET", "/v2/quotas")
+            .match_header("authorization", "Bearer old-key")
+            .with_body(quota(80))
+            .expect(1)
+            .create_async()
+            .await;
+        let new = server
+            .mock("GET", "/v2/quotas")
+            .match_header("authorization", "Bearer new-key")
+            .with_body(quota(40))
+            .expect(1)
+            .create_async()
+            .await;
+        let refused = server
+            .mock("GET", "/v2/quotas")
+            .match_header("authorization", "Bearer refused-key")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_dir, cache) = cache();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            quotas: format!("{}/v2/quotas", server.url()),
+        };
+        let ttl = Duration::from_secs(600);
+
+        let first = fetch_snapshot(&client, "old-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(first.snapshot.weekly.utilization_pct, 20);
+
+        let replaced = fetch_snapshot(&client, "new-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap();
+        assert_eq!(replaced.snapshot.weekly.utilization_pct, 60);
+        assert!(!replaced.stale);
+
+        let error = fetch_snapshot(&client, "refused-key", &cache, &endpoints, ttl, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 401, .. }),
+            "{error}"
+        );
+
+        old.assert_async().await;
+        new.assert_async().await;
+        refused.assert_async().await;
     }
 }

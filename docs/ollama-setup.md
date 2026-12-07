@@ -112,9 +112,13 @@ Absent windows have empty placeholders, never fabricated zero percentages.
 
 ### Older caches and usage history
 
-Historical `/api/usage` quota payloads (`limits.session`, `limits.weekly`,
-or `limits.monthly`, plus activity/model counts) remain readable as cache
-fallbacks. Their reset timestamps are unavailable.
+The cache records a one-way fingerprint of the API key and endpoint that
+read it, so a replaced key never shows the previous key's figures, fresh or
+stale. A failure with the same key still keeps its last good reading, marked
+stale. A cache written before the fingerprint was recorded, including a
+historical `/api/usage` quota payload (`limits.session`, `limits.weekly`, or
+`limits.monthly`, plus activity/model counts), is not shown: the next refresh
+fetches the balance once any active HTTP 429 backoff has expired.
 
 The current [`/api/usage`](https://docs.ollama.com/api/cloud-usage) endpoint
 returns request/token/cost history, **not remaining quota**. That shape is
