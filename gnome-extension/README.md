@@ -107,9 +107,9 @@ It draws a card on the desktop of the chosen monitor (**Monitor**, primary by
 default) with the same provider tabs, header, refresh and settings buttons and
 metric rows as the click menu, in a denser layout. **Layout → List** drops the
 tabs and stacks every chosen provider, each with its own header; when they
-do not fit the monitor's height (less the vertical margin above and below),
-the card stops there and the list scrolls under the first header. It works with
-or without top-bar indicators.
+do not fit, the list scrolls under the first header. On short work areas the
+card reduces the vertical margin if necessary to leave room for the list.
+It works with or without top-bar indicators.
 
 - It sits above the wallpaper and desktop-icon windows and below every other
   window. Icons under the card cannot be clicked; move it to another corner.

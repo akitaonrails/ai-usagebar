@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 import {compactRows} from './metric-context.js';
 import {parseReport} from './report-model.js';
-import {selectEntries} from './widget-model.js';
+import {listScrollHeight, selectEntries} from './widget-model.js';
 
 const read = name => readFileSync(new URL(`./${name}`, import.meta.url), 'utf8');
 const source = read('extension.js');
@@ -81,10 +81,19 @@ class Widget {
     set_style_class_name(name) { this.style_class = name; }
     connect(signal, handler) { this[signal] = handler; }
 }
+class ScrollView extends Widget {
+    vadjustment = {
+        value: 0, upper: 0, page_size: 0, handler: null,
+        connect(signal, fn) { assert.equal(signal, 'changed'); this.handler = fn; return 1; },
+        disconnect(id) { assert.equal(id, 1); this.handler = null; },
+    };
+    get_preferred_height() { return [0, this.natural_height ?? 900]; }
+    set_height(value) { this.natural_height = value; this.natural_height_set = value !== -1; }
+}
 const noImports = source => source.replace(/^import [\s\S]*?;\n/gm, '').replace(/^export (?:default )?/gm, '');
 const runtime = {
     GObject: {Object: {find_property: () => ({})}, registerClass: value => value},
-    St: {BoxLayout: Widget, Label: Widget, Button: Widget, Icon: Widget, ScrollView: Widget,
+    St: {BoxLayout: Widget, Label: Widget, Button: Widget, Icon: Widget, ScrollView, Widget,
         PolicyType: {}},
     Clutter: {ActorAlign: {}, Orientation: {}},
     Pango: {WrapMode: {}, EllipsizeMode: {}},
@@ -92,6 +101,7 @@ const runtime = {
     Extension: class {},
     compactRows,
     selectEntries,
+    listScrollHeight,
     Date: {now: () => 120000},
 };
 const [Menu, Desktop] = runInNewContext(
@@ -146,6 +156,40 @@ for (const [View, paint, panelKey] of [
     paint(view, {ok: false, error: 'Report failed', entries: []});
     assert.deepEqual(texts(panel), ['Report failed']);
 }
+
+const listView = Object.assign(Object.create(Desktop.prototype), {
+    _card: new Widget(),
+    _report: report,
+    _settings: {
+        get_boolean: () => false,
+        get_string: key => key === 'widget-layout' ? 'list' : '',
+    },
+    _queuePosition: () => {},
+});
+listView._paint();
+const firstScroll = listView._scroll;
+assert.ok(firstScroll instanceof ScrollView);
+assert.equal(listView._card.children.length, 2, 'the first header stays above the list');
+assert.deepEqual(texts(firstScroll.child).filter(text => text === 'Home' || text === 'Lab'),
+    ['Home', 'Lab'], 'later headlines follow the configured order');
+assert.equal(firstScroll.child.children.filter(actor => actor.style_class === 'aiub-desktop-separator').length, 2);
+
+firstScroll.vadjustment.value = 250;
+listView._paint(true);
+const repainted = listView._scroll;
+assert.notEqual(repainted, firstScroll);
+repainted.child.get_preferred_height = () => [0, 900];
+listView._card.get_preferred_height = () => [0, repainted.get_preferred_height()[1] + 100];
+listView._fitList(500, 30, 1);
+assert.equal(repainted.natural_height, 340);
+const scroll = repainted.vadjustment;
+scroll.page_size = scroll.upper = 900;
+scroll.handler?.();
+assert.equal(scroll.value, 0, 'do not restore into an unbounded temporary allocation');
+scroll.page_size = 340;
+scroll.handler?.();
+assert.equal(scroll.value, 250, 'restore the old offset once the viewport can scroll');
+assert.equal(scroll.handler, null, 'future layout changes must not reset manual scrolling');
 
 const prefsSource = readFileSync(new URL('./prefs.js', import.meta.url), 'utf8');
 assert.match(prefsSource, /vendorList = \[[^\]]*'supergrok'/s,

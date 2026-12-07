@@ -85,7 +85,7 @@ export class DesktopWidget {
     _refresh() {
         const show = report => {
             this._report = report;
-            this._paint();
+            this._paint(true);
         };
         runJob(this._job, [resolveBinary(this._settings), 'usage', '--json'], {
             again: () => this._refresh(),
@@ -96,10 +96,11 @@ export class DesktopWidget {
         }, () => this._destroyed);
     }
 
-    _paint() {
+    _paint(keepScroll = false) {
         const card = this._card;
         const compact = this._settings.get_boolean('menu-compact');
         card.set_style_class_name(`aiub-panel aiub-desktop${compact ? ' aiub-compact' : ''}`);
+        this._scrollToRestore = keepScroll ? this._scroll?.vadjustment.value ?? 0 : 0;
         card.destroy_all_children();
         this._scroll = null;
 
@@ -227,6 +228,19 @@ export class DesktopWidget {
         const [, current] = scroll.get_preferred_height(-1);
         const wanted = listScrollHeight(content, card - current, areaHeight, marginY, 120 * scale);
         const set = scroll.natural_height_set ? scroll.natural_height : -1;
+        const previousScroll = this._scrollToRestore;
+        this._scrollToRestore = 0;
+        if (wanted > 0 && previousScroll > 0) {
+            // The new list might first have an unbounded allocation. Wait for
+            // the capped viewport to scroll before restoring its old offset.
+            const adjustment = scroll.vadjustment;
+            const restore = adjustment.connect('changed', () => {
+                if (adjustment.page_size <= 0 || adjustment.upper <= adjustment.page_size)
+                    return;
+                adjustment.disconnect(restore);
+                adjustment.value = previousScroll;
+            });
+        }
         if (wanted !== set)
             scroll.set_height(wanted);
     }

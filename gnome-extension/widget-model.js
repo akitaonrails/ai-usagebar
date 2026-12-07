@@ -20,10 +20,12 @@ export function widgetMonitorIndex(setting, primaryIndex, monitorCount) {
 
 // Height for the list layout's scroll area: its natural `content` height while
 // the card fits the monitor's work area (`areaHeight` less `marginY` above and
-// below), otherwise what is left after the card's fixed `chrome`, never below
-// `minimum`. -1 means "natural height", the value Clutter's set_height takes.
+// below), otherwise what is left after the card's fixed `chrome`. Give the
+// list priority over the margins up to `minimum`, but never exceed the
+// actual room on the monitor. -1 is Clutter's natural-height sentinel.
 export function listScrollHeight(content, chrome, areaHeight, marginY, minimum = 120) {
-    const room = Math.max(minimum, Math.floor(areaHeight - 2 * Math.max(0, marginY) - chrome));
+    const available = Math.max(0, Math.floor(areaHeight - chrome));
+    const room = Math.min(available, Math.max(minimum, available - 2 * Math.max(0, marginY)));
     return content <= room ? -1 : room;
 }
 

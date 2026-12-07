@@ -72,8 +72,6 @@ for (const release of [/stopJob\(this\._job\)/, /GLib\.source_remove\(this\._tim
     assert.match(widget, release);
 assert.match(read('extension.js'), /disable\(\) \{[\s\S]*?this\._widget\?\.destroy\(\)/);
 
-console.log('GNOME desktop widget tests passed');
-
 assert.equal(widgetMonitorIndex(0, 1, 2), 1);
 assert.equal(widgetMonitorIndex(1, 1, 2), 0);
 assert.equal(widgetMonitorIndex(2, 0, 2), 1);
@@ -83,4 +81,8 @@ assert.equal(widgetMonitorIndex(2, 0, 1), 0);
 assert.equal(listScrollHeight(300, 100, 1000, 32), -1);
 assert.equal(listScrollHeight(900, 100, 1000, 32), 836);
 assert.equal(listScrollHeight(900, 100, 400, 200), 120);
+assert.equal(listScrollHeight(900, 100, 150, 200), 50, 'the scroll floor must fit the work area');
+assert.equal(listScrollHeight(900, 100, 80, 20), 0, 'fixed card chrome has no scroll room');
 assert.equal(listScrollHeight(836, 100, 1000, 32), -1);
+
+console.log('GNOME desktop widget tests passed');
