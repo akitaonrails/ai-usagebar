@@ -737,12 +737,20 @@ fn api_key_and_cache(
 async fn fetch_custom_outcome(
     client: &Client,
     spec: &CustomProviderConfig,
+    scales: &crate::config::CustomRowScales,
     api_key: &str,
     cache: crate::cache::Cache,
 ) -> Result<VendorOutcome> {
     let cache = cache.redacting(api_key);
     let outcome = fetch_api_keyed(
-        crate::custom::fetch_snapshot(client, spec, api_key, &cache, spec.cache_ttl()),
+        crate::custom::fetch_snapshot_scaled(
+            client,
+            spec,
+            scales,
+            api_key,
+            &cache,
+            spec.cache_ttl(),
+        ),
         api_key,
     )
     .await?;
@@ -765,7 +773,8 @@ async fn build_outcome(
             })?;
             let api_key = spec.resolve_api_key()?;
             let cache = crate::cache::Cache::for_vendor_account("custom", id)?;
-            return fetch_custom_outcome(client, spec, &api_key, cache).await;
+            let scales = config.custom_scales.for_provider(id);
+            return fetch_custom_outcome(client, spec, scales, &api_key, cache).await;
         }
     };
     // The built-in vendors share one TTL; a wire-only read (the key check)
@@ -2424,7 +2433,7 @@ mod tests {
         let c = Cache::at(td.path().join("custom").join("mytool"));
         let error_path = c.last_error_path();
         let spec = custom_fetch_spec(format!("{}/v1/usage", server.url()));
-        let err = fetch_custom_outcome(&client, &spec, key, c)
+        let err = fetch_custom_outcome(&client, &spec, &Default::default(), key, c)
             .await
             .unwrap_err();
         let rendered = err.user_message();
@@ -2448,7 +2457,7 @@ mod tests {
             ..custom_fetch_spec(format!("{}/v1/usage", ok_server.url()))
         };
         let c = Cache::at(dir.clone());
-        let warm = fetch_custom_outcome(&client, &ok_spec, key, c)
+        let warm = fetch_custom_outcome(&client, &ok_spec, &Default::default(), key, c)
             .await
             .unwrap();
         assert!(!warm.stale);
@@ -2465,7 +2474,7 @@ mod tests {
             ..custom_fetch_spec(format!("{}/v1/usage", fail_server.url()))
         };
         let c = Cache::at(dir.clone());
-        let stale = fetch_custom_outcome(&client, &fail_spec, key, c)
+        let stale = fetch_custom_outcome(&client, &fail_spec, &Default::default(), key, c)
             .await
             .unwrap();
         let (_, warm_msg) = stale.last_error.expect("500 must record last_error");
@@ -2476,7 +2485,7 @@ mod tests {
         let td3 = tempfile::TempDir::new().unwrap();
         let c = Cache::at(td3.path().join("custom").join("mytool"));
         let cold_error_path = c.last_error_path();
-        let cold_err = fetch_custom_outcome(&client, &fail_spec, key, c)
+        let cold_err = fetch_custom_outcome(&client, &fail_spec, &Default::default(), key, c)
             .await
             .unwrap_err();
         let cold_rendered = cold_err.user_message();
@@ -2503,7 +2512,7 @@ mod tests {
         let c = Cache::at(td.path().join("custom").join("mytool"));
         let payload_path = c.payload_path();
         let spec = custom_fetch_spec(format!("{}/v1/usage", server.url()));
-        fetch_custom_outcome(&Client::new(), &spec, key, c)
+        fetch_custom_outcome(&Client::new(), &spec, &Default::default(), key, c)
             .await
             .unwrap();
         let persisted = std::fs::read_to_string(&payload_path).unwrap();

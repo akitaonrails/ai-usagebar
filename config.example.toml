@@ -90,10 +90,10 @@
 # limit = "/requests/limit"
 # # percent = "/requests/pct"    # ...or a ready-made percentage instead of both
 # # currency = "USD"             # optional 3-letter uppercase code; formats both as money
-# # scale = 0.01                 # optional; multiplies used and limit (or percent) before they
-#                                # are shown: 0.01 turns cents into dollars, 100 turns a
-#                                # fraction (0.71) into 71%. `currency` only adds the symbol.
-#                                # More examples: README, "Converting units with `scale`"
+# # scale = 0.01                 # optional; multiplies the amounts shown (0.01 turns cents
+#                                # into dollars; the percentage still comes from the raw
+#                                # numbers), or `percent` itself (100 turns 0.71 into 71%).
+#                                # See README, "Converting units with `scale`"
 # resets_at = "/requests/reset"  # RFC 3339 string, or epoch seconds / milliseconds
 # window_secs = 3600             # window length for pacing (>= 60)
 # [[custom.texts]]               # a free-text row

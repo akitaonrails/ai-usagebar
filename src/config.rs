@@ -96,6 +96,10 @@ pub struct Config {
     /// but they are never read and do not count as a configured credential.
     #[serde(default)]
     pub keychain: std::collections::BTreeMap<String, String>,
+    /// The `scale` written on `[[custom]]` rows. Not a TOML table of its own:
+    /// [`Config::load_from`] reads it off the rows, which keep their 1.x shape.
+    #[serde(skip)]
+    pub custom_scales: CustomScales,
 }
 
 /// UI / dispatch preferences. Currently just `primary` — which vendor the
@@ -2608,7 +2612,7 @@ impl Default for AnthropicApiConfig {
 /// key to the wrong host. The `id` doubles as the cache directory name and the
 /// `--vendor` selector, so it is held to the character class of the built-in
 /// slugs.
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, remote = "Self")]
 pub struct CustomProviderConfig {
     /// `[a-z0-9][a-z0-9_-]{0,31}`; unique, and never a built-in vendor's slug.
@@ -2705,7 +2709,7 @@ impl Serialize for CustomProviderConfig {
 /// One percentage row. Either `percent` alone, or `used` and `limit`
 /// together — never a mix, so a row cannot show a percentage from one field
 /// and a footnote from another.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CustomMetricSpec {
     pub label: String,
@@ -2718,21 +2722,125 @@ pub struct CustomMetricSpec {
     pub window_secs: Option<u64>,
     /// Three-letter uppercase currency code used to format `used` and `limit` as money.
     pub currency: Option<String>,
-    /// Multiplies every number this row reads (`used` and `limit`, or
-    /// `percent`), for an API that reports its own units. Positive and finite.
-    pub scale: Option<f64>,
 }
 
 /// One free-text row: a string, number, or boolean at `value`.
-#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct CustomTextSpec {
     pub label: String,
     pub value: String,
     /// Three-letter uppercase currency code used to format numeric values as money.
     pub currency: Option<String>,
-    /// Multiplies the value, which must then be numeric. Positive and finite.
-    pub scale: Option<f64>,
+}
+
+/// The optional `scale` of every `[[custom]]` row, keyed by provider `id`.
+///
+/// `scale` is written on the row in `config.toml`, but it is not a field of
+/// [`CustomMetricSpec`] or [`CustomTextSpec`]: those are public 1.x types, and
+/// a new field would break every caller that builds one with a struct literal,
+/// while an `f64` would also take away their `Eq`. The rows ignore the key, and
+/// [`Config::load_from`] reads it into this table beside them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CustomScales {
+    by_provider: BTreeMap<String, CustomRowScales>,
+}
+
+/// The `scale` factors of one provider's rows, keyed by row label (labels are
+/// unique within `metrics` and within `texts`). Empty when no row sets one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CustomRowScales {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    metrics: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    texts: BTreeMap<String, f64>,
+}
+
+static NO_SCALES: CustomRowScales = CustomRowScales {
+    metrics: BTreeMap::new(),
+    texts: BTreeMap::new(),
+};
+
+impl CustomScales {
+    /// Reads the `scale` keys of every `[[custom]]` row in `toml`. Rows and
+    /// providers without one are left out.
+    pub fn from_toml(toml: &str) -> Result<Self> {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct File {
+            custom: Vec<Provider>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Provider {
+            id: String,
+            metrics: Vec<Row>,
+            texts: Vec<Row>,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Row {
+            label: String,
+            scale: Option<f64>,
+        }
+        fn scaled(rows: Vec<Row>) -> BTreeMap<String, f64> {
+            rows.into_iter()
+                .filter_map(|row| Some((row.label, row.scale?)))
+                .collect()
+        }
+
+        let file: File = toml::from_str(toml).map_err(|mut e| {
+            let span = e.span();
+            e.set_input(None);
+            let summary = toml_error_summary(toml, span, &e.to_string());
+            AppError::Other(format!("config.toml: {summary}"))
+        })?;
+        let by_provider = file
+            .custom
+            .into_iter()
+            .map(|p| {
+                let rows = CustomRowScales {
+                    metrics: scaled(p.metrics),
+                    texts: scaled(p.texts),
+                };
+                (p.id, rows)
+            })
+            .filter(|(_, rows)| !rows.is_empty())
+            .collect();
+        Ok(Self { by_provider })
+    }
+
+    /// The scales of the provider with this `id`; empty when it has none.
+    pub fn for_provider(&self, id: &str) -> &CustomRowScales {
+        self.by_provider.get(id).unwrap_or(&NO_SCALES)
+    }
+
+    /// Sets the `scale` of the metric labelled `label` on provider `id`.
+    pub fn set_metric(&mut self, id: &str, label: &str, scale: f64) {
+        let rows = self.by_provider.entry(id.to_string()).or_default();
+        rows.metrics.insert(label.to_string(), scale);
+    }
+
+    /// Sets the `scale` of the text row labelled `label` on provider `id`.
+    pub fn set_text(&mut self, id: &str, label: &str, scale: f64) {
+        let rows = self.by_provider.entry(id.to_string()).or_default();
+        rows.texts.insert(label.to_string(), scale);
+    }
+}
+
+impl CustomRowScales {
+    pub fn metric(&self, label: &str) -> Option<f64> {
+        self.metrics.get(label).copied()
+    }
+
+    pub fn text(&self, label: &str) -> Option<f64> {
+        self.texts.get(label).copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.metrics.is_empty() && self.texts.is_empty()
+    }
 }
 
 impl CustomProviderConfig {
@@ -2776,7 +2884,7 @@ impl CustomProviderConfig {
     /// Every rule that serde cannot express, each naming the section. Runs
     /// for disabled entries too: a broken entry is a broken config, and the
     /// day it is enabled is the wrong day to find out.
-    fn validate(&self, index: usize) -> Result<()> {
+    fn validate(&self, index: usize, scales: &CustomRowScales) -> Result<()> {
         if !is_valid_custom_id(&self.id) {
             return Err(AppError::Other(format!(
                 "[[custom]] entry #{}: id {:?} must match [a-z0-9][a-z0-9_-]{{0,31}}",
@@ -2919,7 +3027,7 @@ impl CustomProviderConfig {
             if let Some(currency) = &metric.currency {
                 validate_currency(&section, &format!("metric {:?}", metric.label), currency)?;
             }
-            if let Some(scale) = metric.scale {
+            if let Some(scale) = scales.metric(&metric.label) {
                 validate_scale(&section, &format!("metric {:?}", metric.label), scale)?;
             }
             for (field, pointer) in [
@@ -2951,7 +3059,7 @@ impl CustomProviderConfig {
             if let Some(currency) = &text.currency {
                 validate_currency(&section, &format!("text {:?}", text.label), currency)?;
             }
-            if let Some(scale) = text.scale {
+            if let Some(scale) = scales.text(&text.label) {
                 validate_scale(&section, &format!("text {:?}", text.label), scale)?;
             }
         }
@@ -3106,6 +3214,7 @@ impl Config {
                 // `~` is shell syntax, not path syntax: `PathBuf` keeps it
                 // literally, so a documented `credentials_path = "~/..."`
                 // silently pointed at a directory named `~`.
+                config.custom_scales = CustomScales::from_toml(&s)?;
                 config.expand_paths();
                 config.validate()?;
                 #[cfg(unix)]
@@ -3919,7 +4028,7 @@ impl Config {
         let mut group_names: std::collections::HashMap<&str, &str> =
             std::collections::HashMap::new();
         for (index, custom) in self.custom.iter().enumerate() {
-            custom.validate(index)?;
+            custom.validate(index, self.custom_scales.for_provider(&custom.id))?;
             if !ids.insert(custom.id.as_str()) {
                 return Err(AppError::Other(format!(
                     "{}: duplicate id",
@@ -7555,8 +7664,63 @@ url = "https://example.test/u"
         let toml = custom_with("window_secs = 3600\n", "window_secs = 3600\nscale = 100\n")
             .replace("value = \"/tier\"\n", "value = \"/tier\"\nscale = 0.01\n");
         let config = Config::load_from(write_toml(&toml).path()).unwrap();
-        assert_eq!(config.custom[0].metrics[0].scale, Some(100.0));
-        assert_eq!(config.custom[0].texts[0].scale, Some(0.01));
+        let custom = &config.custom[0];
+        let scales = config.custom_scales.for_provider(&custom.id);
+        assert_eq!(scales.metric(&custom.metrics[0].label), Some(100.0));
+        assert_eq!(scales.text(&custom.texts[0].label), Some(0.01));
+        // The rows themselves keep their 1.x shape and know nothing of it.
+        assert_eq!(
+            Config::load_from(write_toml(CUSTOM_BLOCK).path())
+                .unwrap()
+                .custom,
+            config.custom
+        );
+    }
+
+    #[test]
+    fn custom_row_types_keep_their_1x_shape_and_eq() {
+        // `scale` lives in `CustomScales` so these stay buildable with an
+        // exhaustive struct literal and keep `Eq`. A new field fails here.
+        fn assert_eq_impl<T: Eq>() {}
+        assert_eq_impl::<CustomProviderConfig>();
+        assert_eq_impl::<CustomMetricSpec>();
+        assert_eq_impl::<CustomTextSpec>();
+        let _ = CustomMetricSpec {
+            label: String::new(),
+            used: None,
+            limit: None,
+            percent: None,
+            resets_at: None,
+            window_secs: None,
+            currency: None,
+        };
+        let _ = CustomTextSpec {
+            label: String::new(),
+            value: String::new(),
+            currency: None,
+        };
+    }
+
+    #[test]
+    fn custom_scales_are_empty_without_a_scale_key() {
+        let config = Config::load_from(write_toml(CUSTOM_BLOCK).path()).unwrap();
+        assert!(
+            config
+                .custom_scales
+                .for_provider(&config.custom[0].id)
+                .is_empty()
+        );
+        assert_eq!(config.custom_scales, CustomScales::default());
+    }
+
+    #[test]
+    fn a_scale_that_is_not_a_number_is_a_located_parse_error() {
+        let toml = custom_with(
+            "window_secs = 3600\n",
+            "window_secs = 3600\nscale = \"x\"\n",
+        );
+        let msg = custom_error(&toml);
+        assert!(msg.starts_with("config.toml: line "), "{msg}");
     }
 
     #[test]

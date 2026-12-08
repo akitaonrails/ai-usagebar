@@ -539,7 +539,7 @@ label = "Requests"
 used = "/usage/requests/used"    # numbers or numeric strings
 limit = "/usage/requests/limit"  # or percent = "/usage/pct" instead of used + limit
 currency = "USD"                 # optional; formats used and limit as money
-# scale = 0.01                   # optional; multiplies the numbers read, e.g. cents to dollars
+# scale = 0.01                   # optional; multiplies the amounts shown, e.g. cents to dollars
 resets_at = "/usage/requests/reset_at"   # RFC 3339, epoch seconds or epoch ms
 window_secs = 86400              # window length; reported as `window_secs` for pacing
 
@@ -554,7 +554,7 @@ Each metric renders as a meter with the usual severity colours; texts render
 as one-line rows. `currency` accepts a three-letter uppercase code. Known
 currencies use their symbol; other codes follow the amount (for example,
 `3.50 SEK`). A metric cannot combine `currency` with a ready-made `percent`.
-`scale` converts the numbers a row reads; see
+`scale` converts the numbers a row shows; see
 [Converting units with `scale`](#converting-units-with-scale).
 `brand` lets supporting frontends, currently the Omarchy
 widget, draw a built-in vendor's mark for the custom entry; omit it to keep the
@@ -574,16 +574,16 @@ widget's `--vendor` list, the TUI Settings overlay, `[ui] primary`, or the
 #### Converting units with `scale`
 
 A custom row shows the number the API sent. That is wrong to read when the API
-counts in something other than the unit you think in: cents, internal quota
-units, or a percentage written as a fraction. `currency` does not help there,
-because it only adds the symbol and two decimals: 1250 cents with
-`currency = "USD"` reads `$1250.00`. `scale` multiplies the number first.
+counts in a smaller unit than the one you think in, such as cents, or writes a
+percentage as a fraction. `currency` does not help there, because it only adds
+the symbol and two decimals: 1250 cents with `currency = "USD"` reads
+`$1250.00`. `scale` multiplies the number before it is shown.
 
 | The API sends | Row settings | Without `scale` | With `scale` |
 |-|-|-|-|
-| `1250` (cents) | `currency = "USD"`, `scale = 0.01` | `$1250.00` | `$12.50` |
-| `0.71` (a fraction) | `percent = "/fraction"`, `scale = 100` | 1% | 71% |
-| `42397597` (tokens) | a text row, `scale = 0.000001` | `42397597` | `42.4` |
+| `1250` (cents) | text row, `currency = "USD"`, `scale = 0.01` | `$1250.00` | `$12.50` |
+| `900` of `4000` (cents) | metric, `currency = "USD"`, `scale = 0.01` | 23%, `$900.00 of $4000.00` | 23%, `$9.00 of $40.00` |
+| `0.71` (a fraction) | metric, `percent = "/fraction"`, `scale = 100` | 1% | 71% |
 
 For example, a balance in cents:
 
@@ -595,46 +595,17 @@ currency = "USD"
 scale = 0.01
 ```
 
-**Example: a [new-api](https://github.com/QuantumNous/new-api) gateway.** It
-reports a key's quota in internal units. The server publishes how many make one
-US dollar as `quota_per_unit` in `/api/status`, 500,000 by default, so the
-scale is 1 / 500000 = `0.000002`:
-
-```toml
-[[custom]]
-id = "gateway"
-name = "My Gateway"
-short_name = "gwy"
-enabled = true
-url = "https://gateway.example.com/api/usage/token/"
-api_key_env = "GATEWAY_API_KEY"
-plan_path = "/data/name"
-
-[[custom.metrics]]
-label = "Key limit"
-used = "/data/total_used"
-limit = "/data/total_granted"
-currency = "USD"
-scale = 0.000002
-```
-
-With 20,000,000 of 80,000,000 units used, the row reads 25% and
-`$40.00 of $160.00` instead of `$20000000.00 of $80000000.00`. To show another
-currency, multiply by the exchange rate and change `currency`: at 6.15 reais per
-dollar, 6.15 / 500000 = `0.0000123` with `currency = "BRL"` reads
-`R$246.00 of R$984.00`. A key without a limit reports a limit of 0, which a
-metric rejects; use a text row on `/data/total_used` for it.
-
 Rules:
 
-- On a metric, `scale` applies to `used` and `limit` alike, so it changes the
-  amounts and not the percentage. With `percent`, it applies to that number.
+- On a metric with `used` and `limit`, `scale` changes only the amounts shown.
+  The percentage is computed from the numbers as the API sent them, so a scale
+  never moves the meter. With `percent`, it applies to that number.
 - On a text row, the value must be a number or a numeric string.
 - It must be positive and finite. Omit it to show numbers as they arrive.
-- It is a fixed factor. An exchange rate written into it does not follow the
-  market, so update it when the rate changes.
 - It never applies to `resets_at`, which already accepts seconds and
   milliseconds.
+- Changing it takes effect on the next refresh: a cached reading made with a
+  different `scale` is neither reused nor shown as a stale fallback.
 
 ### Credential resolution order (for API-key vendors)
 
