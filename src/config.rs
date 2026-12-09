@@ -4710,25 +4710,24 @@ enabled = false
 
     #[test]
     fn deepseek_currency_survives_loading_and_unrelated_settings_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
         for currency in ["USD", "cny", " CnY "] {
             let section = format!(
                 "[deepseek]\ncurrency = {currency:?} # balance units\ndisplay_limit = 200\n"
             );
-            let file = write_toml(&section);
-            let loaded = Config::load_from(file.path()).unwrap();
+            std::fs::write(&path, &section).unwrap();
+            let loaded = Config::load_from(&path).unwrap();
             let serialized = serde_json::to_value(&loaded).unwrap();
             assert_eq!(serialized["deepseek"]["currency"].as_str(), Some(currency));
 
-            set_tray_value(file.path(), "refresh_minutes", Some(5.into())).unwrap();
-            assert!(
-                std::fs::read_to_string(file.path())
-                    .unwrap()
-                    .contains(&section)
-            );
-            let reloaded = Config::load_from(file.path()).unwrap();
+            set_tray_value(&path, "refresh_minutes", Some(10.into())).unwrap();
+            assert!(std::fs::read_to_string(&path).unwrap().contains(&section));
+            let reloaded = Config::load_from(&path).unwrap();
             let serialized = serde_json::to_value(&reloaded).unwrap();
             assert_eq!(serialized["deepseek"]["currency"].as_str(), Some(currency));
             assert_eq!(reloaded.deepseek.display_limit, Some(200.0));
+            assert_eq!(reloaded.tray.refresh_minutes(), 10);
         }
     }
 
