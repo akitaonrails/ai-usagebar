@@ -377,13 +377,14 @@ api_key_env = "OPENROUTER_API_KEY"
 
 [deepseek]
 # Disabled by default — enable once you've set a key (env var or inline).
-# Set DEEPSEEK_CURRENCY=CNY or USD in the app's environment to select that
-# currency explicitly. Unset it to prefer USD and use CNY when USD is absent.
 # Saving a key in the Settings overlay writes the inline fallback AND flips
 # `enabled` to true; clearing the field removes the inline key again.
 enabled = false
 api_key_env = "DEEPSEEK_API_KEY"  # checked first; if set + non-empty, used
 # api_key = "sk-..."              # fallback; chmod 600 the file if you use it
+# currency = "CNY"               # USD or CNY, case-insensitive; applies to all accounts
+# An explicit currency overrides DEEPSEEK_CURRENCY in the app's environment.
+# Omit both to prefer USD and use CNY when USD is absent. No conversion is done.
 # Turn the balance into a meter by stating the tank size — see the
 # "Account-balance vendors" note below for both settings.
 # display_limit = 200             # e.g. a $200 top-up you want to burn down

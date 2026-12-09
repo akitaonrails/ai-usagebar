@@ -1999,6 +1999,9 @@ pub struct DeepseekConfig {
     pub show_default_account: bool,
     pub api_key_env: String,
     pub api_key: Option<String>,
+    /// Balance currency for every account: USD or CNY, case-insensitive.
+    /// Unset uses DEEPSEEK_CURRENCY, then automatic USD-first selection.
+    pub currency: Option<String>,
     /// Tank size in the currency `/user/balance` reports, so the remaining
     /// balance can be drawn as a meter. See [`DisplayPrefs`].
     pub display_limit: Option<f64>,
@@ -2014,6 +2017,7 @@ impl Default for DeepseekConfig {
             show_default_account: true,
             api_key_env: "DEEPSEEK_API_KEY".to_string(),
             api_key: None,
+            currency: None,
             display_limit: None,
             headline: Headline::Amount,
         }
@@ -3645,6 +3649,9 @@ impl Config {
     /// labels are both CLI selectors and TUI tab identities, so duplicates
     /// would make either destination ambiguous.
     pub fn validate(&self) -> Result<()> {
+        if let Some(currency) = self.deepseek.currency.as_deref() {
+            crate::deepseek::types::CurrencyPreference::from_config_value(currency)?;
+        }
         if let Some(account_id) = &self.fireworks.account_id {
             crate::fireworks::validate_account_id(account_id)?;
         }
@@ -4699,6 +4706,39 @@ enabled = false
         let file = write_toml("[deepseek]\nheadline = \"dollars\"\n");
         let error = Config::load_from(file.path()).unwrap_err().to_string();
         assert!(error.contains("headline"), "{error}");
+    }
+
+    #[test]
+    fn deepseek_currency_survives_loading_and_unrelated_settings_edits() {
+        for currency in ["USD", "cny", " CnY "] {
+            let section = format!(
+                "[deepseek]\ncurrency = {currency:?} # balance units\ndisplay_limit = 200\n"
+            );
+            let file = write_toml(&section);
+            let loaded = Config::load_from(file.path()).unwrap();
+            let serialized = serde_json::to_value(&loaded).unwrap();
+            assert_eq!(serialized["deepseek"]["currency"].as_str(), Some(currency));
+
+            set_tray_value(file.path(), "refresh_minutes", Some(5.into())).unwrap();
+            assert!(
+                std::fs::read_to_string(file.path())
+                    .unwrap()
+                    .contains(&section)
+            );
+            let reloaded = Config::load_from(file.path()).unwrap();
+            let serialized = serde_json::to_value(&reloaded).unwrap();
+            assert_eq!(serialized["deepseek"]["currency"].as_str(), Some(currency));
+            assert_eq!(reloaded.deepseek.display_limit, Some(200.0));
+        }
+    }
+
+    #[test]
+    fn deepseek_currency_rejects_unsupported_config_values() {
+        for currency in ["", " ", "EUR", "auto", "CNYY"] {
+            let file = write_toml(&format!("[deepseek]\ncurrency = {currency:?}\n"));
+            let error = Config::load_from(file.path()).unwrap_err().to_string();
+            assert!(error.contains("[deepseek] currency"), "{error}");
+        }
     }
 
     /// `[openrouter]` has no tank at all. The API reports credits purchased, so

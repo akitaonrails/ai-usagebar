@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- DeepSeek accepts a persistent `[deepseek] currency` preference for the default
+  and all named accounts. Explicit config takes precedence over
+  `DEEPSEEK_CURRENCY`; without either, automatic USD-first selection is unchanged
+  (#741).
+
 ## [1.58.0] — 2026-12-07
 
 ### Added

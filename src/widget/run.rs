@@ -1208,6 +1208,7 @@ async fn deepseek_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
                 &cache,
                 &endpoints,
                 DEFAULT_TTL,
+                config.deepseek.currency.as_deref(),
             )
             .await
         },

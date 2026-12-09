@@ -891,7 +891,12 @@ async fn build_outcome(
             let outcome = fetch_api_keyed(
                 async {
                     crate::deepseek::fetch::fetch_configured_snapshot(
-                        client, &api_key, &cache, &endpoints, ttl,
+                        client,
+                        &api_key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        config.deepseek.currency.as_deref(),
                     )
                     .await
                     .map(Into::into)
