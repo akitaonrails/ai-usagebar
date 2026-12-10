@@ -314,7 +314,8 @@ uses the shared neutral pacing values: elapsed `0` and arrow `→`; an absent
 window returns empty elapsed and pace strings. `--pace-tolerance` controls the
 ratio pace glyph, and `--tooltip-pace-pts` selects the point-delta glyph and
 elapsed marker on the 5h and 7d tooltip rows. The order-date monthly pool has
-no fixed length and stays unpaced.
+no fixed length and stays unpaced. The TUI and usage report omit pace
+details when the reset is missing or has already passed.
 
 Accounts on the newer response shape have no weekly bucket — only the
 combined monthly pool — so the weekly placeholders (`kimi_weekly_*` and the

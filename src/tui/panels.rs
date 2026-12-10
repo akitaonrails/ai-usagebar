@@ -2518,11 +2518,25 @@ fn kimi_sections(s: &crate::usage::KimiSnapshot, now: DateTime<Utc>, tol: u32) -
 
     if s.window_limit > 0 {
         let w = window(s.window_pct(), s.window_reset_at, ROLLING_WINDOW);
-        push_window(&mut v, "Rolling window (5h)", &w, now, tol, true);
+        push_window(
+            &mut v,
+            "Rolling window (5h)",
+            &w,
+            now,
+            tol,
+            w.resets_at.is_some_and(|reset| reset > now),
+        );
     }
     if s.has_weekly {
         let w = window(s.weekly_pct(), s.weekly_reset_at, WEEKLY_WINDOW);
-        push_window(&mut v, "Weekly quota", &w, now, tol, true);
+        push_window(
+            &mut v,
+            "Weekly quota",
+            &w,
+            now,
+            tol,
+            w.resets_at.is_some_and(|reset| reset > now),
+        );
     }
     if let Some(monthly_pct) = s.monthly_pct {
         // The monthly pool resets from the order date, so there is no fixed

@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::countdown;
 use crate::format::{placeholders, substitute, updated_at_hm};
-use crate::pacing::{self, PaceSeverity};
+use crate::pacing::{self, PaceSeverity, window_placeholders};
 use crate::pango::{color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
 use crate::tooltip::{Line as TooltipLine, WindowRow, push_window_with_row, render_bordered};
@@ -41,9 +41,9 @@ fn build_placeholders_with_tolerance(
     // A present window normally carries a reset, but the upstream response may
     // omit it. `pacing::calc` deliberately returns neutral 0/arrow values in
     // that case, matching the established OpenAI placeholder contract.
-    let session = window_pacing(snap.session.as_ref(), pace_tolerance, now);
-    let weekly = window_pacing(snap.weekly.as_ref(), pace_tolerance, now);
-    let mcp = window_pacing(snap.mcp.as_ref(), pace_tolerance, now);
+    let session = window_placeholders(snap.session.as_ref(), pace_tolerance, now);
+    let weekly = window_placeholders(snap.weekly.as_ref(), pace_tolerance, now);
+    let mcp = window_placeholders(snap.mcp.as_ref(), pace_tolerance, now);
     placeholders(vec![
         ("icon", VendorId::Zai.bar_icon().to_string()),
         ("vendor_short", VendorId::Zai.short_name().to_string()),
@@ -91,35 +91,6 @@ fn build_placeholders_with_tolerance(
 
 fn window_reset(w: &Option<UsageWindow>) -> Option<DateTime<Utc>> {
     w.as_ref().and_then(|w| w.resets_at)
-}
-
-/// Elapsed fraction and pace glyphs for one window, as ready placeholder
-/// values. Empty strings when the window is absent, mirroring the OpenAI
-/// renderer's convention; `pacing::calc` degrades to neutral 0/glyphs when
-/// the reset is unreported.
-#[derive(Default)]
-struct WindowPacing {
-    elapsed: String,
-    ratio_pace: String,
-    point_pace: String,
-}
-
-fn window_pacing(w: Option<&UsageWindow>, pace_tolerance: u32, now: DateTime<Utc>) -> WindowPacing {
-    let Some(w) = w else {
-        return WindowPacing::default();
-    };
-    let p = pacing::calc(
-        w.utilization_pct,
-        w.resets_at,
-        now,
-        w.window_duration,
-        pace_tolerance,
-    );
-    WindowPacing {
-        elapsed: p.elapsed_pct.to_string(),
-        ratio_pace: p.ratio_pace.glyph().to_string(),
-        point_pace: p.point_pace.glyph().to_string(),
-    }
 }
 
 pub fn severity(snap: &ZaiSnapshot) -> PaceSeverity {

@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::countdown;
 use crate::format::{placeholders, substitute, updated_at_hm};
-use crate::pacing::{self, PaceSeverity};
+use crate::pacing::{self, PaceSeverity, window_placeholders};
 use crate::pango::{color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
 use crate::tooltip::{Line as TooltipLine, WindowRow, push_window_with_row, render_bordered};
@@ -95,31 +95,6 @@ pub fn build_placeholders(
     build_placeholders_with_tolerance(snap, pacing::DEFAULT_TOLERANCE, now)
 }
 
-#[derive(Default)]
-struct WindowPacing {
-    elapsed: String,
-    ratio_pace: String,
-    point_pace: String,
-}
-
-fn window_pacing(w: Option<&UsageWindow>, pace_tolerance: u32, now: DateTime<Utc>) -> WindowPacing {
-    let Some(w) = w else {
-        return WindowPacing::default();
-    };
-    let p = pacing::calc(
-        w.utilization_pct,
-        w.resets_at,
-        now,
-        w.window_duration,
-        pace_tolerance,
-    );
-    WindowPacing {
-        elapsed: p.elapsed_pct.to_string(),
-        ratio_pace: p.ratio_pace.glyph().to_string(),
-        point_pace: p.point_pace.glyph().to_string(),
-    }
-}
-
 fn build_placeholders_with_tolerance(
     snap: &KimiSnapshot,
     pace_tolerance: u32,
@@ -133,8 +108,8 @@ fn build_placeholders_with_tolerance(
     let weekly_window = snap
         .has_weekly
         .then(|| window(weekly_pct, snap.weekly_reset_at, WEEKLY_WINDOW));
-    let rolling_pace = window_pacing(rolling_window.as_ref(), pace_tolerance, now);
-    let weekly_pace = window_pacing(weekly_window.as_ref(), pace_tolerance, now);
+    let rolling_pace = window_placeholders(rolling_window.as_ref(), pace_tolerance, now);
+    let weekly_pace = window_placeholders(weekly_window.as_ref(), pace_tolerance, now);
     // The newer response shape has no weekly bucket: the weekly placeholders
     // resolve to empty strings (the codebase's missing-placeholder
     // convention) rather than a fabricated 0.
@@ -779,17 +754,15 @@ mod tests {
         snap.window_remaining = 58;
         snap.window_reset_at = Some(now() + chrono::Duration::hours(3));
 
-        let plain = render(
-            &sample_outcome(snap.clone()),
-            &snap,
-            &Theme::default(),
-            &opts(),
-            now(),
-        );
+        let theme = Theme {
+            marker: "#123abc".into(),
+            ..Theme::default()
+        };
+        let plain = render(&sample_outcome(snap.clone()), &snap, &theme, &opts(), now());
         let paced = render(
             &sample_outcome(snap.clone()),
             &snap,
-            &Theme::default(),
+            &theme,
             &RenderOpts {
                 tooltip_pace_pts: true,
                 ..opts()
@@ -798,9 +771,13 @@ mod tests {
         );
         assert!(plain.tooltip.contains("42% →"), "{}", plain.tooltip);
         assert!(paced.tooltip.contains("42% ↑"), "{}", paced.tooltip);
-        assert_ne!(
-            plain.tooltip, paced.tooltip,
-            "the marker should redraw the bars"
+        let marker = "<span foreground='#123abc'>█</span>";
+        assert!(!plain.tooltip.contains(marker), "{}", plain.tooltip);
+        assert_eq!(
+            paced.tooltip.matches(marker).count(),
+            2,
+            "{}",
+            paced.tooltip
         );
     }
 

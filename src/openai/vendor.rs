@@ -756,11 +756,15 @@ mod tests {
             window_duration: chrono::Duration::days(7),
         });
 
-        let plain = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        let theme = Theme {
+            marker: "#123abc".into(),
+            ..Theme::default()
+        };
+        let plain = render(&oc(s.clone()), &s, &theme, &opts(), now);
         let paced = render(
             &oc(s.clone()),
             &s,
-            &Theme::default(),
+            &theme,
             &RenderOpts {
                 tooltip_pace_pts: true,
                 ..opts()
@@ -769,9 +773,13 @@ mod tests {
         );
         assert!(plain.tooltip.contains("42% →"), "{}", plain.tooltip);
         assert!(paced.tooltip.contains("42% ↑"), "{}", paced.tooltip);
-        assert_ne!(
-            plain.tooltip, paced.tooltip,
-            "the marker should redraw the bars"
+        let marker = "<span foreground='#123abc'>█</span>";
+        assert!(!plain.tooltip.contains(marker), "{}", plain.tooltip);
+        assert_eq!(
+            paced.tooltip.matches(marker).count(),
+            2,
+            "{}",
+            paced.tooltip
         );
     }
 

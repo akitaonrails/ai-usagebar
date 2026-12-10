@@ -2,18 +2,19 @@
 
 ### Added
 
-- **OpenAI/Codex tooltip pacing:** `Codex 5h` and `Codex weekly` in the Waybar
+- **Codex tooltip pacing:** `Codex 5h` and `Codex weekly` in the Waybar
   and CLI tooltip now display ratio pace arrows (`--pace-tolerance`) by default
   and switch to point-delta arrows with elapsed-position markers inside the bars
   when `--tooltip-pace-pts` is passed.
-- **Kimi pacing across tooltip, placeholders, and reports:** Rolling (5h) and
-  weekly (7d) windows now show pace arrows and `--tooltip-pace-pts` elapsed
-  markers in the tooltip, emit elapsed and point-delta pace details in the TUI
-  and `usage --json`, and expose `{kimi_window_elapsed}`,
+- **Kimi pacing across tooltip, placeholders, and reports:** Restored tooltip
+  pace arrows for the rolling (5h) and weekly (7d) windows, with elapsed
+  markers in `--tooltip-pace-pts` mode. Windows with a future reset include
+  elapsed and point-delta details in the TUI and `usage --json`. Added
+  `{kimi_window_elapsed}`,
   `{kimi_window_pace}`, `{kimi_window_pace_indicator}`, `{kimi_weekly_elapsed}`,
   `{kimi_weekly_pace}`, `{kimi_weekly_pace_indicator}`, `{session_elapsed}`,
   and `{weekly_elapsed}` placeholders. The order-date monthly pool stays
-  unpaced.
+  unpaced (#754).
 
 - **`scale` for `[[custom]]` providers.** A metric or text row can multiply the
   numbers it shows, so an API that reports cents or a percentage as a fraction
