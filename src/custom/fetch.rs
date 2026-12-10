@@ -61,14 +61,11 @@ pub(crate) async fn fetch_snapshot_scaled(
 
     let scale_key = scale_key(scales)?;
     let parse = |bytes: &[u8]| parse_cache(bytes, scale_key);
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(snap) = parse(&bytes)
-    {
-        return Ok(crate::outcome::Outcome::cached(snap, cache, false));
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, parse)? {
+        return Ok(outcome);
     }
-    // A fresh cache that will not parse is a projection written by an older
-    // build, a different pointer set or different scales: refetch rather than
-    // show it.
+    // Refetch an unreadable projection or one made with different scales
+    // once any active 429 cooldown ends.
 
     match fetch_live(client, spec, scales, api_key).await {
         Ok(snap) => {
@@ -444,6 +441,36 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(&err, AppError::Http { status: 500, .. }), "{err}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_changed_scale_waits_out_an_active_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(body())
+            .expect(1)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let spec = spec_for(&server);
+        let ttl = Duration::from_secs(3600);
+        fetch_scaled(&spec, &scales(0.01), &cache, ttl)
+            .await
+            .unwrap();
+        let payload = cache.maybe_payload().unwrap().unwrap();
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        // The cached projection is in the old units, but the backoff holds.
+        let err = fetch_scaled(&spec, &scales(0.1), &cache, ttl)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Http { status: 429, .. }), "{err:?}");
+        mock.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), payload);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
     }
 
     #[test]

@@ -43,8 +43,8 @@ codebase.
 - A vendor that answers HTTP 429 is left alone for five minutes: the last good
   snapshot keeps showing marked as stale, or the entry reads "rate limited; next attempt in 4m"
   and no request is made until then (every vendor on the shared cache; Nous
-  Research has its own path). Droid, Grok Bot and Model Studio keep this wait
-  when a cached reading belongs to a previous login and cannot be reused.
+  Research has its own path). When a cached reading cannot be reused, for
+  example because it belongs to a different account, the cooldown still applies.
 - `--pretty`, `--watch N`, and `make smoke` help with local testing and API
   response changes.
 

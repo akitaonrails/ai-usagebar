@@ -132,13 +132,11 @@ pub async fn fetch_snapshot(
     }
 
     // `fresh_payload` is also the shared no-network gate. It may return a
-    // stale payload during backoff; if that payload belongs to another API
-    // key, refuse it and the network rather than using it to discover identity.
-    if target.is_none() && cache.backoff_remaining().is_some() {
-        return Err(AppError::Http {
-            status: 429,
-            body: status_message(429).to_string(),
-        });
+    // stale payload during backoff that this refresh cannot use: one cached
+    // for another account, or for an API key whose account is not known yet.
+    // Refuse it and the network, including the identity lookup.
+    if let Some(remaining) = cache.backoff_remaining() {
+        return Err(crate::cache::rate_limit_error(remaining));
     }
 
     if target.is_none() {
@@ -852,11 +850,58 @@ mod tests {
             ..credential()
         };
 
-        let error = refresh(&cache, &endpoints, &other_key, Duration::ZERO, now())
-            .await
-            .expect_err("another key's cache must be refused during backoff");
+        let error = refresh(
+            &cache,
+            &endpoints,
+            &other_key,
+            Duration::from_secs(60),
+            now(),
+        )
+        .await
+        .expect_err("another key's cache must be refused during backoff");
 
-        assert!(matches!(error, AppError::Http { status: 429, .. }));
+        assert!(matches!(error, AppError::Http { status: 429, body }
+            if body.starts_with("rate limited; next attempt in ")));
         me.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn rate_limit_backoff_never_serves_or_refetches_another_account() {
+        let mut server = mockito::Server::new_async().await;
+        let plan = server
+            .mock("GET", "/api/v1/users/me/plan")
+            .expect(0)
+            .create_async()
+            .await;
+        let limits = server
+            .mock("GET", "/api/v1/users/me/plan/usage-limits")
+            .expect(0)
+            .create_async()
+            .await;
+        let (_dir, cache) = cache_fixture();
+        let endpoints = Endpoints { base: server.url() };
+        let bytes = serde_json::to_vec(&state_repr(
+            &target_key(&endpoints, "usr-1"),
+            &sha256_hex("workos:test-token"),
+            &State::default(),
+        ))
+        .unwrap();
+        cache.write_payload(&bytes).unwrap();
+        cache.write_last_error(429, "rate limited");
+        let other = Credential {
+            account_id: Some("usr-2".to_string()),
+            ..credential()
+        };
+
+        // A nonzero TTL: during backoff it hands back usr-1's payload.
+        let error = refresh(&cache, &endpoints, &other, Duration::from_secs(60), now())
+            .await
+            .expect_err("another account's cache must be refused during backoff");
+
+        assert!(matches!(error, AppError::Http { status: 429, body }
+            if body.starts_with("rate limited; next attempt in ")));
+        plan.assert_async().await;
+        limits.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), bytes);
     }
 }

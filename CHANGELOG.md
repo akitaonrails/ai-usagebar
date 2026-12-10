@@ -19,6 +19,14 @@
   and refresh the pinned release-build actions (#743–#749).
 - Replace the yanked Serde 1.0.229 packages with 1.0.230.
 
+### Fixed
+
+- MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
+  Cline honor rate limits when the cached reading belongs to a previous key or
+  login. The cooldown also holds for unreadable Claude, Codex and Devin
+  readings, and custom readings made with a different `scale`. Usable cached
+  readings still appear as stale (#750).
+
 ## [1.58.0] — 2026-12-07
 
 ### Added

@@ -75,11 +75,10 @@ pub async fn fetch_snapshot_routed(
     let mut auth = creds::read_from(creds_path)?;
     let plan_hint = auth.tokens.plan_type_from_id_token();
 
-    // Corrupt fresh cache falls through to a live fetch rather than returning
-    // an all-zero snapshot.
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse(bytes, cache, false, plan_hint.as_deref())
-    {
+    // A corrupt reading can be fetched again once the cooldown has expired.
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_payload(bytes, plan_hint.as_deref(), cache)
+    })? {
         return Ok(outcome);
     }
 
@@ -251,16 +250,6 @@ async fn lock_credentials(creds_path: &Path) -> Result<Option<LockGuard>> {
         }
         _ => None,
     })
-}
-
-fn reuse(
-    bytes: Vec<u8>,
-    cache: &Cache,
-    stale: bool,
-    plan_hint: Option<&str>,
-) -> Result<FetchOutcome> {
-    let snap = parse_payload(&bytes, plan_hint, cache)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn fallback(
@@ -775,6 +764,48 @@ mod tests {
         .unwrap();
         assert_eq!(out.snapshot.session.as_ref().unwrap().utilization_pct, 37);
         assert!(!out.stale);
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_reading_does_not_bypass_an_active_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let usage = server
+            .mock("GET", "/backend-api/wham/usage")
+            .with_status(200)
+            .with_body(r#"{"plan_type":"pro"}"#)
+            .expect(0)
+            .create_async()
+            .await;
+        let token = server
+            .mock("POST", "/oauth/token")
+            .expect(0)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        cache.write_payload(b"{ truncated").unwrap();
+        let diagnostic = cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        let creds = future_creds();
+        let error = fetch_snapshot(
+            &reqwest::Client::new(),
+            creds.path(),
+            &cache,
+            &Endpoints {
+                usage: format!("{}/backend-api/wham/usage", server.url()),
+                token: format!("{}/oauth/token", server.url()),
+            },
+            Duration::from_secs(3600),
+        )
+        .await
+        .expect_err("a corrupt cached reading cannot bypass the cooldown");
+        assert!(
+            matches!(error, AppError::Http { status: 429, .. }),
+            "{error}"
+        );
+        usage.assert_async().await;
+        token.assert_async().await;
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+        assert_eq!(cache.read_last_error(), Some(diagnostic));
     }
 
     /// The expiry lives behind a second endpoint. It has to reach the cache

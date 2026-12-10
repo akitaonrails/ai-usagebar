@@ -64,10 +64,10 @@ pub async fn fetch_snapshot(
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
     let target = target_key(endpoints, token);
 
-    if let Some(bytes) = cache.fresh_payload(ttl)?
-        && let Ok(snapshot) = parse_cache(&bytes, &target)
+    if let Some(outcome) =
+        crate::outcome::fresh_cached(cache, ttl, |bytes| parse_cache(bytes, &target))?
     {
-        return Ok(crate::outcome::Outcome::cached(snapshot, cache, false));
+        return Ok(outcome);
     }
 
     match fetch_live(client, token, endpoints).await {
@@ -586,6 +586,64 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn another_tokens_cache_waits_out_an_active_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let whoami = server
+            .mock("GET", WHOAMI_PATH)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let credits = server
+            .mock("GET", CREDITS_PATH)
+            .with_body(CREDITS_BODY)
+            .expect(1)
+            .create_async()
+            .await;
+        let subscription = server
+            .mock("GET", SUBSCRIPTIONS_PATH)
+            .with_body(SUBSCRIPTION_BODY)
+            .expect(1)
+            .create_async()
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(dir.path());
+        let endpoints = endpoints(&server);
+        let client = reqwest::Client::new();
+
+        fetch_snapshot(
+            &client,
+            "token-a",
+            &cache,
+            &endpoints,
+            Duration::from_secs(600),
+        )
+        .await
+        .unwrap();
+        let payload = cache.maybe_payload().unwrap().unwrap();
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        // The first account's cache is refused, but the backoff still holds.
+        let err = fetch_snapshot(
+            &client,
+            "token-b",
+            &cache,
+            &endpoints,
+            Duration::from_secs(600),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(err, AppError::Http { status: 429, .. }), "{err:?}");
+        whoami.assert_async().await;
+        credits.assert_async().await;
+        subscription.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), payload);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
     }
 
     #[tokio::test]

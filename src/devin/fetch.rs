@@ -99,9 +99,9 @@ async fn fetch_snapshot_with(
 
     bind_cache_login(cache, &credentials.fingerprint)?;
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &credentials.fingerprint)
-    {
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_cache_at(bytes, &credentials.fingerprint)
+    })? {
         return Ok(outcome);
     }
 
@@ -266,16 +266,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, Some(last_error), original, |bytes| {
         parse_cache_at(bytes, fingerprint)
     })
-}
-
-fn reuse_cache(
-    bytes: &[u8],
-    cache: &Cache,
-    stale: bool,
-    fingerprint: &str,
-) -> Result<FetchOutcome> {
-    let snapshot = parse_cache_at(bytes, fingerprint)?;
-    Ok(crate::outcome::Outcome::cached(snapshot, cache, stale))
 }
 
 fn snapshot_to_cache(snapshot: &DevinSnapshot, fingerprint: &str) -> serde_json::Value {
@@ -971,6 +961,39 @@ mod tests {
             std::fs::read_to_string(cache.dir().join(ACCOUNT_FILE)).unwrap(),
             credentials.fingerprint
         );
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_reading_does_not_bypass_an_active_backoff() {
+        let (_credential_dir, credentials) = credentials(CANARY);
+        let mut server = mockito::Server::new_async().await;
+        let request = request_mock(&mut server, CANARY)
+            .with_status(500)
+            .expect(0)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        bind_cache_login(&cache, &credentials.fingerprint).unwrap();
+        cache.write_payload(b"{ truncated").unwrap();
+        let diagnostic = cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        let error = fetch_snapshot_with(
+            &safe_client(),
+            &credentials,
+            TEST_CLIENT_VERSION,
+            &cache,
+            &Endpoints { base: server.url() },
+            Duration::from_secs(60),
+        )
+        .await
+        .expect_err("a corrupt cached reading cannot bypass the cooldown");
+        assert!(
+            matches!(error, AppError::Http { status: 429, .. }),
+            "{error}"
+        );
+        request.assert_async().await;
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+        assert_eq!(cache.read_last_error(), Some(diagnostic));
     }
 
     #[tokio::test]
