@@ -43,8 +43,11 @@ codebase.
 - A vendor that answers HTTP 429 is left alone for five minutes: the last good
   snapshot keeps showing marked as stale, or the entry reads "rate limited; next attempt in 4m"
   and no request is made until then (every vendor on the shared cache; Nous
-  Research has its own path). Droid, Grok Bot and Model Studio keep this wait
-  when a cached reading belongs to a previous login and cannot be reused.
+  Research has its own path). Droid, Grok Bot, Model Studio, MiniMax,
+  OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and Cline keep
+  this wait when a cached reading belongs to a previous key or login and cannot
+  be reused, and custom providers keep it when the cached rows were made with a
+  different `scale`.
 - `--pretty`, `--watch N`, and `make smoke` help with local testing and API
   response changes.
 
