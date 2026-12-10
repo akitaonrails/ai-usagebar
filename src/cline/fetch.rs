@@ -860,4 +860,43 @@ mod tests {
         assert!(matches!(error, AppError::Http { status: 429, .. }));
         me.assert_async().await;
     }
+
+    #[tokio::test]
+    async fn rate_limit_backoff_never_serves_or_refetches_another_account() {
+        let mut server = mockito::Server::new_async().await;
+        let plan = server
+            .mock("GET", "/api/v1/users/me/plan")
+            .expect(0)
+            .create_async()
+            .await;
+        let limits = server
+            .mock("GET", "/api/v1/users/me/plan/usage-limits")
+            .expect(0)
+            .create_async()
+            .await;
+        let (_dir, cache) = cache_fixture();
+        let endpoints = Endpoints { base: server.url() };
+        let bytes = serde_json::to_vec(&state_repr(
+            &target_key(&endpoints, "usr-1"),
+            &sha256_hex("workos:test-token"),
+            &State::default(),
+        ))
+        .unwrap();
+        cache.write_payload(&bytes).unwrap();
+        cache.write_last_error(429, "rate limited");
+        let other = Credential {
+            account_id: Some("usr-2".to_string()),
+            ..credential()
+        };
+
+        // A nonzero TTL: during backoff it hands back usr-1's payload.
+        let error = refresh(&cache, &endpoints, &other, Duration::from_secs(60), now())
+            .await
+            .expect_err("another account's cache must be refused during backoff");
+
+        assert!(matches!(error, AppError::Http { status: 429, .. }));
+        plan.assert_async().await;
+        limits.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), bytes);
+    }
 }
