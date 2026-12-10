@@ -835,6 +835,52 @@ mod tests {
         assert_eq!(cache.read_last_error(), None);
     }
 
+    /// A rate limit or an outage at the token endpoint is not a rejected login
+    /// either: it keeps its HTTP status, never asks for `kiro-cli login`, and a
+    /// 429 arms the backoff like one from the usage call.
+    #[tokio::test]
+    async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
+        for status in [429u16, 503] {
+            let mut server = mockito::Server::new_async().await;
+            let token = server
+                .mock("POST", "/token")
+                .with_status(status.into())
+                .with_body("private upstream text")
+                .expect(1)
+                .create_async()
+                .await;
+            let db_dir = TempDir::new().unwrap();
+            let db_path = seed_db(&db_dir, "2000-01-01T00:00:00Z");
+            let (_cache_dir, cache) = cache_fixture();
+
+            let err = fetch_snapshot_at(
+                &reqwest::Client::new(),
+                &db_path,
+                &cache,
+                Duration::ZERO,
+                Some(&Endpoints {
+                    usage_limits: server.url(),
+                    token: format!("{}/token", server.url()),
+                }),
+                Utc::now(),
+            )
+            .await
+            .unwrap_err();
+
+            let expected = format!("Kiro CLI token endpoint returned HTTP {status}");
+            match &err {
+                AppError::Http { status: got, body } => {
+                    assert_eq!(*got, status);
+                    assert_eq!(*body, expected);
+                }
+                other => panic!("expected Http, got {other:?}"),
+            }
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(status));
+            assert_eq!(cache.backoff_remaining().is_some(), status == 429);
+            token.assert_async().await;
+        }
+    }
+
     #[tokio::test]
     async fn a_stale_cache_falls_back_when_the_live_call_fails() {
         let mut server = mockito::Server::new_async().await;
