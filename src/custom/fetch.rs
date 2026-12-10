@@ -58,8 +58,10 @@ pub async fn fetch_snapshot_scaled(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
+    let scale_key = scale_key(scales)?;
+    let parse = |bytes: &[u8]| parse_cache(bytes, scale_key.as_deref());
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(snap) = parse_cache(&bytes, scales)
+        && let Ok(snap) = parse(&bytes)
     {
         return Ok(crate::outcome::Outcome::cached(snap, cache, false));
     }
@@ -67,13 +69,9 @@ pub async fn fetch_snapshot_scaled(
     // build, a different pointer set or different scales: refetch rather than
     // show it.
 
-    let parse = |bytes: &[u8]| parse_cache(bytes, scales);
     match fetch_live(client, spec, scales, api_key).await {
         Ok(snap) => {
-            let bytes = serde_json::to_vec(&CachedProjection {
-                scales: scales.clone(),
-                snapshot: snap.clone(),
-            })?;
+            let bytes = serialize_cache(&snap, scale_key.as_deref())?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
@@ -91,20 +89,38 @@ pub async fn fetch_snapshot_scaled(
     }
 }
 
-/// The cache payload: the projection and the scales it was made with. A
-/// payload from before `scale` existed has no `scales` key and reads as made
-/// with none, which is what it was.
+/// Keep scaled snapshots nested so old builds cannot display them as bare
+/// unscaled snapshots after a downgrade.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct CachedProjection {
-    #[serde(default, skip_serializing_if = "CustomRowScales::is_empty")]
-    scales: CustomRowScales,
-    #[serde(flatten)]
-    snapshot: CustomSnapshot,
+struct ScaledProjection<K, S> {
+    scale_key: K,
+    snapshot: S,
 }
 
-fn parse_cache(bytes: &[u8], scales: &CustomRowScales) -> Result<CustomSnapshot> {
-    let cached: CachedProjection = serde_json::from_slice(bytes)?;
-    if cached.scales != *scales {
+fn scale_key(scales: &CustomRowScales) -> Result<Option<String>> {
+    // The row maps serialize in key order. Compare their exact representation
+    // instead of parsing the floating-point values back out of JSON.
+    Ok((!scales.is_empty())
+        .then(|| serde_json::to_string(scales))
+        .transpose()?)
+}
+
+fn serialize_cache(snapshot: &CustomSnapshot, scale_key: Option<&str>) -> Result<Vec<u8>> {
+    Ok(match scale_key {
+        Some(scale_key) => serde_json::to_vec(&ScaledProjection {
+            scale_key,
+            snapshot,
+        })?,
+        None => serde_json::to_vec(snapshot)?,
+    })
+}
+
+fn parse_cache(bytes: &[u8], scale_key: Option<&str>) -> Result<CustomSnapshot> {
+    let Some(scale_key) = scale_key else {
+        return Ok(serde_json::from_slice(bytes)?);
+    };
+    let cached: ScaledProjection<String, CustomSnapshot> = serde_json::from_slice(bytes)?;
+    if cached.scale_key != scale_key {
         return Err(AppError::Schema(
             "cached custom projection was made with a different `scale`".to_string(),
         ));
@@ -433,15 +449,26 @@ mod tests {
         // Caches written before `scale` existed must keep reading, and an
         // unscaled provider keeps writing exactly what they contain.
         let bare = serde_json::to_vec(&warm_snapshot()).unwrap();
-        let wrapped = serde_json::to_vec(&CachedProjection {
-            scales: CustomRowScales::default(),
-            snapshot: warm_snapshot(),
-        })
-        .unwrap();
+        let wrapped = serialize_cache(&warm_snapshot(), None).unwrap();
         assert_eq!(wrapped, bare);
-        let read = parse_cache(&bare, &CustomRowScales::default()).unwrap();
+        let read = parse_cache(&bare, None).unwrap();
         assert_eq!(read, warm_snapshot());
-        assert!(parse_cache(&bare, &scales(0.01)).is_err());
+        let key = scale_key(&scales(0.01)).unwrap();
+        assert!(parse_cache(&bare, key.as_deref()).is_err());
+    }
+
+    #[test]
+    fn a_pre_scale_build_cannot_reuse_a_scaled_projection() {
+        let key = scale_key(&scales(0.01)).unwrap();
+        let wrapped = serialize_cache(&warm_snapshot(), key.as_deref()).unwrap();
+        // The pre-scale parser deserialized CustomSnapshot directly. Losing
+        // the setting on downgrade should refetch, not display scaled units.
+        assert!(serde_json::from_slice::<CustomSnapshot>(&wrapped).is_err());
+        assert!(parse_cache(&wrapped, None).is_err());
+        assert_eq!(
+            parse_cache(&wrapped, key.as_deref()).unwrap(),
+            warm_snapshot()
+        );
     }
 
     #[tokio::test]
