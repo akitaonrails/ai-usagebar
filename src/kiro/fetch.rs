@@ -399,17 +399,26 @@ async fn fetch_live(
         .map_err(|_| {
             AppError::Transport(format!("kiro token refresh timeout: {}", endpoints.token))
         })?
-        .map_err(|e| {
+        .map_err(|e| match e {
             // A refresh that never reached the token endpoint says nothing
             // about the login: keep it transient, so the cache covers it the
             // way it covers the usage call's own network failures.
-            if e.is_transient() {
-                e
-            } else {
-                AppError::Credentials(format!(
-                    "Kiro CLI token refresh failed ({e}). Run `kiro-cli login` again."
-                ))
+            e if e.is_transient() => e,
+            // Nor does a timeout, a rate limit or an outage at the endpoint.
+            // Keep the status, so a 429 arms the backoff like one from the
+            // usage call. The body names only the status, because "token
+            // refresh failed" reads as a lost login; a definitive 4xx is one.
+            AppError::Http { status, .. }
+                if !(400..500).contains(&status) || matches!(status, 408 | 429) =>
+            {
+                AppError::Http {
+                    status,
+                    body: format!("Kiro CLI token endpoint returned HTTP {status}"),
+                }
             }
+            e => AppError::Credentials(format!(
+                "Kiro CLI token refresh failed ({e}). Run `kiro-cli login` again."
+            )),
         })?;
         let expires_in = i64::try_from(refreshed.expires_in)
             .map_err(|_| AppError::Schema("kiro token refresh expiry is out of range".into()))?;
