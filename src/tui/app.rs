@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use reqwest::Client;
 
 use crate::cache::DEFAULT_TTL;
-use crate::config::{Config, CustomProviderConfig};
+use crate::config::{Config, CustomProviderConfig, RuntimeConfig, RuntimePreferences};
 use crate::error::{AppError, Result};
 use crate::outcome::fetch_api_keyed;
 use crate::theme::Theme;
@@ -664,7 +664,34 @@ pub async fn refresh_one(
     tab: &TabId,
     freshness: Freshness,
 ) -> TabState {
-    match build_outcome(client, config, tab, freshness).await {
+    refresh_one_with_preferences(
+        client,
+        config,
+        tab,
+        freshness,
+        &RuntimePreferences::default(),
+    )
+    .await
+}
+
+/// Fetch and render one tab using the preferences in the loaded config file.
+pub async fn refresh_one_with_config(
+    client: &Client,
+    config: &RuntimeConfig,
+    tab: &TabId,
+    freshness: Freshness,
+) -> TabState {
+    refresh_one_with_preferences(client, config, tab, freshness, &config.preferences).await
+}
+
+async fn refresh_one_with_preferences(
+    client: &Client,
+    config: &Config,
+    tab: &TabId,
+    freshness: Freshness,
+    preferences: &RuntimePreferences,
+) -> TabState {
+    match build_outcome(client, config, tab, freshness, preferences).await {
         Ok(outcome) => {
             // Resolve the cache age (a duration from "now" at fetch time) into an
             // absolute instant ONCE. Without this, sections_for would recompute
@@ -762,6 +789,7 @@ async fn build_outcome(
     config: &Config,
     tab: &TabId,
     freshness: Freshness,
+    preferences: &RuntimePreferences,
 ) -> Result<VendorOutcome> {
     let vendor = match &tab.source {
         TabSource::Builtin(vendor) => *vendor,
@@ -773,7 +801,7 @@ async fn build_outcome(
             })?;
             let api_key = spec.resolve_api_key()?;
             let cache = crate::cache::Cache::for_vendor_account("custom", id)?;
-            let scales = config.custom_scales.for_provider(id);
+            let scales = preferences.custom_scales.for_provider(id);
             return fetch_custom_outcome(client, spec, scales, &api_key, cache).await;
         }
     };
@@ -900,7 +928,12 @@ async fn build_outcome(
             let outcome = fetch_api_keyed(
                 async {
                     crate::deepseek::fetch::fetch_configured_snapshot(
-                        client, &api_key, &cache, &endpoints, ttl,
+                        client,
+                        &api_key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        preferences.deepseek_currency,
                     )
                     .await
                     .map(Into::into)

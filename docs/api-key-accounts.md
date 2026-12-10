@@ -79,6 +79,8 @@ app waits for that timer without showing the unidentified reading.
 
 Everything else in the section applies to every account of that provider:
 
+- `currency` (`[deepseek]`) — one USD or CNY preference for all its accounts;
+  when omitted, `DEEPSEEK_CURRENCY` is used, then automatic USD-first selection.
 - `region` (`[moonshot]`, `[minimax]`) — keys from two regions cannot share one
   section, because a key issued for one host is rejected by the other.
 - `organization_id` (`[kilo]`) — every account reads the same organization's

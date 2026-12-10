@@ -557,11 +557,23 @@ The limit must be finite and greater than zero; anything else fails at load
 with the offending section named. There is no built-in limit: leave it out
 and nothing changes.
 
-For DeepSeek, set `DEEPSEEK_CURRENCY=CNY` or `USD` in the environment that
-launches the tray, TUI, or widget to select that balance for all accounts.
+For DeepSeek, save a currency preference in the same configuration file:
+
+```toml
+[deepseek]
+currency = "CNY"          # "USD" or "CNY", case-insensitive
+```
+
+It applies to the default and all named DeepSeek accounts in the tray, TUI,
+reports, and widget, regardless of the environment used to launch them. An
+explicit config value takes precedence over `DEEPSEEK_CURRENCY`; when config
+omits it, the existing environment variable still works. Both accept
+surrounding whitespace. Omit the setting and unset the variable to keep the
+automatic USD-first selection with CNY as a fallback.
+
 An explicit currency must be present in the API response; it is not converted
-or replaced by the other currency. Leave the variable unset to keep the
-USD-first default with CNY as a fallback. Specify `display_limit` in the
+or replaced by the other currency. Changing it requires a new reading and
+still honors any active rate-limit cooldown. Specify `display_limit` in the
 units of the selected balance.
 
 DeepInfra also shows the current calendar-month spend and the account's monthly

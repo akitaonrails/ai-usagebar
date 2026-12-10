@@ -6,9 +6,12 @@
   numbers it shows, so an API that reports cents or a percentage as a fraction
   shows the right figure. On a `used`/`limit` metric the percentage still comes
   from the numbers as sent. Changing `scale` refetches instead of showing a
-  cached reading in the old units. Rows without it are unchanged, and the
-  public `CustomMetricSpec` and `CustomTextSpec` types keep their shape: the
-  factors are read into the new `Config::custom_scales`.
+  cached reading in the old units. Rows without it are unchanged (#714).
+
+- DeepSeek accepts a persistent `[deepseek] currency` preference for the default
+  and all named accounts. Explicit config takes precedence over
+  `DEEPSEEK_CURRENCY`; without either, automatic USD-first selection is unchanged
+  (#741).
 
 ## [1.58.0] — 2026-12-07
 

@@ -53,6 +53,7 @@ pub(crate) async fn fetch_configured_snapshot(
     cache: &Cache,
     endpoints: &Endpoints,
     cache_ttl: Duration,
+    currency: Option<CurrencyPreference>,
 ) -> Result<FetchOutcome> {
     fetch_snapshot_for(
         client,
@@ -60,7 +61,7 @@ pub(crate) async fn fetch_configured_snapshot(
         cache,
         endpoints,
         cache_ttl,
-        CurrencyPreference::from_env()?,
+        CurrencyPreference::resolve(currency, || std::env::var("DEEPSEEK_CURRENCY"))?,
     )
     .await
 }
@@ -240,6 +241,69 @@ mod tests {
         let cache = Cache::at(td.path().join("deepseek"));
         cache.ensure_dir().unwrap();
         (td, cache)
+    }
+
+    #[tokio::test]
+    async fn configured_currency_applies_to_default_and_named_accounts() {
+        let dir = TempDir::new().unwrap();
+        let config_file = dir.path().join("config.toml");
+        std::fs::write(
+            &config_file,
+            r#"
+            [deepseek]
+            currency = " cNy "
+            api_key_env = ""
+            api_key = "test-default"
+
+            [[deepseek.accounts]]
+            label = "work"
+            api_key = "test-work"
+            "#,
+        )
+        .unwrap();
+        let config = crate::config::RuntimeConfig::load_from(&config_file).unwrap();
+        let client = reqwest::Client::new();
+        let mut server = mockito::Server::new_async().await;
+        let endpoints = Endpoints {
+            balance: format!("{}/user/balance", server.url()),
+        };
+        for (label, balance) in [(None, 12.0), (Some("work"), 34.0)] {
+            // Empty/absent environment names and an injected absent Keychain
+            // keep both account lookups entirely within the synthetic config.
+            let key = config
+                .resolve_account_api_key_for_with(crate::vendor::VendorId::Deepseek, label, None)
+                .unwrap();
+            let cache = Cache::at(dir.path().join(label.unwrap_or("default")));
+            let request = server
+                .mock("GET", "/user/balance")
+                .match_header("authorization", format!("Bearer {key}").as_str())
+                .with_body(serde_json::json!({
+                    "is_available": true,
+                    "balance_infos": [
+                        {"currency":"USD", "total_balance":"2.00", "granted_balance":"0.00", "topped_up_balance":"2.00"},
+                        {"currency":"CNY", "total_balance":balance.to_string(), "granted_balance":"0.00", "topped_up_balance":balance.to_string()}
+                    ]
+                }).to_string())
+                .expect(1)
+                .create_async()
+                .await;
+            for cached in [false, true] {
+                let outcome = fetch_configured_snapshot(
+                    &client,
+                    &key,
+                    &cache,
+                    &endpoints,
+                    Duration::from_secs(300),
+                    config.preferences.deepseek_currency,
+                )
+                .await
+                .unwrap();
+                assert_eq!(outcome.snapshot.currency, "CNY");
+                assert_eq!(outcome.snapshot.balance, balance);
+                assert_eq!(outcome.off_the_wire(), !cached);
+            }
+            request.assert_async().await;
+        }
     }
 
     #[tokio::test]

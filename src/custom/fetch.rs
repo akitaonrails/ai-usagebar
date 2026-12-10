@@ -11,13 +11,14 @@
 //! round-trips through serde, so the fallback parse is `serde_json::from_slice`.
 //!
 //! A projection is already in the units its rows' `scale` asked for, so the
-//! payload also records those scales. A cache written under different ones is
+//! payload also identifies those scales. A cache written under different ones is
 //! skipped on both paths, fresh reuse and stale fallback: a changed `scale`
 //! must never leave the old units on screen until the cache ages out.
 
 use std::time::Duration;
 
 use reqwest::header::{HeaderName, HeaderValue};
+use sha2::{Digest, Sha256};
 
 use crate::cache::{Cache, acquire_lock_async};
 use crate::config::{CustomProviderConfig, CustomRowScales};
@@ -33,7 +34,7 @@ const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 /// specialised to its snapshot.
 pub type FetchOutcome = crate::outcome::Outcome<CustomSnapshot>;
 
-/// [`fetch_snapshot_scaled`] with no `scale` on any row.
+/// Fetch a custom provider using the original, unscaled projection.
 pub async fn fetch_snapshot(
     client: &reqwest::Client,
     spec: &CustomProviderConfig,
@@ -47,7 +48,7 @@ pub async fn fetch_snapshot(
 
 /// Fetches and projects `spec`, converting its rows by `scales` (the
 /// provider's entry in [`crate::config::CustomScales`]).
-pub async fn fetch_snapshot_scaled(
+pub(crate) async fn fetch_snapshot_scaled(
     client: &reqwest::Client,
     spec: &CustomProviderConfig,
     scales: &CustomRowScales,
@@ -59,7 +60,7 @@ pub async fn fetch_snapshot_scaled(
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
     let scale_key = scale_key(scales)?;
-    let parse = |bytes: &[u8]| parse_cache(bytes, scale_key.as_deref());
+    let parse = |bytes: &[u8]| parse_cache(bytes, scale_key);
     if let Some(bytes) = cache.fresh_payload(cache_ttl)?
         && let Ok(snap) = parse(&bytes)
     {
@@ -71,7 +72,7 @@ pub async fn fetch_snapshot_scaled(
 
     match fetch_live(client, spec, scales, api_key).await {
         Ok(snap) => {
-            let bytes = serialize_cache(&snap, scale_key.as_deref())?;
+            let bytes = serialize_cache(&snap, scale_key)?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
@@ -92,20 +93,21 @@ pub async fn fetch_snapshot_scaled(
 /// Keep scaled snapshots nested so old builds cannot display them as bare
 /// unscaled snapshots after a downgrade.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct ScaledProjection<K, S> {
-    scale_key: K,
+struct ScaledProjection<S> {
+    scale_key: [u8; 32],
     snapshot: S,
 }
 
-fn scale_key(scales: &CustomRowScales) -> Result<Option<String>> {
-    // The row maps serialize in key order. Compare their exact representation
-    // instead of parsing the floating-point values back out of JSON.
-    Ok((!scales.is_empty())
-        .then(|| serde_json::to_string(scales))
-        .transpose()?)
+fn scale_key(scales: &CustomRowScales) -> Result<Option<[u8; 32]>> {
+    if scales.is_empty() {
+        return Ok(None);
+    }
+    // Sorted row maps have a stable representation. Hash it so cache
+    // validation never has to round-trip a float or store a redacted string.
+    Ok(Some(Sha256::digest(serde_json::to_vec(scales)?).into()))
 }
 
-fn serialize_cache(snapshot: &CustomSnapshot, scale_key: Option<&str>) -> Result<Vec<u8>> {
+fn serialize_cache(snapshot: &CustomSnapshot, scale_key: Option<[u8; 32]>) -> Result<Vec<u8>> {
     Ok(match scale_key {
         Some(scale_key) => serde_json::to_vec(&ScaledProjection {
             scale_key,
@@ -115,11 +117,11 @@ fn serialize_cache(snapshot: &CustomSnapshot, scale_key: Option<&str>) -> Result
     })
 }
 
-fn parse_cache(bytes: &[u8], scale_key: Option<&str>) -> Result<CustomSnapshot> {
+fn parse_cache(bytes: &[u8], scale_key: Option<[u8; 32]>) -> Result<CustomSnapshot> {
     let Some(scale_key) = scale_key else {
         return Ok(serde_json::from_slice(bytes)?);
     };
-    let cached: ScaledProjection<String, CustomSnapshot> = serde_json::from_slice(bytes)?;
+    let cached: ScaledProjection<CustomSnapshot> = serde_json::from_slice(bytes)?;
     if cached.scale_key != scale_key {
         return Err(AppError::Schema(
             "cached custom projection was made with a different `scale`".to_string(),
@@ -454,21 +456,18 @@ mod tests {
         let read = parse_cache(&bare, None).unwrap();
         assert_eq!(read, warm_snapshot());
         let key = scale_key(&scales(0.01)).unwrap();
-        assert!(parse_cache(&bare, key.as_deref()).is_err());
+        assert!(parse_cache(&bare, key).is_err());
     }
 
     #[test]
     fn a_pre_scale_build_cannot_reuse_a_scaled_projection() {
         let key = scale_key(&scales(0.01)).unwrap();
-        let wrapped = serialize_cache(&warm_snapshot(), key.as_deref()).unwrap();
+        let wrapped = serialize_cache(&warm_snapshot(), key).unwrap();
         // The pre-scale parser deserialized CustomSnapshot directly. Losing
         // the setting on downgrade should refetch, not display scaled units.
         assert!(serde_json::from_slice::<CustomSnapshot>(&wrapped).is_err());
         assert!(parse_cache(&wrapped, None).is_err());
-        assert_eq!(
-            parse_cache(&wrapped, key.as_deref()).unwrap(),
-            warm_snapshot()
-        );
+        assert_eq!(parse_cache(&wrapped, key).unwrap(), warm_snapshot());
     }
 
     #[tokio::test]

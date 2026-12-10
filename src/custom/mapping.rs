@@ -29,14 +29,14 @@ pub const MAX_STRING_CHARS: usize = 200;
 /// legitimately on the wrong side of the line.
 const EPOCH_MS_THRESHOLD: f64 = 1e11;
 
-/// [`project_scaled`] with no `scale` on any row.
+/// Project the API response without scaling its values.
 pub fn project(body: &Value, spec: &CustomProviderConfig) -> Result<CustomSnapshot> {
     project_scaled(body, spec, &CustomRowScales::default())
 }
 
 /// Projects `body` through `spec`, converting each row by its `scale` from
 /// `scales` (see [`crate::config::CustomScales`]).
-pub fn project_scaled(
+pub(crate) fn project_scaled(
     body: &Value,
     spec: &CustomProviderConfig,
     scales: &CustomRowScales,
