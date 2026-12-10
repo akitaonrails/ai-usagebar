@@ -69,8 +69,8 @@ pub async fn fetch_snapshot(
 
     let target = target_key(endpoints, api_key);
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false, &target)
+    if let Some(outcome) =
+        crate::outcome::fresh_cached(cache, cache_ttl, |bytes| parse_cache(bytes, &target))?
     {
         return Ok(outcome);
     }
@@ -121,11 +121,6 @@ fn fallback_with_error(
     crate::outcome::fallback(cache, last_error, original, |bytes| {
         parse_cache(bytes, target)
     })
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool, target: &str) -> Result<FetchOutcome> {
-    let snap = parse_cache(bytes, target)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn window_repr(w: &UsageWindow) -> serde_json::Value {
