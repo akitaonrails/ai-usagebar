@@ -366,10 +366,20 @@ async fn refresh(
         .await
         .map_err(|_| AppError::Transport(format!("grokbot token refresh timeout: {token_url}")))?
         .map_err(|e| AppError::Transport(format!("grokbot token refresh: {e}")))?;
-    if !resp.status().is_success() {
+    let status = resp.status().as_u16();
+    // Only a definitive 4xx (anything but 408/429) means the sign-in is gone.
+    // A timeout, a rate limit or an outage keeps its status, so a 429 arms
+    // the backoff like one from the usage call. The body is never upstream's.
+    if (400..500).contains(&status) && !matches!(status, 408 | 429) {
         return Err(AppError::Credentials(
             "Grok Bot token refresh was rejected; sign in to the Grok Bot desktop app again".into(),
         ));
+    }
+    if !resp.status().is_success() {
+        return Err(AppError::Http {
+            status,
+            body: format!("Grok Bot token endpoint returned HTTP {status}"),
+        });
     }
     let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
     let parsed: RefreshResponse = serde_json::from_slice(&bytes)
