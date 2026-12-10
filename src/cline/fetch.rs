@@ -135,11 +135,8 @@ pub async fn fetch_snapshot(
     // stale payload during backoff that this refresh cannot use: one cached
     // for another account, or for an API key whose account is not known yet.
     // Refuse it and the network, including the identity lookup.
-    if cache.backoff_remaining().is_some() {
-        return Err(AppError::Http {
-            status: 429,
-            body: status_message(429).to_string(),
-        });
+    if let Some(remaining) = cache.backoff_remaining() {
+        return Err(crate::cache::rate_limit_error(remaining));
     }
 
     if target.is_none() {
@@ -853,11 +850,18 @@ mod tests {
             ..credential()
         };
 
-        let error = refresh(&cache, &endpoints, &other_key, Duration::ZERO, now())
-            .await
-            .expect_err("another key's cache must be refused during backoff");
+        let error = refresh(
+            &cache,
+            &endpoints,
+            &other_key,
+            Duration::from_secs(60),
+            now(),
+        )
+        .await
+        .expect_err("another key's cache must be refused during backoff");
 
-        assert!(matches!(error, AppError::Http { status: 429, .. }));
+        assert!(matches!(error, AppError::Http { status: 429, body }
+            if body.starts_with("rate limited; next attempt in ")));
         me.assert_async().await;
     }
 
@@ -894,7 +898,8 @@ mod tests {
             .await
             .expect_err("another account's cache must be refused during backoff");
 
-        assert!(matches!(error, AppError::Http { status: 429, .. }));
+        assert!(matches!(error, AppError::Http { status: 429, body }
+            if body.starts_with("rate limited; next attempt in ")));
         plan.assert_async().await;
         limits.assert_async().await;
         assert_eq!(cache.maybe_payload().unwrap().unwrap(), bytes);

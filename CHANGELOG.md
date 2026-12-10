@@ -23,9 +23,9 @@
 
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or
-  login, and custom providers when it was made with a different `scale`. Polls
-  no longer reach the provider and extend the 429 cooldown; usable readings
-  still appear as stale (#750).
+  login. The cooldown also holds for unreadable Claude, Codex and Devin
+  readings, and custom readings made with a different `scale`. Usable cached
+  readings still appear as stale (#750).
 
 ## [1.58.0] — 2026-12-07
 

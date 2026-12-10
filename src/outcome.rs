@@ -260,6 +260,7 @@ mod tests {
         let hit = fresh_cached(&cache, ttl, parse_ok).unwrap().unwrap();
         assert_eq!(hit.snapshot, "last good");
         assert!(hit.stale);
+        assert_eq!(hit.last_error, Some((429, "rate limited".into())));
     }
 
     #[test]

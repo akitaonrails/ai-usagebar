@@ -64,9 +64,8 @@ pub(crate) async fn fetch_snapshot_scaled(
     if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, parse)? {
         return Ok(outcome);
     }
-    // A fresh cache that will not parse is a projection written by an older
-    // build, a different pointer set or different scales: refetch rather than
-    // show it, once an active 429 backoff has run out.
+    // Refetch an unreadable projection or one made with different scales
+    // once any active 429 cooldown ends.
 
     match fetch_live(client, spec, scales, api_key).await {
         Ok(snap) => {

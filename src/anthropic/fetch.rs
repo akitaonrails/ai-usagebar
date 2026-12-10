@@ -85,11 +85,10 @@ pub async fn fetch_snapshot(
     let (mut creds, creds_source) = creds::resolve(creds_target)?;
     let plan_label = creds.claude_ai_oauth.plan_label();
 
-    // Corrupt fresh cache falls through to a live fetch rather than returning
-    // an all-zero snapshot labelled "Unknown".
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, plan_label.clone(), cache, false)
-    {
+    // A corrupt reading can be fetched again once the cooldown has expired.
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_payload(bytes, plan_label.clone())
+    })? {
         return Ok(outcome);
     }
 
@@ -272,16 +271,6 @@ async fn acquire_credential_lock(
         return Ok(None);
     };
     acquire_lock_async(path, timeout).await.map(Some)
-}
-
-fn reuse_cache(
-    bytes: Vec<u8>,
-    plan_label: String,
-    cache: &Cache,
-    stale: bool,
-) -> Result<FetchOutcome> {
-    let snap = parse_payload(&bytes, plan_label)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn fallback_to_cache(
@@ -499,6 +488,44 @@ mod tests {
         );
         assert_ne!(outcome.snapshot.plan, "Unknown");
         assert!(!outcome.stale);
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_reading_does_not_bypass_an_active_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let usage = server
+            .mock("GET", "/api/oauth/usage")
+            .with_status(200)
+            .with_body(r#"{"five_hour":{"utilization":42}}"#)
+            .expect(0)
+            .create_async()
+            .await;
+        let token = server.mock("POST", "/token").expect(0).create_async().await;
+        let (_td, cache) = cache_fixture();
+        cache.write_payload(b"{ truncated").unwrap();
+        let diagnostic = cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        let creds = future_creds();
+        let error = fetch_snapshot(
+            &reqwest::Client::new(),
+            &creds::CredsTarget::Explicit(creds.path().to_path_buf()),
+            &cache,
+            &Endpoints {
+                usage: format!("{}/api/oauth/usage", server.url()),
+                token: format!("{}/token", server.url()),
+            },
+            Duration::from_secs(3600),
+        )
+        .await
+        .expect_err("a corrupt cached reading cannot bypass the cooldown");
+        assert!(
+            matches!(error, AppError::Http { status: 429, .. }),
+            "{error}"
+        );
+        usage.assert_async().await;
+        token.assert_async().await;
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+        assert_eq!(cache.read_last_error(), Some(diagnostic));
     }
 
     #[tokio::test]
