@@ -20,7 +20,7 @@ pub struct BalanceInfo {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum CurrencyPreference {
+pub(crate) enum CurrencyPreference {
     #[default]
     Auto,
     Usd,
@@ -28,8 +28,20 @@ pub(super) enum CurrencyPreference {
 }
 
 impl CurrencyPreference {
-    pub(super) fn from_env() -> Result<Self> {
-        Self::from_env_value(std::env::var("DEEPSEEK_CURRENCY").as_deref())
+    pub(crate) fn from_config_value(value: &str) -> Result<Self> {
+        Self::from_env_value(Ok(value)).map_err(|_| {
+            AppError::Other("[deepseek] currency must be USD or CNY, or be omitted".into())
+        })
+    }
+
+    pub(super) fn resolve(
+        configured: Option<Self>,
+        environment: impl FnOnce() -> std::result::Result<String, std::env::VarError>,
+    ) -> Result<Self> {
+        if let Some(value) = configured {
+            return Ok(value);
+        }
+        Self::from_env_value(environment().as_deref())
     }
 
     fn from_env_value(value: std::result::Result<&str, &std::env::VarError>) -> Result<Self> {
@@ -84,7 +96,7 @@ impl BalanceResponse {
             if let Some(wanted) = preference.selected() {
                 unique(&self.balance_infos, wanted)?.ok_or_else(|| {
                     AppError::Schema(format!(
-                        "deepseek: response had no {wanted} balance (DEEPSEEK_CURRENCY)"
+                        "deepseek: response had no {wanted} balance (selected currency)"
                     ))
                 })?
             } else {
@@ -183,6 +195,48 @@ mod tests {
         assert_eq!(parse(Ok(" cny ")).unwrap(), Cny);
         assert_eq!(parse(Err(&std::env::VarError::NotPresent)).unwrap(), Auto);
         assert!(parse(Ok("EUR")).is_err());
+    }
+
+    #[test]
+    fn configured_currency_precedes_the_environment_without_reading_it() {
+        for (value, expected) in [
+            (" usd ", CurrencyPreference::Usd),
+            ("CnY", CurrencyPreference::Cny),
+        ] {
+            assert_eq!(
+                CurrencyPreference::resolve(
+                    Some(CurrencyPreference::from_config_value(value).unwrap()),
+                    || panic!("config must win"),
+                )
+                .unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn absent_currency_config_keeps_the_environment_and_automatic_defaults() {
+        assert_eq!(
+            CurrencyPreference::resolve(None, || Ok(" cNy ".into())).unwrap(),
+            CurrencyPreference::Cny
+        );
+        assert_eq!(
+            CurrencyPreference::resolve(None, || Ok("USD".into())).unwrap(),
+            CurrencyPreference::Usd
+        );
+        assert_eq!(
+            CurrencyPreference::resolve(None, || Err(std::env::VarError::NotPresent)).unwrap(),
+            CurrencyPreference::Auto
+        );
+        for value in ["", " ", "EUR", "auto"] {
+            assert!(CurrencyPreference::resolve(None, || Ok(value.into())).is_err());
+        }
+        assert!(
+            CurrencyPreference::resolve(None, || {
+                Err(std::env::VarError::NotUnicode("invalid".into()))
+            })
+            .is_err()
+        );
     }
 
     /// The legitimate zero: a drained account still renders, it is not an error.

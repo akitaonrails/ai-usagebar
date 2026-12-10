@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- DeepSeek accepts a persistent `[deepseek] currency` preference for the default
+  and all named accounts. Explicit config takes precedence over
+  `DEEPSEEK_CURRENCY`; without either, automatic USD-first selection is unchanged
+  (#741).
+
 ### Changed
 
 - Update `ctrlc`, `getrandom`, `windows-sys`, `global-hotkey`, and `sha2`,
