@@ -33,7 +33,7 @@ fn configured_scale_reaches_the_report_and_its_cache() {
         [[custom]]
         id = "test"
         name = "Test"
-        short_name = "test"
+        short_name = "qzt"
         url = "{}/usage"
         allow_http = true
         api_key_env = "TEST_CUSTOM_KEY"
