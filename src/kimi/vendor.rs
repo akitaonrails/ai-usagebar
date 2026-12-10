@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::countdown;
 use crate::format::{placeholders, substitute, updated_at_hm};
-use crate::pacing::PaceSeverity;
+use crate::pacing::{self, PaceSeverity, window_placeholders};
 use crate::pango::{color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
 use crate::tooltip::{Line as TooltipLine, WindowRow, push_window_with_row, render_bordered};
@@ -84,13 +84,32 @@ fn window(pct: i32, resets_at: Option<DateTime<Utc>>, duration: chrono::Duration
     }
 }
 
+/// Build placeholders with the historical default pacing tolerance.
+///
+/// Keep this signature stable for library callers. Rendering uses the private
+/// tolerance-aware helper so `--pace-tolerance` still applies.
 pub fn build_placeholders(
     snap: &KimiSnapshot,
+    now: DateTime<Utc>,
+) -> HashMap<&'static str, String> {
+    build_placeholders_with_tolerance(snap, pacing::DEFAULT_TOLERANCE, now)
+}
+
+fn build_placeholders_with_tolerance(
+    snap: &KimiSnapshot,
+    pace_tolerance: u32,
     now: DateTime<Utc>,
 ) -> HashMap<&'static str, String> {
     let plan = snap.plan.as_deref().unwrap_or("Kimi");
     let weekly_pct = snap.weekly_pct();
     let window_pct = snap.window_pct();
+    let rolling_window =
+        (snap.window_limit > 0).then(|| window(window_pct, snap.window_reset_at, ROLLING_WINDOW));
+    let weekly_window = snap
+        .has_weekly
+        .then(|| window(weekly_pct, snap.weekly_reset_at, WEEKLY_WINDOW));
+    let rolling_pace = window_placeholders(rolling_window.as_ref(), pace_tolerance, now);
+    let weekly_pace = window_placeholders(weekly_window.as_ref(), pace_tolerance, now);
     // The newer response shape has no weekly bucket: the weekly placeholders
     // resolve to empty strings (the codebase's missing-placeholder
     // convention) rather than a fabricated 0.
@@ -125,11 +144,13 @@ pub fn build_placeholders(
             "weekly_reset",
             weekly(countdown::format(snap.weekly_reset_at, now)),
         ),
+        ("weekly_elapsed", weekly_pace.elapsed.clone()),
         ("session_pct", window(window_pct.to_string())),
         (
             "session_reset",
             window(countdown::format(snap.window_reset_at, now)),
         ),
+        ("session_elapsed", rolling_pace.elapsed.clone()),
         // Kimi-specific placeholders.
         ("kimi_plan", plan.to_string()),
         ("kimi_weekly_pct", weekly(weekly_pct.to_string())),
@@ -143,6 +164,9 @@ pub fn build_placeholders(
             "kimi_weekly_reset",
             weekly(countdown::format(snap.weekly_reset_at, now)),
         ),
+        ("kimi_weekly_elapsed", weekly_pace.elapsed),
+        ("kimi_weekly_pace", weekly_pace.ratio_pace),
+        ("kimi_weekly_pace_indicator", weekly_pace.point_pace),
         (
             "kimi_monthly_pct",
             monthly(snap.monthly_pct.unwrap_or(0).to_string()),
@@ -162,6 +186,9 @@ pub fn build_placeholders(
             "kimi_window_reset",
             window(countdown::format(snap.window_reset_at, now)),
         ),
+        ("kimi_window_elapsed", rolling_pace.elapsed),
+        ("kimi_window_pace", rolling_pace.ratio_pace),
+        ("kimi_window_pace_indicator", rolling_pace.point_pace),
     ])
 }
 
@@ -181,7 +208,7 @@ pub fn render(
         .format
         .clone()
         .unwrap_or_else(|| default_format(snap).to_string());
-    let values = build_placeholders(snap, now);
+    let values = build_placeholders_with_tolerance(snap, opts.pace_tolerance, now);
     // User formats are Pango markup after Waybar renders them. Escape API
     // strings there, while retaining raw values for the default tooltip (which
     // escapes exactly once at its markup insertion point).
@@ -207,7 +234,7 @@ pub fn render(
     let tooltip = if let Some(fmt) = opts.tooltip_format.as_deref() {
         substitute(fmt, &pango_values)
     } else {
-        render_tooltip(outcome, snap, theme, now)
+        render_tooltip(outcome, snap, theme, opts, now)
     };
 
     WaybarOutput {
@@ -221,11 +248,14 @@ fn render_tooltip(
     outcome: &VendorOutcome,
     snap: &KimiSnapshot,
     theme: &Theme,
+    opts: &RenderOpts,
     now: DateTime<Utc>,
 ) -> String {
     let blue = &theme.blue;
     let dim = &theme.dim;
     let fg = &theme.fg;
+    let row =
+        |w: &UsageWindow| WindowRow::paced(w, now, opts.pace_tolerance, opts.tooltip_pace_pts);
 
     let plan_color = severity_color(severity(snap), theme);
 
@@ -249,27 +279,22 @@ fn render_tooltip(
     // pair is the percentage in longhand: project it onto a window and the
     // bar carries it, like every other vendor's.
     if snap.window_limit > 0 {
+        let w = window(snap.window_pct(), snap.window_reset_at, ROLLING_WINDOW);
         lines.push(TooltipLine::Body("".into()));
         push_window_with_row(
             &mut lines,
             "  󰅁  Rolling window (5h)",
-            &window(snap.window_pct(), snap.window_reset_at, ROLLING_WINDOW),
+            &w,
             theme,
             now,
-            WindowRow::default(),
+            row(&w),
         );
     }
 
     if snap.has_weekly {
+        let w = window(snap.weekly_pct(), snap.weekly_reset_at, WEEKLY_WINDOW);
         lines.push(TooltipLine::Body("".into()));
-        push_window_with_row(
-            &mut lines,
-            "  󰅄  Weekly quota",
-            &window(snap.weekly_pct(), snap.weekly_reset_at, WEEKLY_WINDOW),
-            theme,
-            now,
-            WindowRow::default(),
-        );
+        push_window_with_row(&mut lines, "  󰅄  Weekly quota", &w, theme, now, row(&w));
     }
 
     if let Some(monthly_pct) = snap.monthly_pct {
@@ -637,6 +662,9 @@ mod tests {
             "kimi_weekly_limit",
             "kimi_weekly_remaining",
             "kimi_weekly_reset",
+            "kimi_weekly_elapsed",
+            "kimi_weekly_pace",
+            "kimi_weekly_pace_indicator",
             "kimi_monthly_pct",
             "kimi_monthly_reset",
             "kimi_window_pct",
@@ -644,9 +672,14 @@ mod tests {
             "kimi_window_limit",
             "kimi_window_remaining",
             "kimi_window_reset",
+            "kimi_window_elapsed",
+            "kimi_window_pace",
+            "kimi_window_pace_indicator",
             "plan",
             "weekly_pct",
+            "weekly_elapsed",
             "session_pct",
+            "session_elapsed",
         ] {
             assert!(values.contains_key(key), "missing placeholder {key}");
         }
@@ -687,16 +720,162 @@ mod tests {
         assert!(!out.tooltip.contains("100"), "{}", out.tooltip);
     }
 
-    /// Kimi opts out of pacing, like Codex; the rows must not sprout a glyph
-    /// on their own.
     #[test]
-    fn tooltip_rows_carry_no_pace_glyph() {
-        let snap = sample_snap();
-        let outcome = sample_outcome(snap.clone());
-        let out = render(&outcome, &snap, &Theme::default(), &opts(), now());
+    fn tooltip_shows_pace_arrows_for_rolling_and_weekly_windows() {
+        let mut snap = sample_snap();
+        snap.window_used = 70;
+        snap.window_remaining = 30;
+        snap.window_reset_at = Some(now() + chrono::Duration::hours(3));
+        let out = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &Theme::default(),
+            &opts(),
+            now(),
+        );
+        assert!(out.tooltip.contains("70% ↑"), "{}", out.tooltip);
+        assert!(out.tooltip.contains("26% ↓"), "{}", out.tooltip);
+
+        snap.weekly_reset_at = None;
+        let out = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &Theme::default(),
+            &opts(),
+            now(),
+        );
+        assert!(out.tooltip.contains("26% →"), "{}", out.tooltip);
+    }
+
+    #[test]
+    fn the_elapsed_marker_and_point_glyph_stay_behind_tooltip_pace_pts() {
+        let mut snap = sample_snap();
+        snap.window_used = 42;
+        snap.window_remaining = 58;
+        snap.window_reset_at = Some(now() + chrono::Duration::hours(3));
+
+        let theme = Theme {
+            marker: "#123abc".into(),
+            ..Theme::default()
+        };
+        let plain = render(&sample_outcome(snap.clone()), &snap, &theme, &opts(), now());
+        let paced = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &theme,
+            &RenderOpts {
+                tooltip_pace_pts: true,
+                ..opts()
+            },
+            now(),
+        );
+        assert!(plain.tooltip.contains("42% →"), "{}", plain.tooltip);
+        assert!(paced.tooltip.contains("42% ↑"), "{}", paced.tooltip);
+        let marker = "<span foreground='#123abc'>█</span>";
+        assert!(!plain.tooltip.contains(marker), "{}", plain.tooltip);
+        assert_eq!(
+            paced.tooltip.matches(marker).count(),
+            2,
+            "{}",
+            paced.tooltip
+        );
+    }
+
+    #[test]
+    fn tooltip_and_placeholders_respect_pace_tolerance() {
+        let mut snap = sample_snap();
+        snap.window_used = 44;
+        snap.window_remaining = 56;
+        snap.window_reset_at = Some(now() + chrono::Duration::hours(3));
+
+        let tight = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &Theme::default(),
+            &opts(),
+            now(),
+        );
+        let wide = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &Theme::default(),
+            &RenderOpts {
+                pace_tolerance: 15,
+                format: Some(
+                    "{kimi_window_pace} {kimi_window_pace_indicator} {kimi_window_elapsed}".into(),
+                ),
+                ..opts()
+            },
+            now(),
+        );
+        assert!(tight.tooltip.contains("44% ↑"), "{}", tight.tooltip);
+
+        let wide_tip = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &Theme::default(),
+            &RenderOpts {
+                pace_tolerance: 15,
+                ..opts()
+            },
+            now(),
+        );
+        assert!(wide_tip.tooltip.contains("44% →"), "{}", wide_tip.tooltip);
+        assert!(wide.text.contains("→ ↑ 40"), "{}", wide.text);
+    }
+
+    #[test]
+    fn monthly_row_stays_unpaced_even_with_tooltip_pace_pts() {
+        let mut snap = monthly_snap();
+        snap.window_limit = 0;
+        snap.window_used = 0;
+        snap.window_remaining = 0;
+        snap.window_reset_at = None;
+
+        let plain = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &Theme::default(),
+            &opts(),
+            now(),
+        );
+        let paced = render(
+            &sample_outcome(snap.clone()),
+            &snap,
+            &Theme::default(),
+            &RenderOpts {
+                tooltip_pace_pts: true,
+                ..opts()
+            },
+            now(),
+        );
+        assert_eq!(plain.tooltip, paced.tooltip);
         for glyph in ['↑', '→', '↓'] {
-            assert!(!out.tooltip.contains(glyph), "{}", out.tooltip);
+            assert!(!paced.tooltip.contains(glyph), "{}", paced.tooltip);
         }
+    }
+
+    #[test]
+    fn absent_rolling_window_leaves_session_and_window_pace_placeholders_empty() {
+        let mut snap = sample_snap();
+        snap.window_limit = 0;
+        snap.window_used = 0;
+        snap.window_remaining = 0;
+        snap.window_reset_at = None;
+
+        let values = build_placeholders(&snap, now());
+        for key in [
+            "session_elapsed",
+            "kimi_window_elapsed",
+            "kimi_window_pace",
+            "kimi_window_pace_indicator",
+        ] {
+            assert_eq!(values[key], "", "{key} must render empty");
+        }
+        assert_eq!(values["weekly_elapsed"], "42");
+        assert_eq!(values["kimi_weekly_elapsed"], "42");
+        assert_eq!(values["kimi_weekly_pace"], "↓");
+        assert_eq!(values["kimi_weekly_pace_indicator"], "↓");
     }
 
     /// The tooltip runs shortest window first, the way Claude's and Codex's
@@ -761,8 +940,12 @@ mod tests {
             "kimi_weekly_limit",
             "kimi_weekly_remaining",
             "kimi_weekly_reset",
+            "kimi_weekly_elapsed",
+            "kimi_weekly_pace",
+            "kimi_weekly_pace_indicator",
             "weekly_pct",
             "weekly_reset",
+            "weekly_elapsed",
         ] {
             assert_eq!(values[key], "", "{key} must render empty");
         }

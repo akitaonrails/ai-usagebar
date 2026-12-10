@@ -12,8 +12,10 @@ use crate::format::{
 use crate::pacing::PaceSeverity;
 use crate::pango::{color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
-use crate::tooltip::{Line as TooltipLine, push_window, render_bordered};
-use crate::usage::{OpenAiSnapshot, OpenAiSource};
+use crate::tooltip::{
+    Line as TooltipLine, WindowRow, push_window, push_window_with_row, render_bordered,
+};
+use crate::usage::{OpenAiSnapshot, OpenAiSource, UsageWindow};
 use crate::vendor::{RenderOpts, VendorId, VendorOutcome};
 use crate::waybar::{Class, WaybarOutput};
 
@@ -220,7 +222,7 @@ pub fn render(
     let tooltip = if let Some(fmt) = opts.tooltip_format.as_deref() {
         substitute(fmt, &values)
     } else {
-        render_tooltip(outcome, snap, theme, now)
+        render_tooltip(outcome, snap, theme, opts, now)
     };
 
     WaybarOutput {
@@ -244,11 +246,14 @@ fn render_tooltip(
     outcome: &VendorOutcome,
     snap: &OpenAiSnapshot,
     theme: &Theme,
+    opts: &RenderOpts,
     now: DateTime<Utc>,
 ) -> String {
     let blue = &theme.blue;
     let dim = &theme.dim;
     let fg = &theme.fg;
+    let row =
+        |w: &UsageWindow| WindowRow::paced(w, now, opts.pace_tolerance, opts.tooltip_pace_pts);
 
     let mut lines: Vec<TooltipLine> = Vec::new();
     lines.push(TooltipLine::Center(format!(
@@ -259,7 +264,14 @@ fn render_tooltip(
     lines.push(TooltipLine::Body("".into()));
 
     if let Some(session) = snap.session.as_ref() {
-        push_window(&mut lines, "  󰔟  Codex 5h", session, theme, now, None);
+        push_window_with_row(
+            &mut lines,
+            "  󰔟  Codex 5h",
+            session,
+            theme,
+            now,
+            row(session),
+        );
     } else if snap.weekly.is_some() {
         lines.push(TooltipLine::Body(format!(
             " <span foreground='{dim}'>  Codex 5h — Not reported</span>"
@@ -269,7 +281,14 @@ fn render_tooltip(
         if snap.session.is_some() {
             lines.push(TooltipLine::Body("".into()));
         }
-        push_window(&mut lines, "  󰃰  Codex weekly", weekly, theme, now, None);
+        push_window_with_row(
+            &mut lines,
+            "  󰃰  Codex weekly",
+            weekly,
+            theme,
+            now,
+            row(weekly),
+        );
     } else if snap.session.is_some() {
         lines.push(TooltipLine::Body("".into()));
         lines.push(TooltipLine::Body(format!(
@@ -415,6 +434,7 @@ impl From<FetchOutcome> for VendorOutcome {
 mod tests {
     use super::*;
     use crate::usage::{OpenAiSnapshot, OpenAiSource, UsageWindow};
+    use chrono::TimeZone;
 
     fn sample() -> OpenAiSnapshot {
         OpenAiSnapshot {
@@ -697,13 +717,135 @@ mod tests {
         assert_eq!(severity(&s), PaceSeverity::Critical);
     }
 
-    /// Codex was left out of the tooltip pace change on purpose. It calls the
-    /// stable `push_window`, so the glyph the row helper learned must not leak
-    /// through that path.
     #[test]
-    fn tooltip_rows_carry_no_pace_glyph() {
-        let s = sample();
-        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
+    fn tooltip_shows_pace_arrows_for_session_and_weekly() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = Some(UsageWindow {
+            utilization_pct: 80,
+            resets_at: Some(now + chrono::Duration::hours(3)),
+            window_duration: chrono::Duration::hours(5),
+        });
+        s.weekly = Some(UsageWindow {
+            utilization_pct: 5,
+            resets_at: Some(now + chrono::Duration::days(6)),
+            window_duration: chrono::Duration::days(7),
+        });
+
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        assert!(out.tooltip.contains("80% ↑"), "{}", out.tooltip);
+        assert!(out.tooltip.contains("5% ↓"), "{}", out.tooltip);
+
+        s.weekly.as_mut().unwrap().resets_at = None;
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        assert!(out.tooltip.contains("5% →"), "{}", out.tooltip);
+    }
+
+    #[test]
+    fn tooltip_elapsed_marker_and_point_glyph_stay_behind_tooltip_pace_pts() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = Some(UsageWindow {
+            utilization_pct: 42,
+            resets_at: Some(now + chrono::Duration::hours(3)),
+            window_duration: chrono::Duration::hours(5),
+        });
+        s.weekly = Some(UsageWindow {
+            utilization_pct: 30,
+            resets_at: Some(now + chrono::Duration::hours(84)),
+            window_duration: chrono::Duration::days(7),
+        });
+
+        let theme = Theme {
+            marker: "#123abc".into(),
+            ..Theme::default()
+        };
+        let plain = render(&oc(s.clone()), &s, &theme, &opts(), now);
+        let paced = render(
+            &oc(s.clone()),
+            &s,
+            &theme,
+            &RenderOpts {
+                tooltip_pace_pts: true,
+                ..opts()
+            },
+            now,
+        );
+        assert!(plain.tooltip.contains("42% →"), "{}", plain.tooltip);
+        assert!(paced.tooltip.contains("42% ↑"), "{}", paced.tooltip);
+        let marker = "<span foreground='#123abc'>█</span>";
+        assert!(!plain.tooltip.contains(marker), "{}", plain.tooltip);
+        assert_eq!(
+            paced.tooltip.matches(marker).count(),
+            2,
+            "{}",
+            paced.tooltip
+        );
+    }
+
+    #[test]
+    fn tooltip_pace_respects_pace_tolerance() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = Some(UsageWindow {
+            utilization_pct: 44,
+            resets_at: Some(now + chrono::Duration::hours(3)),
+            window_duration: chrono::Duration::hours(5),
+        });
+        s.weekly = None;
+
+        let tight = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        let wide = render(
+            &oc(s.clone()),
+            &s,
+            &Theme::default(),
+            &RenderOpts {
+                pace_tolerance: 15,
+                ..opts()
+            },
+            now,
+        );
+        assert!(tight.tooltip.contains("44% ↑"), "{}", tight.tooltip);
+        assert!(wide.tooltip.contains("44% →"), "{}", wide.tooltip);
+    }
+
+    #[test]
+    fn code_review_and_additional_limits_stay_unpaced_in_tooltip() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = None;
+        s.weekly = None;
+        s.code_review = Some(UsageWindow {
+            utilization_pct: 80,
+            resets_at: Some(now + chrono::Duration::days(3)),
+            window_duration: chrono::Duration::days(7),
+        });
+        s.additional_limits = vec![crate::usage::OpenAiNamedLimit {
+            name: "GPT-5.3-Codex-Spark".into(),
+            session: Some(UsageWindow {
+                utilization_pct: 70,
+                resets_at: Some(now + chrono::Duration::hours(3)),
+                window_duration: chrono::Duration::hours(5),
+            }),
+            weekly: Some(UsageWindow {
+                utilization_pct: 25,
+                resets_at: Some(now + chrono::Duration::days(4)),
+                window_duration: chrono::Duration::days(7),
+            }),
+        }];
+
+        let out = render(
+            &oc(s.clone()),
+            &s,
+            &Theme::default(),
+            &RenderOpts {
+                tooltip_pace_pts: true,
+                ..opts()
+            },
+            now,
+        );
+        assert!(out.tooltip.contains("Code review (weekly)"));
+        assert!(out.tooltip.contains("GPT-5.3-Codex-Spark (5h)"));
         for glyph in ['↑', '→', '↓'] {
             assert!(!out.tooltip.contains(glyph), "{}", out.tooltip);
         }

@@ -72,6 +72,37 @@ impl Pacing {
     }
 }
 
+/// Ready-to-substitute values for fixed-window placeholders. An absent
+/// window has empty fields; a present window with no reset is neutral.
+#[derive(Default)]
+pub(crate) struct WindowPlaceholderPace {
+    pub(crate) elapsed: String,
+    pub(crate) ratio_pace: String,
+    pub(crate) point_pace: String,
+}
+
+pub(crate) fn window_placeholders(
+    window: Option<&crate::usage::UsageWindow>,
+    tolerance: u32,
+    now: DateTime<Utc>,
+) -> WindowPlaceholderPace {
+    let Some(window) = window else {
+        return WindowPlaceholderPace::default();
+    };
+    let pace = calc(
+        window.utilization_pct,
+        window.resets_at,
+        now,
+        window.window_duration,
+        tolerance,
+    );
+    WindowPlaceholderPace {
+        elapsed: pace.elapsed_pct.to_string(),
+        ratio_pace: pace.ratio_pace.glyph().to_string(),
+        point_pace: pace.point_pace.glyph().to_string(),
+    }
+}
+
 /// Compute pacing for a usage window.
 ///
 /// `usage_pct` is the vendor-reported utilization (0..=100, integer to match
@@ -110,8 +141,8 @@ pub fn calc(
 
     // Ratio-based icon and label (only meaningful once any time has elapsed).
     let (ratio_pace, ratio_label) = if elapsed_pct > 0 {
-        let pacing_x100 = (usage_pct * 100) / elapsed_pct;
-        let tol = tolerance as i32;
+        let pacing_x100 = i64::from(usage_pct) * 100 / i64::from(elapsed_pct);
+        let tol = i64::from(tolerance);
         if pacing_x100 > 100 + tol {
             let dev = (pacing_x100 - 100).min(999);
             (Pace::Ahead, format!("{dev}% ahead"))
@@ -269,6 +300,18 @@ mod tests {
         assert_eq!(p.ratio_label, "on track");
         assert_eq!(p.point_pace, Pace::Ahead);
         assert_eq!(p.point_label, "2pts ahead");
+    }
+
+    #[test]
+    fn large_ratio_tolerance_does_not_overflow_or_change_point_pace() {
+        let now = at(12, 0);
+        let reset = now + chrono::Duration::minutes(150);
+        for tolerance in [i32::MAX as u32, u32::MAX] {
+            let p = calc(70, Some(reset), now, FIVE_H, tolerance);
+            assert_eq!(p.ratio_pace, Pace::OnTrack);
+            assert_eq!(p.point_pace, Pace::Ahead);
+            assert_eq!(p.delta, 20);
+        }
     }
 
     #[test]

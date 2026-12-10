@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::countdown;
 use crate::format::{placeholders, substitute, updated_at_hm};
-use crate::pacing::{self, PaceSeverity};
+use crate::pacing::{self, PaceSeverity, window_placeholders};
 use crate::pango::{color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
 use crate::tooltip::{Line as TooltipLine, WindowRow, push_window_with_row, render_bordered};
@@ -51,9 +51,9 @@ fn build_placeholders_with_tolerance(
     let session_pct = window_pct(snap.session.as_ref());
     let weekly_pct = window_pct(snap.weekly.as_ref());
     let monthly_pct = window_pct(snap.monthly.as_ref());
-    let session = window_pacing(snap.session.as_ref(), pace_tolerance, now);
-    let weekly = window_pacing(snap.weekly.as_ref(), pace_tolerance, now);
-    let monthly = window_pacing(snap.monthly.as_ref(), pace_tolerance, now);
+    let session = window_placeholders(snap.session.as_ref(), pace_tolerance, now);
+    let weekly = window_placeholders(snap.weekly.as_ref(), pace_tolerance, now);
+    let monthly = window_placeholders(snap.monthly.as_ref(), pace_tolerance, now);
     let cost = snap.activity_cost.clone().unwrap_or_else(|| "—".into());
 
     placeholders(vec![
@@ -136,31 +136,6 @@ fn window_reset_text(window: Option<&UsageWindow>, now: DateTime<Utc>) -> String
     match window {
         Some(w) => countdown::format(w.resets_at, now),
         None => String::new(),
-    }
-}
-
-#[derive(Default)]
-struct WindowPacing {
-    elapsed: String,
-    ratio_pace: String,
-    point_pace: String,
-}
-
-fn window_pacing(w: Option<&UsageWindow>, pace_tolerance: u32, now: DateTime<Utc>) -> WindowPacing {
-    let Some(w) = w else {
-        return WindowPacing::default();
-    };
-    let p = pacing::calc(
-        w.utilization_pct,
-        w.resets_at,
-        now,
-        w.window_duration,
-        pace_tolerance,
-    );
-    WindowPacing {
-        elapsed: p.elapsed_pct.to_string(),
-        ratio_pace: p.ratio_pace.glyph().to_string(),
-        point_pace: p.point_pace.glyph().to_string(),
     }
 }
 

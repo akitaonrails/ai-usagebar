@@ -2518,11 +2518,25 @@ fn kimi_sections(s: &crate::usage::KimiSnapshot, now: DateTime<Utc>, tol: u32) -
 
     if s.window_limit > 0 {
         let w = window(s.window_pct(), s.window_reset_at, ROLLING_WINDOW);
-        push_window(&mut v, "Rolling window (5h)", &w, now, tol, false);
+        push_window(
+            &mut v,
+            "Rolling window (5h)",
+            &w,
+            now,
+            tol,
+            w.resets_at.is_some_and(|reset| reset > now),
+        );
     }
     if s.has_weekly {
         let w = window(s.weekly_pct(), s.weekly_reset_at, WEEKLY_WINDOW);
-        push_window(&mut v, "Weekly quota", &w, now, tol, false);
+        push_window(
+            &mut v,
+            "Weekly quota",
+            &w,
+            now,
+            tol,
+            w.resets_at.is_some_and(|reset| reset > now),
+        );
     }
     if let Some(monthly_pct) = s.monthly_pct {
         // The monthly pool resets from the order date, so there is no fixed
@@ -5170,16 +5184,19 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing metric {label}"))
         };
 
-        // The bar carries the percentage, so the footnote is the plain
-        // `Resets in …` every other window row shows — not the counters, which
-        // against Kimi's limit of 100 only restate the percentage.
         let (weekly_value, weekly_footnote) = find_footnote("Weekly quota");
         assert_eq!(weekly_value, "26%");
-        assert_eq!(weekly_footnote, "Resets in 4d 0h");
+        assert_eq!(
+            weekly_footnote,
+            "Resets in 4d 0h · 42% elapsed · 16pts under"
+        );
 
         let (window_value, window_footnote) = find_footnote("Rolling window (5h)");
         assert_eq!(window_value, "15%");
-        assert_eq!(window_footnote, "Resets in 2h 00m");
+        assert_eq!(
+            window_footnote,
+            "Resets in 2h 00m · 60% elapsed · 45pts under"
+        );
     }
 
     /// Every vendor holding both a short and a long window opens on the short
@@ -5329,6 +5346,20 @@ mod tests {
             .filter(|p| matches!(p.section, Section::Metric { .. }))
             .collect();
         assert_eq!(metrics.len(), 2);
+        let rolling = metrics
+            .iter()
+            .find(|p| {
+                matches!(
+                    &p.section,
+                    Section::Metric { label, .. } if label == "Rolling window (5h)"
+                )
+            })
+            .expect("a Rolling window (5h) metric");
+        assert!(matches!(
+            &rolling.section,
+            Section::Metric { value_label, footnote, .. }
+            if value_label == "15%" && footnote == "Resets in 2h 00m · 60% elapsed · 45pts under"
+        ));
         let monthly = metrics
             .iter()
             .find(|p| matches!(&p.section, Section::Metric { label, .. } if label == "Monthly"))

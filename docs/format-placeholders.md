@@ -94,7 +94,7 @@ has one pool, so it maps `kiro_pct` to both percentage slots, and Nous Research
 maps `nous_pct` and `nous_renewal` the same way.
 
 Claude and Codex also provide `*_elapsed`, `*_pace`, and `*_bar` families.
-Z.AI, MiniMax, OpenCode Go, and Cursor provide elapsed aliases plus provider-specific pace families.
+Z.AI, MiniMax, OpenCode Go, Kimi, and Cursor provide elapsed aliases plus provider-specific pace families.
 Antigravity provides elapsed values plus `{session_model}`, `{weekly_model}`,
 `{scoped_model}`, and `{extra_model}` for whichever of its four windows the
 running product reports — a product that exposes only weekly buckets leaves the
@@ -149,7 +149,10 @@ selects — most of the time both are `0`.
 `{oai_cloud_msgs}`, `{oai_resets_available}`, `{oai_resets}`
 
 Session and weekly families are empty when the API omits that window. The
-default widget automatically uses weekly values for a weekly-only response.
+default widget automatically uses weekly values for a weekly-only response. The
+default tooltip shows ratio pace arrows on `Codex 5h` and `Codex weekly`
+(honoring `--pace-tolerance`) and switches to point-delta arrows with elapsed
+bar markers behind `--tooltip-pace-pts`.
 
 When a response supplies only a relative reset interval, cached readings keep
 the deadline anchored to their original timestamp. Reusing them during the
@@ -294,26 +297,35 @@ US dollars. `{dif_limit}` is the monthly spending limit or `no limit`, and
 
 `{kimi_plan}`, `{kimi_weekly_pct}`, `{kimi_weekly_used}`,
 `{kimi_weekly_limit}`, `{kimi_weekly_remaining}`, `{kimi_weekly_reset}`,
+`{kimi_weekly_elapsed}`, `{kimi_weekly_pace}`, `{kimi_weekly_pace_indicator}`,
 `{kimi_window_pct}`, `{kimi_window_used}`, `{kimi_window_limit}`,
-`{kimi_window_remaining}`, `{kimi_window_reset}`,
-`{kimi_monthly_pct}`, `{kimi_monthly_reset}`
+`{kimi_window_remaining}`, `{kimi_window_reset}`, `{kimi_window_elapsed}`,
+`{kimi_window_pace}`, `{kimi_window_pace_indicator}`, `{kimi_monthly_pct}`,
+`{kimi_monthly_reset}`
 
 These cover the subscription quota and rolling five-hour window from
 `api.kimi.com/coding/v1/usages`. The default format is
 `5h {kimi_window_pct}% · 7d {kimi_weekly_pct}%`, shortest window first like
 every other two-window vendor. Generic aliases are `{plan}` for the plan,
-`{weekly_pct}` for weekly usage, and `{session_pct}` for the five-hour
-window.
+`{weekly_pct}` / `{weekly_reset}` / `{weekly_elapsed}` for weekly usage, and
+`{session_pct}` / `{session_reset}` / `{session_elapsed}` for the five-hour
+window. A present rolling or weekly window whose API response omits its reset
+uses the shared neutral pacing values: elapsed `0` and arrow `→`; an absent
+window returns empty elapsed and pace strings. `--pace-tolerance` controls the
+ratio pace glyph, and `--tooltip-pace-pts` selects the point-delta glyph and
+elapsed marker on the 5h and 7d tooltip rows. The order-date monthly pool has
+no fixed length and stays unpaced. The TUI and usage report omit pace
+details when the reset is missing or has already passed.
 
 Accounts on the newer response shape have no weekly bucket — only the
 combined monthly pool — so the weekly placeholders (`kimi_weekly_*` and the
-`weekly_pct`/`weekly_reset` aliases) render empty there, and
+`weekly_pct`/`weekly_reset`/`weekly_elapsed` aliases) render empty there, and
 `{kimi_monthly_pct}` / `{kimi_monthly_reset}` carry the monthly pool
 instead. On legacy-shape accounts the monthly placeholders render empty.
 The default format follows the shape: newer-shape accounts get
 `5h {kimi_window_pct}% · mo {kimi_monthly_pct}%`. When Kimi reports no rolling
 five-hour window, the window placeholders (`kimi_window_*` and the
-`session_pct`/`session_reset` aliases) render empty, and the default format
+`session_pct`/`session_reset`/`session_elapsed` aliases) render empty, and the default format
 shows only the long window the account has (`7d {kimi_weekly_pct}%` or
 `mo {kimi_monthly_pct}%`).
 
