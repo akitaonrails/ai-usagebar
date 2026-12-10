@@ -132,9 +132,10 @@ pub async fn fetch_snapshot(
     }
 
     // `fresh_payload` is also the shared no-network gate. It may return a
-    // stale payload during backoff; if that payload belongs to another API
-    // key, refuse it and the network rather than using it to discover identity.
-    if target.is_none() && cache.backoff_remaining().is_some() {
+    // stale payload during backoff that this refresh cannot use: one cached
+    // for another account, or for an API key whose account is not known yet.
+    // Refuse it and the network, including the identity lookup.
+    if cache.backoff_remaining().is_some() {
         return Err(AppError::Http {
             status: 429,
             body: status_message(429).to_string(),
