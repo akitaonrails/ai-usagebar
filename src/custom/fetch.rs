@@ -444,6 +444,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_changed_scale_waits_out_an_active_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(body())
+            .expect(1)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let spec = spec_for(&server);
+        let ttl = Duration::from_secs(3600);
+        fetch_scaled(&spec, &scales(0.01), &cache, ttl)
+            .await
+            .unwrap();
+        let payload = cache.maybe_payload().unwrap().unwrap();
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        // The cached projection is in the old units, but the backoff holds.
+        let err = fetch_scaled(&spec, &scales(0.1), &cache, ttl)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::Http { status: 429, .. }), "{err:?}");
+        mock.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), payload);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+    }
+
     #[test]
     fn an_unscaled_payload_is_the_bare_snapshot() {
         // Caches written before `scale` existed must keep reading, and an
