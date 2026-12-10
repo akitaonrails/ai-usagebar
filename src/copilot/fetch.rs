@@ -275,6 +275,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_tokens_cache_waits_out_an_active_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let request = server
+            .mock("GET", "/copilot_internal/user")
+            .expect(0)
+            .create_async()
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let cache = cache_in(dir.path());
+        let endpoints = Endpoints {
+            user: format!("{}/copilot_internal/user", server.url()),
+        };
+        let snapshot = Snapshot {
+            plan: "pro".into(),
+            premium: Some(Quota {
+                percent_remaining: 80,
+                entitlement: Some(300),
+                remaining: Some(240),
+                unlimited: false,
+            }),
+            chat: None,
+            completions: None,
+            reset_at: None,
+        };
+        // Cached under the previous token: refused, but the backoff holds.
+        let seed = serde_json::json!({
+            "target": target_key(&endpoints, "previous-oauth-token"),
+            "snapshot": snapshot,
+        });
+        let bytes = serde_json::to_vec(&seed).unwrap();
+        cache.write_payload(&bytes).unwrap();
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        let err = fetch_snapshot(
+            &reqwest::Client::new(),
+            "mock-oauth-token",
+            &cache,
+            &endpoints,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Http { status: 429, .. }), "{err:?}");
+        request.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), bytes);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+    }
+
+    #[tokio::test]
     async fn invalid_success_body_is_schema_error_on_a_cold_cache() {
         let mut server = mockito::Server::new_async().await;
         server
