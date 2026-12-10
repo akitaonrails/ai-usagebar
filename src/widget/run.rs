@@ -1208,7 +1208,7 @@ async fn deepseek_output(cli: &Cli, config: &crate::config::RuntimeConfig) -> Re
                 &cache,
                 &endpoints,
                 DEFAULT_TTL,
-                config.deepseek_currency,
+                config.preferences.deepseek_currency,
             )
             .await
         },

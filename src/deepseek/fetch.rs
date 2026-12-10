@@ -294,7 +294,7 @@ mod tests {
                     &cache,
                     &endpoints,
                     Duration::from_secs(300),
-                    config.deepseek_currency,
+                    config.preferences.deepseek_currency,
                 )
                 .await
                 .unwrap();

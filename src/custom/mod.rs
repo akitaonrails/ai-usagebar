@@ -11,3 +11,4 @@ pub mod types;
 pub mod vendor;
 
 pub use fetch::fetch_snapshot;
+pub(crate) use fetch::fetch_snapshot_scaled;

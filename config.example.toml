@@ -90,12 +90,17 @@
 # limit = "/requests/limit"
 # # percent = "/requests/pct"    # ...or a ready-made percentage instead of both
 # # currency = "USD"             # optional 3-letter uppercase code; formats both as money
+# # scale = 0.01                 # optional; multiplies the amounts shown (0.01 turns cents
+#                                # into dollars; the percentage still comes from the raw
+#                                # numbers), or `percent` itself (100 turns 0.71 into 71%).
+#                                # See README, "Converting units with `scale`"
 # resets_at = "/requests/reset"  # RFC 3339 string, or epoch seconds / milliseconds
 # window_secs = 3600             # window length for pacing (>= 60)
 # [[custom.texts]]               # a free-text row
 # label = "Tier"
 # value = "/account/tier"        # string, number or boolean
 # # currency = "USD"             # optional 3-letter uppercase code; numeric values only
+# # scale = 0.01                 # optional; multiplies the value; numeric values only
 #
 # Muse Code subscription quota is now a native provider: see [muse-code]
 # below and docs/muse-code.md. Legacy custom counters may retain id = "muse"
