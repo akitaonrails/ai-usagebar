@@ -64,10 +64,10 @@ pub async fn fetch_snapshot(
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
     let target = target_key(endpoints, token);
 
-    if let Some(bytes) = cache.fresh_payload(ttl)?
-        && let Ok(snapshot) = parse_cache(&bytes, &target)
+    if let Some(outcome) =
+        crate::outcome::fresh_cached(cache, ttl, |bytes| parse_cache(bytes, &target))?
     {
-        return Ok(crate::outcome::Outcome::cached(snapshot, cache, false));
+        return Ok(outcome);
     }
 
     match fetch_live(client, token, endpoints).await {
