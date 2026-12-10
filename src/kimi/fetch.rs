@@ -352,6 +352,19 @@ async fn bearer_token(
     .map_err(|_| AppError::Transport(format!("kimi token refresh timeout: {}", endpoints.token)))?
     .map_err(|e| match e {
         AppError::Transport(msg) => AppError::Transport(msg),
+        // A timeout, a rate limit or an outage at the token endpoint says
+        // nothing about the login. Keep the status, so a 429 arms the backoff
+        // like one from the usage call. The body names only the status,
+        // because "token refresh failed" reads as a lost login; a definitive
+        // 4xx is one.
+        AppError::Http { status, .. }
+            if !(400..500).contains(&status) || matches!(status, 408 | 429) =>
+        {
+            AppError::Http {
+                status,
+                body: format!("Kimi Code CLI token endpoint returned HTTP {status}"),
+            }
+        }
         e => AppError::Credentials(format!(
             "Kimi Code CLI token refresh failed ({e}). Run `kimi` and log in again."
         )),
