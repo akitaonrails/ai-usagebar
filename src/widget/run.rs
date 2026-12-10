@@ -145,7 +145,7 @@ async fn build_output(cli: &Cli) -> Result<WaybarOutput> {
     // A broken config is reported through the `⚠` fallback (still exit 0)
     // rather than silently reverting to the default vendor set — otherwise a
     // typo'd section shows another account's usage with no diagnostic.
-    let config = Config::load()?;
+    let config = crate::config::RuntimeConfig::load()?;
     let vendor = cli.resolved_vendor(&config);
     validate_vendor_options(cli, vendor)?;
     if !dispatch_is_eligible(cli, &config, vendor) {
@@ -1196,7 +1196,7 @@ fn api_key_target(cli: &Cli, config: &Config, vendor: VendorId) -> Result<(Strin
     Ok((api_key, cache))
 }
 
-async fn deepseek_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
+async fn deepseek_output(cli: &Cli, config: &crate::config::RuntimeConfig) -> Result<WaybarOutput> {
     let (api_key, cache) = api_key_target(cli, config, VendorId::Deepseek)?;
     let client = http_client()?;
     let endpoints = deepseek::fetch::Endpoints::default();
@@ -1208,7 +1208,7 @@ async fn deepseek_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
                 &cache,
                 &endpoints,
                 DEFAULT_TTL,
-                config.deepseek.currency.as_deref(),
+                config.deepseek_currency,
             )
             .await
         },

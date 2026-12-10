@@ -15,10 +15,10 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use ai_usagebar::config::Config;
+use ai_usagebar::config::{Config, RuntimeConfig};
 use ai_usagebar::tui::app::{
     ANTHROPIC_REFRESH_STAGGER, App, FooterAction, Freshness, REFRESH_INTERVAL, TabId, TabState,
-    all_tabs_with_desktop, refresh_one, refresh_stagger, tabs_with_desktop,
+    all_tabs_with_desktop, refresh_one_with_config, refresh_stagger, tabs_with_desktop,
 };
 use ai_usagebar::tui::style::active_theme;
 use ai_usagebar::tui::view::draw;
@@ -105,7 +105,7 @@ where
 async fn run() -> io::Result<()> {
     // Report a broken config instead of silently starting on defaults, and do
     // it before raw mode so the message is actually readable.
-    let mut config = Config::load().map_err(|e| {
+    let mut config = RuntimeConfig::load().map_err(|e| {
         io::Error::other(format!(
             "{} could not be loaded: {e}\n\
              Fix the file (or move it aside) and try again.",
@@ -230,12 +230,12 @@ enum RefreshEvent {
 /// from where they were browsing would be rude.
 fn reload_config(
     app: &mut App,
-    config: &mut Config,
+    config: &mut RuntimeConfig,
     client: &Client,
     tx: &mpsc::UnboundedSender<RefreshEvent>,
     reselect_primary: bool,
 ) -> bool {
-    let Ok(reloaded) = Config::load() else {
+    let Ok(reloaded) = RuntimeConfig::load() else {
         return false;
     };
     *config = reloaded;
@@ -255,7 +255,7 @@ async fn event_loop<B: ratatui::backend::Backend>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     client: &Client,
-    config: &mut Config,
+    config: &mut RuntimeConfig,
 ) -> io::Result<()>
 where
     io::Error: From<B::Error>,
@@ -552,7 +552,7 @@ fn spawn_context_scan(
 fn spawn_all(
     app: &mut App,
     client: &Client,
-    config: &Config,
+    config: &RuntimeConfig,
     tx: &mpsc::UnboundedSender<RefreshEvent>,
 ) {
     let tabs = app.tabs_meta.clone();
@@ -568,7 +568,7 @@ fn spawn_one(
     app: &mut App,
     tab: TabId,
     client: &Client,
-    config: &Config,
+    config: &RuntimeConfig,
     tx: &mpsc::UnboundedSender<RefreshEvent>,
     delay: Duration,
 ) {
@@ -586,7 +586,7 @@ fn spawn_one(
         // Each result is sent as it arrives: a slow status page must not hold
         // back the usage reading it sits beside.
         let usage = async {
-            let state = refresh_one(&client, &cfg, &tab, Freshness::Cached).await;
+            let state = refresh_one_with_config(&client, &cfg, &tab, Freshness::Cached).await;
             let _ = tx.send(RefreshEvent::State(generation, tab.clone(), state));
         };
         let status = async {
@@ -604,7 +604,7 @@ fn spawn_one(
 fn refresh_active(
     app: &mut App,
     client: &Client,
-    config: &Config,
+    config: &RuntimeConfig,
     tx: &mpsc::UnboundedSender<RefreshEvent>,
 ) {
     if app.overview {
@@ -760,7 +760,7 @@ fn handle_mouse(app: &mut App, m: &event::MouseEvent) -> Option<MouseAction> {
 fn apply_settings_action(
     action: ai_usagebar::tui::settings::Action,
     app: &mut App,
-    config: &mut Config,
+    config: &mut RuntimeConfig,
     client: &Client,
     tx: &mpsc::UnboundedSender<RefreshEvent>,
     last_config_stamp: &mut Option<ConfigStamp>,

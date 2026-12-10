@@ -35,11 +35,11 @@ impl CurrencyPreference {
     }
 
     pub(super) fn resolve(
-        configured: Option<&str>,
+        configured: Option<Self>,
         environment: impl FnOnce() -> std::result::Result<String, std::env::VarError>,
     ) -> Result<Self> {
         if let Some(value) = configured {
-            return Self::from_config_value(value);
+            return Ok(value);
         }
         Self::from_env_value(environment().as_deref())
     }
@@ -204,14 +204,14 @@ mod tests {
             ("CnY", CurrencyPreference::Cny),
         ] {
             assert_eq!(
-                CurrencyPreference::resolve(Some(value), || panic!("config must win")).unwrap(),
+                CurrencyPreference::resolve(
+                    Some(CurrencyPreference::from_config_value(value).unwrap()),
+                    || panic!("config must win"),
+                )
+                .unwrap(),
                 expected
             );
         }
-        assert!(
-            CurrencyPreference::resolve(Some("EUR"), || panic!("invalid config must fail"))
-                .is_err()
-        );
     }
 
     #[test]

@@ -53,7 +53,7 @@ pub(crate) async fn fetch_configured_snapshot(
     cache: &Cache,
     endpoints: &Endpoints,
     cache_ttl: Duration,
-    currency: Option<&str>,
+    currency: Option<CurrencyPreference>,
 ) -> Result<FetchOutcome> {
     fetch_snapshot_for(
         client,
@@ -245,7 +245,10 @@ mod tests {
 
     #[tokio::test]
     async fn configured_currency_applies_to_default_and_named_accounts() {
-        let config: crate::config::Config = toml::from_str(
+        let dir = TempDir::new().unwrap();
+        let config_file = dir.path().join("config.toml");
+        std::fs::write(
+            &config_file,
             r#"
             [deepseek]
             currency = " cNy "
@@ -258,8 +261,7 @@ mod tests {
             "#,
         )
         .unwrap();
-        config.validate().unwrap();
-        let dir = TempDir::new().unwrap();
+        let config = crate::config::RuntimeConfig::load_from(&config_file).unwrap();
         let client = reqwest::Client::new();
         let mut server = mockito::Server::new_async().await;
         let endpoints = Endpoints {
@@ -292,7 +294,7 @@ mod tests {
                     &cache,
                     &endpoints,
                     Duration::from_secs(300),
-                    config.deepseek.currency.as_deref(),
+                    config.deepseek_currency,
                 )
                 .await
                 .unwrap();

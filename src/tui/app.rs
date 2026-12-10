@@ -8,7 +8,7 @@ use ratatui::layout::Rect;
 use reqwest::Client;
 
 use crate::cache::DEFAULT_TTL;
-use crate::config::{Config, CustomProviderConfig};
+use crate::config::{Config, CustomProviderConfig, RuntimeConfig};
 use crate::error::{AppError, Result};
 use crate::outcome::fetch_api_keyed;
 use crate::theme::Theme;
@@ -664,7 +664,27 @@ pub async fn refresh_one(
     tab: &TabId,
     freshness: Freshness,
 ) -> TabState {
-    match build_outcome(client, config, tab, freshness).await {
+    refresh_one_with_preferences(client, config, tab, freshness, None).await
+}
+
+/// Fetch and render one tab using the preferences in the loaded config file.
+pub async fn refresh_one_with_config(
+    client: &Client,
+    config: &RuntimeConfig,
+    tab: &TabId,
+    freshness: Freshness,
+) -> TabState {
+    refresh_one_with_preferences(client, config, tab, freshness, config.deepseek_currency).await
+}
+
+async fn refresh_one_with_preferences(
+    client: &Client,
+    config: &Config,
+    tab: &TabId,
+    freshness: Freshness,
+    deepseek_currency: Option<crate::deepseek::types::CurrencyPreference>,
+) -> TabState {
+    match build_outcome(client, config, tab, freshness, deepseek_currency).await {
         Ok(outcome) => {
             // Resolve the cache age (a duration from "now" at fetch time) into an
             // absolute instant ONCE. Without this, sections_for would recompute
@@ -754,6 +774,7 @@ async fn build_outcome(
     config: &Config,
     tab: &TabId,
     freshness: Freshness,
+    deepseek_currency: Option<crate::deepseek::types::CurrencyPreference>,
 ) -> Result<VendorOutcome> {
     let vendor = match &tab.source {
         TabSource::Builtin(vendor) => *vendor,
@@ -896,7 +917,7 @@ async fn build_outcome(
                         &cache,
                         &endpoints,
                         ttl,
-                        config.deepseek.currency.as_deref(),
+                        deepseek_currency,
                     )
                     .await
                     .map(Into::into)

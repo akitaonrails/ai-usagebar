@@ -20,10 +20,12 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::config::{Config, CredentialProbes};
+use crate::config::{Config, CredentialProbes, RuntimeConfig};
 use crate::context::activity::{ProcessProbe, SessionActivity, SystemProbe};
 use crate::context::{ContextScan, ContextSession, ContextUsage};
-use crate::tui::app::{Freshness, TabId, TabSource, TabState, all_tabs_with_desktop, refresh_one};
+use crate::tui::app::{
+    Freshness, TabId, TabSource, TabState, all_tabs_with_desktop, refresh_one_with_config,
+};
 use crate::tui::context::format_tokens;
 use crate::tui::panels::{Section, sections_with_metadata_for};
 
@@ -563,7 +565,7 @@ async fn collect_filtered_json_with(
         return Err("account must not be empty".into());
     }
 
-    let config = Config::load().map_err(|error| error.user_message())?;
+    let config = RuntimeConfig::load().map_err(|error| error.user_message())?;
     let client = crate::widget::run::http_client().map_err(|error| error.user_message())?;
     let tabs = all_tabs_with_desktop(&config);
     let accounts = if provider == crate::vendor::VendorId::Antigravity.slug()
@@ -609,7 +611,7 @@ fn tab_provider_id(config: &Config, tab: &TabId) -> String {
 /// does not hit every other one. No `primary` key: the caller already knows
 /// which entry it asked for.
 pub async fn collect_entry_json(entry_id: &str) -> std::result::Result<String, String> {
-    let config = Config::load().map_err(|error| error.user_message())?;
+    let config = RuntimeConfig::load().map_err(|error| error.user_message())?;
     let client = crate::widget::run::http_client().map_err(|error| error.user_message())?;
     let tabs = all_tabs_with_desktop(&config);
     let accounts = if tabs
@@ -638,7 +640,7 @@ fn tabs_matching(tabs: &[TabId], entry_id: &str) -> Vec<TabId> {
 
 async fn collect_entries()
 -> std::result::Result<(Vec<Entry>, Option<&'static str>, Option<Vec<&'static str>>), String> {
-    let config = Config::load().map_err(|error| error.user_message())?;
+    let config = RuntimeConfig::load().map_err(|error| error.user_message())?;
     let client = crate::widget::run::http_client().map_err(|error| error.user_message())?;
     let tabs = all_tabs_with_desktop(&config);
     if tabs.is_empty() {
@@ -665,7 +667,7 @@ async fn collect_entries()
 
 async fn collect_entries_for(
     client: &reqwest::Client,
-    config: &Config,
+    config: &RuntimeConfig,
     tabs: &[TabId],
     freshness: Freshness,
 ) -> Vec<Entry> {
@@ -683,7 +685,7 @@ async fn collect_entries_for(
 
 async fn collect_report_targets_for(
     client: &reqwest::Client,
-    config: &Config,
+    config: &RuntimeConfig,
     targets: &[ReportTarget],
     freshness: Freshness,
 ) -> Vec<Entry> {
@@ -711,7 +713,7 @@ async fn collect_report_targets_for(
 
 async fn usage_entries_for(
     client: &reqwest::Client,
-    config: &Config,
+    config: &RuntimeConfig,
     targets: &[ReportTarget],
     freshness: Freshness,
 ) -> Vec<Entry> {
@@ -765,7 +767,7 @@ async fn provider_statuses_for(
 
 async fn entry_for_report_target(
     client: &reqwest::Client,
-    config: &Config,
+    config: &RuntimeConfig,
     target: &ReportTarget,
     freshness: Freshness,
 ) -> Entry {
@@ -833,11 +835,11 @@ pub async fn run_with_trend(
 
 async fn entry_for(
     client: &reqwest::Client,
-    config: &Config,
+    config: &RuntimeConfig,
     tab: &TabId,
     freshness: Freshness,
 ) -> Entry {
-    let state = refresh_one(client, config, tab, freshness).await;
+    let state = refresh_one_with_config(client, config, tab, freshness).await;
     entry_from_state_with_config(config, tab, &state, Utc::now())
 }
 
@@ -2207,7 +2209,7 @@ mod tests {
         let config = Config::load().unwrap();
         let client = crate::widget::run::http_client().unwrap();
         let tab = TabId::vendor(VendorId::Antigravity);
-        let mut state = refresh_one(&client, &config, &tab, Freshness::Wire).await;
+        let mut state = crate::tui::app::refresh_one(&client, &config, &tab, Freshness::Wire).await;
         let TabState::Ready(ready) = &state else {
             panic!("a working Antigravity quota source is required");
         };

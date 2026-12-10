@@ -1999,9 +1999,6 @@ pub struct DeepseekConfig {
     pub show_default_account: bool,
     pub api_key_env: String,
     pub api_key: Option<String>,
-    /// Balance currency for every account: USD or CNY, case-insensitive.
-    /// Unset uses DEEPSEEK_CURRENCY, then automatic USD-first selection.
-    pub currency: Option<String>,
     /// Tank size in the currency `/user/balance` reports, so the remaining
     /// balance can be drawn as a meter. See [`DisplayPrefs`].
     pub display_limit: Option<f64>,
@@ -2017,7 +2014,6 @@ impl Default for DeepseekConfig {
             show_default_account: true,
             api_key_env: "DEEPSEEK_API_KEY".to_string(),
             api_key: None,
-            currency: None,
             display_limit: None,
             headline: Headline::Amount,
         }
@@ -3066,9 +3062,46 @@ pub(crate) fn is_valid_env_var_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-impl Config {
-    /// Load from `~/.config/ai-usagebar/config.toml`. Returns defaults if the
-    /// file doesn't exist; errors only on actual parse failures.
+/// Application settings loaded together with the library's public config.
+/// File-only preferences can evolve without changing existing struct literals.
+#[derive(Clone, Default)]
+pub struct RuntimeConfig {
+    config: Config,
+    pub(crate) deepseek_currency: Option<crate::deepseek::types::CurrencyPreference>,
+}
+
+impl std::ops::Deref for RuntimeConfig {
+    type Target = Config;
+
+    fn deref(&self) -> &Config {
+        &self.config
+    }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RuntimeConfigFields {
+    deepseek: DeepseekRuntimeFields,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct DeepseekRuntimeFields {
+    currency: Option<String>,
+}
+
+fn parse_config_toml<T: serde::de::DeserializeOwned>(input: &str) -> Result<T> {
+    toml::from_str(input).map_err(|mut error| {
+        let span = error.span();
+        // Retain the field path and position without quoting source lines.
+        error.set_input(None);
+        let summary = toml_error_summary(input, span, &error.to_string());
+        AppError::Other(format!("config.toml: {summary}"))
+    })
+}
+
+impl RuntimeConfig {
+    /// Load the resolved config file or use defaults when it is absent.
     pub fn load() -> Result<Self> {
         let Some(path) = resolved_path() else {
             return Ok(Self::default());
@@ -3076,17 +3109,18 @@ impl Config {
         Self::load_from(&path)
     }
 
-    pub fn load_from(path: &std::path::Path) -> Result<Self> {
+    /// Read the public config and application preferences from one file snapshot.
+    pub fn load_from(path: &Path) -> Result<Self> {
         match std::fs::read_to_string(path) {
             Ok(s) => {
-                let mut config: Self = toml::from_str(&s).map_err(|mut e| {
-                    let span = e.span();
-                    // Without its input the error's `Display` drops the quoted
-                    // line but keeps the key path, `in deepseek.headline`.
-                    e.set_input(None);
-                    let summary = toml_error_summary(&s, span, &e.to_string());
-                    AppError::Other(format!("config.toml: {summary}"))
-                })?;
+                let mut config: Config = parse_config_toml(&s)?;
+                let fields: RuntimeConfigFields = parse_config_toml(&s)?;
+                let deepseek_currency = fields
+                    .deepseek
+                    .currency
+                    .as_deref()
+                    .map(crate::deepseek::types::CurrencyPreference::from_config_value)
+                    .transpose()?;
                 // `~` is shell syntax, not path syntax: `PathBuf` keeps it
                 // literally, so a documented `credentials_path = "~/..."`
                 // silently pointed at a directory named `~`.
@@ -3099,11 +3133,25 @@ impl Config {
                 // not inherit it. Nor a named account's, or a renamed one.
                 crate::vendor::register_secret_env_vars(&config.custom_secret_env_vars());
                 crate::vendor::register_secret_env_vars(&config.provider_secret_env_vars());
-                Ok(config)
+                Ok(Self {
+                    config,
+                    deepseek_currency,
+                })
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(AppError::io_at(path, e)),
         }
+    }
+}
+
+impl Config {
+    /// Load the resolved config file or use defaults when it is absent.
+    pub fn load() -> Result<Self> {
+        RuntimeConfig::load().map(|loaded| loaded.config)
+    }
+
+    pub fn load_from(path: &Path) -> Result<Self> {
+        RuntimeConfig::load_from(path).map(|loaded| loaded.config)
     }
 
     fn expand_paths(&mut self) {
@@ -3649,9 +3697,6 @@ impl Config {
     /// labels are both CLI selectors and TUI tab identities, so duplicates
     /// would make either destination ambiguous.
     pub fn validate(&self) -> Result<()> {
-        if let Some(currency) = self.deepseek.currency.as_deref() {
-            crate::deepseek::types::CurrencyPreference::from_config_value(currency)?;
-        }
         if let Some(account_id) = &self.fireworks.account_id {
             crate::fireworks::validate_account_id(account_id)?;
         }
@@ -4712,20 +4757,19 @@ enabled = false
     fn deepseek_currency_survives_loading_and_unrelated_settings_edits() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.toml");
-        for currency in ["USD", "cny", " CnY "] {
+        use crate::deepseek::types::CurrencyPreference::{Cny, Usd};
+        for (currency, expected) in [("USD", Usd), ("cny", Cny), (" CnY ", Cny)] {
             let section = format!(
                 "[deepseek]\ncurrency = {currency:?} # balance units\ndisplay_limit = 200\n"
             );
             std::fs::write(&path, &section).unwrap();
-            let loaded = Config::load_from(&path).unwrap();
-            let serialized = serde_json::to_value(&loaded).unwrap();
-            assert_eq!(serialized["deepseek"]["currency"].as_str(), Some(currency));
+            let loaded = RuntimeConfig::load_from(&path).unwrap();
+            assert_eq!(loaded.deepseek_currency, Some(expected));
 
             set_tray_value(&path, "refresh_minutes", Some(10.into())).unwrap();
             assert!(std::fs::read_to_string(&path).unwrap().contains(&section));
-            let reloaded = Config::load_from(&path).unwrap();
-            let serialized = serde_json::to_value(&reloaded).unwrap();
-            assert_eq!(serialized["deepseek"]["currency"].as_str(), Some(currency));
+            let reloaded = RuntimeConfig::load_from(&path).unwrap();
+            assert_eq!(reloaded.deepseek_currency, Some(expected));
             assert_eq!(reloaded.deepseek.display_limit, Some(200.0));
             assert_eq!(reloaded.tray.refresh_minutes(), 10);
         }
@@ -4738,6 +4782,22 @@ enabled = false
             let error = Config::load_from(file.path()).unwrap_err().to_string();
             assert!(error.contains("[deepseek] currency"), "{error}");
         }
+    }
+
+    #[test]
+    fn deepseek_currency_rejects_non_string_without_quoting_the_config() {
+        let file = write_toml("[deepseek]\napi_key = 'test-only-inline-value'\ncurrency = 42\n");
+        let error = Config::load_from(file.path()).unwrap_err().to_string();
+        assert!(error.contains("deepseek.currency"), "{error}");
+        assert!(!error.contains("test-only-inline-value"), "{error}");
+    }
+
+    #[test]
+    fn deepseek_without_currency_has_no_explicit_preference() {
+        let file = write_toml("[deepseek]\nenabled = true\n");
+        let loaded = RuntimeConfig::load_from(file.path()).unwrap();
+        assert_eq!(loaded.deepseek_currency, None);
+        assert!(loaded.deepseek.enabled);
     }
 
     /// `[openrouter]` has no tank at all. The API reports credits purchased, so
