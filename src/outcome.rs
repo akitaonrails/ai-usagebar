@@ -94,12 +94,17 @@ pub(crate) fn fresh_cached<T>(
     ttl: Duration,
     parse: impl FnOnce(&[u8]) -> Result<T>,
 ) -> Result<Option<Outcome<T>>> {
-    fresh_cached_at(
-        cache,
-        ttl,
-        SystemTime::now(),
-        Some(|bytes: &[u8], _| parse(bytes)),
-    )
+    fresh_cached_with_backoff(cache, ttl, |bytes, _| parse(bytes))
+}
+
+/// Like [`fresh_cached`], with the same cooldown decision available to the
+/// parser. It may accept a usable legacy snapshot when refresh is blocked.
+pub(crate) fn fresh_cached_with_backoff<T>(
+    cache: &Cache,
+    ttl: Duration,
+    parse: impl FnOnce(&[u8], bool) -> Result<T>,
+) -> Result<Option<Outcome<T>>> {
+    fresh_cached_at(cache, ttl, SystemTime::now(), Some(parse))
 }
 
 /// Preflight for sources that share a cache directory across key changes.

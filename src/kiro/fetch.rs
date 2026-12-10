@@ -400,25 +400,20 @@ async fn fetch_live(
             AppError::Transport(format!("kiro token refresh timeout: {}", endpoints.token))
         })?
         .map_err(|e| match e {
-            // A refresh that never reached the token endpoint says nothing
-            // about the login: keep it transient, so the cache covers it the
-            // way it covers the usage call's own network failures.
-            e if e.is_transient() => e,
-            // Nor does a timeout, a rate limit or an outage at the endpoint.
+            // A timeout, a rate limit or an outage says nothing about the login.
             // Keep the status, so a 429 arms the backoff like one from the
             // usage call. The body names only the status, because "token
             // refresh failed" reads as a lost login; a definitive 4xx is one.
-            AppError::Http { status, .. }
-                if !(400..500).contains(&status) || matches!(status, 408 | 429) =>
-            {
+            AppError::Http { status, .. } if !crate::error::is_refresh_rejection(status) => {
                 AppError::Http {
                     status,
                     body: format!("Kiro CLI token endpoint returned HTTP {status}"),
                 }
             }
-            e => AppError::Credentials(format!(
-                "Kiro CLI token refresh failed ({e}). Run `kiro-cli login` again."
+            AppError::Http { status, .. } => AppError::Credentials(format!(
+                "Kiro CLI token refresh was rejected (HTTP {status}). Run `kiro-cli login` again."
             )),
+            e => e,
         })?;
         let expires_in = i64::try_from(refreshed.expires_in)
             .map_err(|_| AppError::Schema("kiro token refresh expiry is out of range".into()))?;
@@ -840,12 +835,16 @@ mod tests {
     /// 429 arms the backoff like one from the usage call.
     #[tokio::test]
     async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
-        for status in [429u16, 503] {
+        for status in [408u16, 429, 503] {
             let mut server = mockito::Server::new_async().await;
             let token = server
                 .mock("POST", "/token")
                 .with_status(status.into())
-                .with_body("private upstream text")
+                .with_body(if status == 429 {
+                    "x".repeat(crate::vendor::MAX_BODY_BYTES + 1)
+                } else {
+                    "private upstream text".into()
+                })
                 .expect(1)
                 .create_async()
                 .await;

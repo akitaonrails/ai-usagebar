@@ -10,6 +10,12 @@ pub type Result<T> = std::result::Result<T, AppError>;
 pub const AUTH_FAILURE_MESSAGE: &str =
     "authentication rejected — credentials may be missing, expired, or invalid";
 
+/// An OAuth refresh client error that calls for reauthentication, rather
+/// than retrying a timeout or respecting a rate limit.
+pub(crate) fn is_refresh_rejection(status: u16) -> bool {
+    (400..500).contains(&status) && !matches!(status, 408 | 429)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     /// Local I/O failed (cache write, credentials read, theme file, etc.).

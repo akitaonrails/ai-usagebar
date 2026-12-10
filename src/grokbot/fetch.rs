@@ -370,7 +370,7 @@ async fn refresh(
     // Only a definitive 4xx (anything but 408/429) means the sign-in is gone.
     // A timeout, a rate limit or an outage keeps its status, so a 429 arms
     // the backoff like one from the usage call. The body is never upstream's.
-    if (400..500).contains(&status) && !matches!(status, 408 | 429) {
+    if crate::error::is_refresh_rejection(status) {
         return Err(AppError::Credentials(
             "Grok Bot token refresh was rejected; sign in to the Grok Bot desktop app again".into(),
         ));
@@ -382,8 +382,9 @@ async fn refresh(
         });
     }
     let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
-    let parsed: RefreshResponse = serde_json::from_slice(&bytes)
-        .map_err(|e| AppError::Schema(format!("grokbot token refresh response: {e}")))?;
+    let parsed: RefreshResponse = serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::Schema("Grok Bot token endpoint returned an invalid response".into())
+    })?;
     if parsed.access_token.trim().is_empty() {
         return Err(AppError::Schema(
             "grokbot token refresh returned no access token".into(),
@@ -749,7 +750,7 @@ mod tests {
     /// arms the backoff like one from the usage call.
     #[tokio::test]
     async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
-        for status in [429u16, 503] {
+        for status in [408u16, 429, 503] {
             let mut server = mockito::Server::new_async().await;
             let usage = usage_mock(&mut server, "at-stored")
                 .with_status(401)

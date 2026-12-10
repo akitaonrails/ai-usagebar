@@ -197,15 +197,16 @@ async fn post_refresh<B: Serialize + ?Sized>(
         .await?;
 
     let status = resp.status();
-    let body = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Err(AppError::Http {
             status: status.as_u16(),
             body: "Kiro CLI token refresh failed".into(),
         });
     }
-    serde_json::from_slice(&body)
-        .map_err(|e| AppError::Schema(format!("kiro token refresh response: {e}")))
+    let body = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
+    serde_json::from_slice(&body).map_err(|_| {
+        AppError::Schema("Kiro CLI token endpoint returned an invalid response".into())
+    })
 }
 
 pub fn needs_refresh(expires_at_secs: i64, now_secs: i64) -> bool {
