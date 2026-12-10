@@ -1109,6 +1109,48 @@ mod tests {
         assert!(message.contains("log in again"), "{message}");
     }
 
+    /// A rate limit or an outage at the token endpoint is not a rejected login:
+    /// it keeps its HTTP status, never asks to log in again, and a 429 arms the
+    /// backoff like one from the usage call.
+    #[tokio::test]
+    async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
+        for status in [429u16, 503] {
+            let mut server = mockito::Server::new_async().await;
+            let token = server
+                .mock("POST", "/api/oauth/token")
+                .with_status(status.into())
+                .with_body("private upstream text")
+                .expect(1)
+                .create_async()
+                .await;
+
+            let (td, cache) = cache_fixture();
+            let (_home, auth) = kimi_code_home(&td, -60);
+            let err = fetch_snapshot_at(
+                &reqwest::Client::new(),
+                &Auth::KimiCode(auth),
+                &cache,
+                &test_endpoints(&server.url()),
+                Duration::ZERO,
+                now(),
+            )
+            .await
+            .unwrap_err();
+
+            let expected = format!("Kimi Code CLI token endpoint returned HTTP {status}");
+            match &err {
+                AppError::Http { status: got, body } => {
+                    assert_eq!(*got, status);
+                    assert_eq!(*body, expected);
+                }
+                other => panic!("expected Http, got {other:?}"),
+            }
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(status));
+            assert_eq!(cache.backoff_remaining().is_some(), status == 429);
+            token.assert_async().await;
+        }
+    }
+
     #[tokio::test]
     async fn a_logged_out_cli_falls_back_to_cache_with_a_credential_warning() {
         let (td, cache) = cache_fixture();
