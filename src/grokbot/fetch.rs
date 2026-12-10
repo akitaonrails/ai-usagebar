@@ -744,6 +744,52 @@ mod tests {
         assert!(!oauth_cache_path(&cache).exists());
     }
 
+    /// A rate limit or an outage at the token endpoint is not a rejected
+    /// sign-in: it keeps its HTTP status without the upstream body, and a 429
+    /// arms the backoff like one from the usage call.
+    #[tokio::test]
+    async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
+        for status in [429u16, 503] {
+            let mut server = mockito::Server::new_async().await;
+            let usage = usage_mock(&mut server, "at-stored")
+                .with_status(401)
+                .expect(1)
+                .create_async()
+                .await;
+            let token = server
+                .mock("POST", "/oauth/token")
+                .with_status(status.into())
+                .with_body("private upstream text")
+                .expect(1)
+                .create_async()
+                .await;
+
+            let (_td, cache) = cache_fixture();
+            let err = fetch_snapshot_with(
+                &reqwest::Client::new(),
+                &test_creds(),
+                &cache,
+                &test_endpoints(&server.url()),
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err();
+
+            let expected = format!("Grok Bot token endpoint returned HTTP {status}");
+            match &err {
+                AppError::Http { status: got, body } => {
+                    assert_eq!(*got, status);
+                    assert_eq!(*body, expected);
+                }
+                other => panic!("expected Http, got {other:?}"),
+            }
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(status));
+            assert_eq!(cache.backoff_remaining().is_some(), status == 429);
+            usage.assert_async().await;
+            token.assert_async().await;
+        }
+    }
+
     #[tokio::test]
     async fn http_500_falls_back_to_the_cache_with_a_redacted_body() {
         let mut server = mockito::Server::new_async().await;
