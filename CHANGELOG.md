@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Changed
+
+- Update `ctrlc`, `getrandom`, `windows-sys`, `global-hotkey`, and `sha2`,
+  and refresh the pinned release-build actions (#743–#749).
+
 ## [1.58.0] — 2026-12-07
 
 ### Added
