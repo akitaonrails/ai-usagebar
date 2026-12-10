@@ -27,6 +27,11 @@
   readings, and custom readings made with a different `scale`. Usable cached
   readings still appear as stale (#750).
 
+- Kiro, Kimi and Grok Bot no longer ask you to sign in again when their token
+  endpoint answers 408, 429 or a server error. A 429 from it pauses requests
+  for five minutes; Kimi still shows a usable cached reading while it waits
+  (#752).
+
 ## [1.58.0] — 2026-12-07
 
 ### Added

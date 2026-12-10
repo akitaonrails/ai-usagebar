@@ -269,15 +269,16 @@ pub async fn refresh(
         .await?;
 
     let status = resp.status();
-    let body = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Err(AppError::Http {
             status: status.as_u16(),
             body: "Kimi Code CLI token refresh failed".into(),
         });
     }
-    serde_json::from_slice(&body)
-        .map_err(|e| AppError::Schema(format!("kimi token refresh response: {e}")))
+    let body = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
+    serde_json::from_slice(&body).map_err(|_| {
+        AppError::Schema("Kimi Code CLI token endpoint returned an invalid response".into())
+    })
 }
 
 /// Fold a refresh response into the stored credential, keeping every field the

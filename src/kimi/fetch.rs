@@ -133,17 +133,18 @@ async fn fetch_snapshot_at(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)? {
-        // Releases before the profile lookup cached `/usages`' internal enum
-        // verbatim. Do not let a still-fresh legacy entry postpone `/me` until
-        // the normal TTL expires: refresh it once and replace it with Kimi's
-        // own tier name. If the network is down, the fallback path below still
-        // serves the quota after humanizing the enum.
-        if !cache_has_legacy_plan(&bytes)
-            && let Ok(outcome) = reuse_cache(bytes, cache, false)
-        {
-            return Ok(outcome);
-        }
+    if let Some(outcome) =
+        crate::outcome::fresh_cached_with_backoff(cache, cache_ttl, |bytes, backed_off| {
+            let value: serde_json::Value = serde_json::from_slice(bytes)?;
+            // Upgrade legacy tier labels via /me when a refresh is permitted,
+            // otherwise keep the humanized cached reading during the cooldown.
+            if !backed_off && value["plan"].as_str().is_some_and(is_legacy_plan) {
+                return Err(AppError::Schema("kimi cache: legacy plan label".into()));
+            }
+            parse_cached_snapshot(&value)
+        })?
+    {
+        return Ok(outcome);
     }
     // Corrupt fresh cache: fall through to live fetch rather than return a
     // fabricated zero snapshot.
@@ -183,13 +184,12 @@ fn error_to_pair(e: &AppError) -> Option<(u16, String)> {
     }
 }
 
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool) -> Result<FetchOutcome> {
-    let snap = parse_cache(&bytes)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
-}
-
 fn parse_cache(bytes: &[u8]) -> Result<KimiSnapshot> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
+    parse_cached_snapshot(&v)
+}
+
+fn parse_cached_snapshot(v: &serde_json::Value) -> Result<KimiSnapshot> {
     let weekly_limit = parse_cache_u64(&v["weekly_limit"], "weekly_limit")?;
     let weekly_used = parse_cache_u64(&v["weekly_used"], "weekly_used")?;
     let weekly_remaining = parse_cache_u64(&v["weekly_remaining"], "weekly_remaining")?;
@@ -210,7 +210,7 @@ fn parse_cache(bytes: &[u8]) -> Result<KimiSnapshot> {
     let monthly_pct = parse_cache_monthly_pct(&v["monthly_pct"])?;
     Ok(KimiSnapshot {
         plan: v["plan"].as_str().map(|plan| {
-            if plan.starts_with("LEVEL_") {
+            if is_legacy_plan(plan) {
                 humanize_membership_level(plan)
             } else {
                 plan.to_string()
@@ -230,11 +230,8 @@ fn parse_cache(bytes: &[u8]) -> Result<KimiSnapshot> {
     })
 }
 
-fn cache_has_legacy_plan(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .ok()
-        .and_then(|value| value["plan"].as_str().map(str::to_owned))
-        .is_some_and(|plan| plan.starts_with("LEVEL_"))
+fn is_legacy_plan(plan: &str) -> bool {
+    plan.starts_with("LEVEL_")
 }
 
 fn parse_cache_u64(v: &serde_json::Value, name: &str) -> Result<u64> {
@@ -351,10 +348,21 @@ async fn bearer_token(
     .await
     .map_err(|_| AppError::Transport(format!("kimi token refresh timeout: {}", endpoints.token)))?
     .map_err(|e| match e {
-        AppError::Transport(msg) => AppError::Transport(msg),
-        e => AppError::Credentials(format!(
-            "Kimi Code CLI token refresh failed ({e}). Run `kimi` and log in again."
+        // A timeout, a rate limit or an outage at the token endpoint says
+        // nothing about the login. Keep the status, so a 429 arms the backoff
+        // like one from the usage call. The body names only the status,
+        // because "token refresh failed" reads as a lost login; a definitive
+        // 4xx is one.
+        AppError::Http { status, .. } if !crate::error::is_refresh_rejection(status) => {
+            AppError::Http {
+                status,
+                body: format!("Kimi Code CLI token endpoint returned HTTP {status}"),
+            }
+        }
+        AppError::Http { status, .. } => AppError::Credentials(format!(
+            "Kimi Code CLI token refresh was rejected (HTTP {status}). Run `kimi` and log in again."
         )),
+        e => e,
     })?;
 
     let next = oauth::apply_refresh(&creds, refreshed, now.timestamp());
@@ -1094,6 +1102,92 @@ mod tests {
         let message = err.to_string();
         assert!(matches!(err, AppError::Credentials(_)), "{err:?}");
         assert!(message.contains("log in again"), "{message}");
+    }
+
+    /// A rate limit or an outage at the token endpoint is not a rejected login:
+    /// it keeps its HTTP status, never asks to log in again, and a 429 arms the
+    /// backoff like one from the usage call.
+    #[tokio::test]
+    async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
+        for status in [408u16, 429, 503] {
+            let mut server = mockito::Server::new_async().await;
+            let token = server
+                .mock("POST", "/api/oauth/token")
+                .with_status(status.into())
+                .with_body(if status == 429 {
+                    "x".repeat(crate::vendor::MAX_BODY_BYTES + 1)
+                } else {
+                    "private upstream text".into()
+                })
+                .expect(1)
+                .create_async()
+                .await;
+
+            let (td, cache) = cache_fixture();
+            let (_home, auth) = kimi_code_home(&td, -60);
+            let err = fetch_snapshot_at(
+                &reqwest::Client::new(),
+                &Auth::KimiCode(auth),
+                &cache,
+                &test_endpoints(&server.url()),
+                Duration::ZERO,
+                now(),
+            )
+            .await
+            .unwrap_err();
+
+            let expected = format!("Kimi Code CLI token endpoint returned HTTP {status}");
+            match &err {
+                AppError::Http { status: got, body } => {
+                    assert_eq!(*got, status);
+                    assert_eq!(*body, expected);
+                }
+                other => panic!("expected Http, got {other:?}"),
+            }
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(status));
+            assert_eq!(cache.backoff_remaining().is_some(), status == 429);
+            token.assert_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_legacy_label_cannot_bypass_the_token_cooldown() {
+        let mut server = mockito::Server::new_async().await;
+        let token = server
+            .mock("POST", "/api/oauth/token")
+            .with_status(429)
+            .expect(1)
+            .create_async()
+            .await;
+        let (td, cache) = cache_fixture();
+        let (_home, auth) = kimi_code_home(&td, -60);
+        let auth = Auth::KimiCode(auth);
+        let client = reqwest::Client::new();
+        let endpoints = test_endpoints(&server.url());
+        let ttl = Duration::from_secs(60);
+        cache
+            .write_payload(sample_seed().to_string().as_bytes())
+            .unwrap();
+
+        for _ in 0..2 {
+            let out = fetch_snapshot_at(&client, &auth, &cache, &endpoints, ttl, now())
+                .await
+                .unwrap();
+            assert!(out.stale);
+            assert_eq!(out.snapshot.weekly_used, 30);
+            assert_eq!(out.last_error.as_ref().map(|(code, _)| *code), Some(429));
+        }
+        // A damaged reading is not served, but it must not trigger another call.
+        std::fs::write(cache.payload_path(), b"not JSON").unwrap();
+        let error = fetch_snapshot_at(&client, &auth, &cache, &endpoints, ttl, now())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 429, ref body }
+            if body.starts_with("rate limited; next attempt in ")),
+            "{error}"
+        );
+        token.assert_async().await;
     }
 
     #[tokio::test]

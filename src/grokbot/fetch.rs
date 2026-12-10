@@ -366,14 +366,25 @@ async fn refresh(
         .await
         .map_err(|_| AppError::Transport(format!("grokbot token refresh timeout: {token_url}")))?
         .map_err(|e| AppError::Transport(format!("grokbot token refresh: {e}")))?;
-    if !resp.status().is_success() {
+    let status = resp.status().as_u16();
+    // Only a definitive 4xx (anything but 408/429) means the sign-in is gone.
+    // A timeout, a rate limit or an outage keeps its status, so a 429 arms
+    // the backoff like one from the usage call. The body is never upstream's.
+    if crate::error::is_refresh_rejection(status) {
         return Err(AppError::Credentials(
             "Grok Bot token refresh was rejected; sign in to the Grok Bot desktop app again".into(),
         ));
     }
+    if !resp.status().is_success() {
+        return Err(AppError::Http {
+            status,
+            body: format!("Grok Bot token endpoint returned HTTP {status}"),
+        });
+    }
     let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
-    let parsed: RefreshResponse = serde_json::from_slice(&bytes)
-        .map_err(|e| AppError::Schema(format!("grokbot token refresh response: {e}")))?;
+    let parsed: RefreshResponse = serde_json::from_slice(&bytes).map_err(|_| {
+        AppError::Schema("Grok Bot token endpoint returned an invalid response".into())
+    })?;
     if parsed.access_token.trim().is_empty() {
         return Err(AppError::Schema(
             "grokbot token refresh returned no access token".into(),
@@ -732,6 +743,52 @@ mod tests {
         );
         // The rejected pair must not persist.
         assert!(!oauth_cache_path(&cache).exists());
+    }
+
+    /// A rate limit or an outage at the token endpoint is not a rejected
+    /// sign-in: it keeps its HTTP status without the upstream body, and a 429
+    /// arms the backoff like one from the usage call.
+    #[tokio::test]
+    async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
+        for status in [408u16, 429, 503] {
+            let mut server = mockito::Server::new_async().await;
+            let usage = usage_mock(&mut server, "at-stored")
+                .with_status(401)
+                .expect(1)
+                .create_async()
+                .await;
+            let token = server
+                .mock("POST", "/oauth/token")
+                .with_status(status.into())
+                .with_body("private upstream text")
+                .expect(1)
+                .create_async()
+                .await;
+
+            let (_td, cache) = cache_fixture();
+            let err = fetch_snapshot_with(
+                &reqwest::Client::new(),
+                &test_creds(),
+                &cache,
+                &test_endpoints(&server.url()),
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err();
+
+            let expected = format!("Grok Bot token endpoint returned HTTP {status}");
+            match &err {
+                AppError::Http { status: got, body } => {
+                    assert_eq!(*got, status);
+                    assert_eq!(*body, expected);
+                }
+                other => panic!("expected Http, got {other:?}"),
+            }
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(status));
+            assert_eq!(cache.backoff_remaining().is_some(), status == 429);
+            usage.assert_async().await;
+            token.assert_async().await;
+        }
     }
 
     #[tokio::test]
