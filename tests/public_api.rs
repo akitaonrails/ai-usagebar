@@ -1,9 +1,10 @@
 //! Source-compatibility checks for renderer helpers used by library consumers.
 
+use ai_usagebar::kimi::vendor as kimi_vendor;
 use ai_usagebar::minimax::vendor as minimax_vendor;
 use ai_usagebar::theme::Theme;
 use ai_usagebar::tooltip::{self, WindowRow};
-use ai_usagebar::usage::{MinimaxSnapshot, UsageWindow, ZaiSnapshot};
+use ai_usagebar::usage::{KimiSnapshot, MinimaxSnapshot, UsageWindow, ZaiSnapshot};
 use ai_usagebar::zai::vendor as zai_vendor;
 use chrono::{TimeZone, Utc};
 
@@ -37,6 +38,25 @@ fn pace_placeholder_builders_keep_their_two_argument_api() {
     assert_eq!(
         minimax_vendor::build_placeholders(&minimax, now)["session_pct"],
         "25"
+    );
+
+    let kimi = KimiSnapshot {
+        plan: Some("LEVEL_INTERMEDIATE".into()),
+        weekly_limit: 100,
+        weekly_used: 26,
+        weekly_remaining: 74,
+        weekly_reset_at: Some(now + chrono::Duration::days(4)),
+        has_weekly: true,
+        monthly_pct: None,
+        monthly_reset_at: None,
+        window_limit: 100,
+        window_used: 15,
+        window_remaining: 85,
+        window_reset_at: Some(now + chrono::Duration::hours(2)),
+    };
+    assert_eq!(
+        kimi_vendor::build_placeholders(&kimi, now)["session_pct"],
+        "15"
     );
 }
 
