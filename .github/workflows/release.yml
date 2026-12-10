@@ -279,7 +279,7 @@ jobs:
       # so the popover's dependencies must be installed before cargo runs.
       - name: Set up Node (Windows; the tray popover is a Vite build)
         if: runner.os == 'Windows'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -366,7 +366,7 @@ jobs:
       # build.rs runs `npm run build` for the tray popover on macOS too.
       - name: Set up Node (macOS; the tray popover is a Vite build)
         if: runner.os == 'macOS'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
