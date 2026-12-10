@@ -433,6 +433,47 @@ mod tests {
         assert!(!stored.contains("new-key"), "cache leaked the API key");
     }
 
+    /// The previous key's cache is refused, but an active 429 backoff still
+    /// holds: the refresh waits it out instead of asking the endpoint again.
+    #[tokio::test]
+    async fn cache_from_another_key_waits_out_the_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let request = server
+            .mock("GET", "/v1/token_plan/remains")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let endpoints = endpoints_for(&server);
+        let seed = serde_json::json!({
+            "target": target_key(&endpoints, "old-key"),
+            "snapshot": {
+                "plan": "MiniMax Token Plan",
+                "session": {"pct": 77, "resets_at": null, "window_secs": 18000},
+                "weekly":  {"pct": 77, "resets_at": null, "window_secs": 604800},
+            }
+        });
+        let bytes = serde_json::to_vec(&seed).unwrap();
+        cache.write_payload(&bytes).unwrap();
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        let err = fetch_snapshot(
+            &reqwest::Client::new(),
+            "new-key",
+            &cache,
+            &endpoints,
+            Duration::from_secs(3600),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Http { status: 429, .. }), "{err:?}");
+        request.assert_async().await;
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), bytes);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+    }
+
     #[tokio::test]
     async fn http_error_falls_back_to_matching_cache() {
         let mut server = mockito::Server::new_async().await;
