@@ -19,6 +19,12 @@
   and refresh the pinned release-build actions (#743–#749).
 - Replace the yanked Serde 1.0.229 packages with 1.0.230.
 
+### Fixed
+
+- Kiro, Kimi and Grok Bot no longer ask you to sign in again when their token
+  endpoint answers 429 or a server error, and a 429 from it pauses requests for
+  five minutes like any other (#752).
+
 ## [1.58.0] — 2026-12-07
 
 ### Added
