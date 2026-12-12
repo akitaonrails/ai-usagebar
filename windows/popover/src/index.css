@@ -541,9 +541,11 @@ body:not(:has(.native-panel)) .native-tab-label {
   font-size: 11px;
 }
 
+/* The dashboard header's icon buttons take the same box and spacing as the ones in each
+   provider's header, so the two rows of actions line up. */
 .native-dashboard-actions {
   display: flex;
-  gap: 5px;
+  gap: var(--gap-inline);
 }
 
 .native-tab-value {
@@ -1372,13 +1374,6 @@ body:has(.native-panel[data-os="windows"]) {
   outline-offset: 2px;
 }
 
-/* The native panel's header actions were 29px before the icon buttons were
-   unified; keep that surface at its old size rather than shrinking the two
-   controls a macOS user hits most. Everything else stays at 24px. */
-.native-panel .native-header-action {
-  --icon-btn: 29px;
-}
-
 .icon-btn:active {
   background: var(--fill-tertiary);
   color: var(--label-1);
@@ -1767,12 +1762,7 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
     font-weight: 700;
   }
 
-  & .native-dashboard-actions {
-    gap: 6px;
-  }
-
   & .native-panel .native-header-action {
-    --icon-btn: 34px;
     background: var(--card, var(--export-card));
   }
 
