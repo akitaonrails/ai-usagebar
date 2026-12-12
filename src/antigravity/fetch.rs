@@ -2148,8 +2148,11 @@ fn expired_window(snap: &AntigravitySnapshot, now: DateTime<Utc>) -> Option<Stri
     let shared = [
         ("Gemini 5h", snap.session.as_ref()),
         ("Gemini weekly", snap.weekly.as_ref()),
-        ("Claude & GPT OSS 5h", snap.third_party_session.as_ref()),
-        ("Claude & GPT OSS weekly", snap.third_party_weekly.as_ref()),
+        ("Third-party models 5h", snap.third_party_session.as_ref()),
+        (
+            "Third-party models weekly",
+            snap.third_party_weekly.as_ref(),
+        ),
     ]
     .into_iter()
     .filter_map(|(name, w)| Some((name.to_string(), w?)));

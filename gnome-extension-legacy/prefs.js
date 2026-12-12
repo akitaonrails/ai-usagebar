@@ -322,7 +322,7 @@ class AiUsageBarPrefs {
         // vendor these rows are inert, which the subtitle spells out.
         const poolLabels = [_('Both'), _('First only'), _('Second only'), _('Automatic')];
         const poolValues = ['both', 'primary', 'secondary', 'auto'];
-        const poolSubtitle = _('for providers with two independent pools (e.g. Antigravity: Gemini and Claude & GPT OSS)');
+        const poolSubtitle = _('for providers with two independent pools (e.g. Antigravity: Gemini and Third-party models)');
         const pools = new Adw.ComboRow({
             title: _('Panel pools'),
             ...(HAS_USE_MARKUP ? {use_markup: false} : {}),

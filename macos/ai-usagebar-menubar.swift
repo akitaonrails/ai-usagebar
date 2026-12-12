@@ -508,7 +508,7 @@ struct Snapshot {
     /// Label for that bar: the scoped model name ("Fable") or "Sonnet only".
     let sonnetLabel: String
     let extra: (pct: Int, spent: String, limit: String)?
-    /// Antigravity's optional fourth rate-limit window (Claude & GPT OSS
+    /// Antigravity's optional fourth rate-limit window (Third-party models
     /// weekly). This is distinct from `extra`, which is a monetary budget.
     var secondaryWeekly: Window? = nil
     var secondaryWeeklyLabel: String = ""

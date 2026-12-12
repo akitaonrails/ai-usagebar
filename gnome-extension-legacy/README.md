@@ -30,7 +30,7 @@ that carries an error shows that error instead of a 0% bar. A window the
 report omits is left out rather than drawn as empty.
 
 Antigravity is the first vendor with **two independent quota pools** (Gemini,
-and Claude & GPT OSS), each carrying its own 5-hour and weekly window. The menu
+and Third-party models), each carrying its own 5-hour and weekly window. The menu
 shows the report's `Session` and `Weekly` headings with one row per pool, and
 the **top bar** draws one segment per pool per window — see [Two-pool vendors](#two-pool-vendors).
 Quota is read locally first, from the app, IDE or an interactive `agy`

@@ -1445,7 +1445,7 @@ fn orcarouter_sections(s: &crate::usage::OrcaRouterSnapshot, now: DateTime<Utc>)
     v
 }
 
-/// Antigravity holds two independent pools (Gemini, Claude & GPT OSS), each
+/// Antigravity holds two independent pools (Gemini, Third-party models), each
 /// with a 5-hour and a weekly window. Grouped by window type so the two pools
 /// sit side by side, matching the GNOME dropdown. A per-model pool (Pro's
 /// "Gemini 4 Argon") joins them under the heading of its cadence, in the order

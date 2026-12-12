@@ -1536,7 +1536,7 @@ mod tests {
     }
 
     /// What one `agy` session re-sends on every redraw: the quota as it last
-    /// fetched it. The Claude & GPT OSS buckets are untouched, so their resets
+    /// fetched it. The Third-party models buckets are untouched, so their resets
     /// slide from the moment of that fetch; the Gemini ones are anchored.
     fn agy_quota(gemini_5h_remaining: f64, fetched: DateTime<Utc>) -> serde_json::Value {
         let slid = |window: Duration| (fetched + window).to_rfc3339();

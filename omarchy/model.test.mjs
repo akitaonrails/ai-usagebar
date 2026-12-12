@@ -66,7 +66,7 @@ for (const locale of Array.from(i18n.SUPPORTED)) {
 }
 
 // LABELS drifted where MESSAGES could not: the check here used to assert that
-// a single key existed, so ko shipped without "Gemini" and "Claude & GPT OSS"
+// a single key existed, so ko shipped without the Antigravity pool labels
 // and fell back to English for them (#381). Same contract as MESSAGES now.
 const enLabelKeys = Object.keys(i18n.LABELS.en).sort();
 for (const locale of Array.from(i18n.SUPPORTED)) {
@@ -80,6 +80,9 @@ for (const locale of Array.from(i18n.SUPPORTED)) {
     assert.equal(typeof value, 'string', `${locale}.LABELS.${key} type`);
     assert.ok(value.trim().length > 0, `${locale}.LABELS.${key} empty`);
   }
+  const label = i18n.t(locale, 'pool.antigravity_third_party');
+  assert.equal(i18n.displayLabel(locale, 'Third-party models'), label);
+  assert.equal(i18n.t(locale, 'tip.pool_third_party', {percent: 12}), label + ' · 12%');
 }
 
 assert.equal(i18n.normalizeLocaleTag('auto'), 'auto');
@@ -1885,13 +1888,13 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
     {type: 'spacer'},
     {type: 'metric', label: 'Gemini', percent: 0, window_secs: 18000},
     {type: 'spacer'},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 4, window_secs: 18000},
+    {type: 'metric', label: 'Third-party models', percent: 4, window_secs: 18000},
     {type: 'spacer'},
     {type: 'text', label: 'Weekly', value: ''},
     {type: 'spacer'},
     {type: 'metric', label: 'Gemini', percent: 6, window_secs: 604800},
     {type: 'spacer'},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 2, window_secs: 604800},
+    {type: 'metric', label: 'Third-party models', percent: 2, window_secs: 604800},
     {type: 'spacer'},
     {type: 'text', label: 'Source', value: 'local'}
   ]}]})).entries[0];
@@ -1899,20 +1902,20 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
   assert.deepEqual(Array.from(model.metricKeys(agy), item => item && item.key),
     [null, null, null, 'Session / Gemini', null, 'Session / Claude & GPT OSS', null, null, null, 'Weekly / Gemini', null, 'Weekly / Claude & GPT OSS', null, null]);
   const shown = (hidden) => brief(model.visibleEntry(agy, hidden));
-  const FULL = '_ t:Session _ m:Gemini _ m:Claude & GPT OSS _ t:Weekly _ m:Gemini _ m:Claude & GPT OSS _ t:Source';
+  const FULL = '_ t:Session _ m:Gemini _ m:Third-party models _ t:Weekly _ m:Gemini _ m:Third-party models _ t:Source';
   assert.equal(shown([]), FULL);
   assert.equal(shown(['Weekly / Gemini']),
-    '_ t:Session _ m:Gemini _ m:Claude & GPT OSS _ t:Weekly _ m:Claude & GPT OSS _ t:Source',
+    '_ t:Session _ m:Gemini _ m:Third-party models _ t:Weekly _ m:Third-party models _ t:Source',
     'hiding one of two same-labelled rows hides only that one, with the spacer that led it');
   assert.equal(shown(['Session / Gemini', 'Session / Claude & GPT OSS']),
-    '_ t:Weekly _ m:Gemini _ m:Claude & GPT OSS _ t:Source',
+    '_ t:Weekly _ m:Gemini _ m:Third-party models _ t:Source',
     'a heading with no metric left goes with its spacers, leaving no gap');
   assert.equal(shown(['Weekly / Gemini', 'Weekly / Claude & GPT OSS']),
-    '_ t:Session _ m:Gemini _ m:Claude & GPT OSS _ t:Source', 'and the Source row stays');
+    '_ t:Session _ m:Gemini _ m:Third-party models _ t:Source', 'and the Source row stays');
   const flags = (over = {}) => Object.assign({gemini: true, third_party: true}, over);
   const poolRows = (over = {}) => brief(model.panelEntry(agy, {}, {}, flags(over)));
   assert.equal(poolRows(), FULL);
-  assert.equal(poolRows({gemini: false}), '_ t:Session _ m:Claude & GPT OSS _ t:Weekly _ m:Claude & GPT OSS _ t:Source');
+  assert.equal(poolRows({gemini: false}), '_ t:Session _ m:Third-party models _ t:Weekly _ m:Third-party models _ t:Source');
   assert.equal(poolRows({third_party: false}), '_ t:Session _ m:Gemini _ t:Weekly _ m:Gemini _ t:Source');
   const toggledPools = model.toggleAntigravityPool({gemini: false, third_party: false}, 'gemini');
   assert.equal(toggledPools.gemini, true);
@@ -1935,8 +1938,14 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
   assert.equal(model.canToggleMetric(agy, noWeekly, 'window:weekly'), true);
   assert.deepEqual(Object.keys(model.toggleMetricChoice(noWeekly, agy, 'window:weekly')), [], 'switching it back clears the list');
   const sessionOnly = model.panelEntry(agy, noWeekly, {}, flags());
-  assert.equal(brief(sessionOnly), '_ t:Session _ m:Gemini _ m:Claude & GPT OSS _ t:Source', 'a hidden window leaves no stacked spacers');
+  assert.equal(brief(sessionOnly), '_ t:Session _ m:Gemini _ m:Third-party models _ t:Source', 'a hidden window leaves no stacked spacers');
   assert.equal(model.headline(sessionOnly).text, '0% · 4%', 'and the bar no longer reads it');
+  assert.equal(model.headline(agy).tooltip, 'Gemini · 6%\nThird-party models · 4%');
+  const legacyReport = JSON.stringify({entries: [agy]}).replaceAll('Third-party models', 'Claude & GPT OSS');
+  const legacyAgy = model.parseReport(legacyReport).entries[0];
+  assert.equal(brief(legacyAgy), FULL, 'an older binary still shows the new label');
+  assert.equal(brief(model.panelEntry(legacyAgy, noWeekly, {}, flags())), brief(sessionOnly),
+    'saved window settings apply to both old and new reports');
   const twice = model.parseReport(JSON.stringify({entries: [{id: 'x', sections: [
     {type: 'metric', label: 'Pool', percent: 1},
     {type: 'metric', label: 'Pool', percent: 2}
@@ -1949,11 +1958,11 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
     {type: 'text', label: 'Weekly', value: ''},
     {type: 'metric', label: 'Gemini', percent: 20, window_secs: 604800},
     {type: 'metric', label: 'Gemini 4 Argon', percent: 90, window_secs: 604800},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 30, window_secs: 604800}
+    {type: 'metric', label: 'Third-party models', percent: 30, window_secs: 604800}
   ]}]})).entries[0];
   assert.deepEqual({...model.antigravityPoolPresence(argon)}, {gemini: true, third_party: true});
   const geminiHidden = model.panelEntry(argon, {}, {}, {gemini: false, third_party: true});
-  assert.deepEqual(Array.from(geminiHidden.sections, row => row.label), ['Weekly', 'Claude & GPT OSS'],
+  assert.deepEqual(Array.from(geminiHidden.sections, row => row.label), ['Weekly', 'Third-party models'],
     'the Gemini switch hides both shared and per-model Gemini quota');
   assert.equal(model.antigravityDualHeadline(argon, {gemini: true, third_party: true}, 'used', 'weekly').text, '90% · 30%',
     'the Gemini headline includes the worst per-model quota');
@@ -1967,7 +1976,7 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
     {type: 'spacer'},
     {type: 'text', label: 'Weekly', value: ''},
     {type: 'metric', label: 'Gemini', percent: 20, window_secs: 604800},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 95, window_secs: 604800}
+    {type: 'metric', label: 'Third-party models', percent: 95, window_secs: 604800}
   ]}]})).entries[0];
   const noWeekly = model.toggleMetricChoice({}, partial, 'window:weekly');
   const geminiOff = {gemini: false, third_party: true};
@@ -2031,7 +2040,7 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
     {type: 'text', label: 'Weekly', value: ''},
     {type: 'spacer'},
     {type: 'metric', label: 'Gemini', percent: 2, window_secs: 604800},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 3, window_secs: 604800}
+    {type: 'metric', label: 'Third-party models', percent: 3, window_secs: 604800}
   ]}]})).entries[0];
   const crowded = {antigravity: Array.from({length: 31}, (_, i) => 'old ' + i)};
   const row = (hidden) => Array.from(model.metricChoices(real, hidden), item => `${item.key}|${item.checked}|${item.canToggle}`);
@@ -2076,10 +2085,10 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
     {type: 'spacer'},
     {type: 'metric', label: 'Gemini', percent: 2, window_secs: 604800},
     {type: 'spacer'},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 3, window_secs: 604800}
+    {type: 'metric', label: 'Third-party models', percent: 3, window_secs: 604800}
   ]}]})).entries[0];
   const geminiOff = model.panelEntry(lopsided, {}, {}, {gemini: false, third_party: true});
-  assert.equal(brief(geminiOff), '_ t:Weekly _ m:Claude & GPT OSS', 'a window left with no pool loses its heading too');
+  assert.equal(brief(geminiOff), '_ t:Weekly _ m:Third-party models', 'a window left with no pool loses its heading too');
   const noWeekly = model.toggleMetricChoice({}, lopsided, 'window:weekly');
   assert.equal(model.antigravityPoolPresence(model.windowEntry(lopsided, noWeekly)).third_party, false,
     'a pool that only lives in a hidden window gets no button');
@@ -2138,10 +2147,10 @@ const zaiReport = (mcpPercent) => model.parseReport(JSON.stringify({entries: [{
   const agy = model.parseReport(JSON.stringify({entries: [{id: 'antigravity', sections: [
     {type: 'text', label: 'Session', value: ''},
     {type: 'metric', label: 'Gemini', percent: 10},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 20},
+    {type: 'metric', label: 'Third-party models', percent: 20},
     {type: 'text', label: 'Weekly', value: ''},
     {type: 'metric', label: 'Gemini', percent: 90},
-    {type: 'metric', label: 'Claude & GPT OSS', percent: 30}
+    {type: 'metric', label: 'Third-party models', percent: 30}
   ]}]})).entries[0];
   const on = {gemini: true, third_party: true};
   const hiddenWeeklyGemini = model.panelEntry(agy, {antigravity: ['Weekly / Gemini']}, {}, on);

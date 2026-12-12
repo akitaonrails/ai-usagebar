@@ -195,8 +195,8 @@
       {
         "key": "showAntigravityClaudeGpt",
         "type": "boolean",
-        "label": "Show Claude & GPT OSS",
-        "description": "Show the Claude & GPT OSS pool in the top bar and tooltip. The panel list drops its Session and Weekly rows too. At least one Antigravity pool stays visible.",
+        "label": "Show Third-party models",
+        "description": "Show the Third-party models pool in the top bar and tooltip. The panel list drops its Session and Weekly rows too. At least one Antigravity pool stays visible.",
         "defaultValue": true
       },
       {

@@ -1597,10 +1597,10 @@ assert.equal(quotaAlternate(null, 'left'), '');
         { type: 'spacer' },
         { type: 'text', label: 'Session', value: '' },
         { type: 'metric', label: 'Gemini', percent: 1, severity: 'low' },
-        { type: 'metric', label: 'Claude & GPT OSS', percent: 0, severity: 'low' },
+        { type: 'metric', label: 'Third-party models', percent: 0, severity: 'low' },
         { type: 'text', label: 'Weekly', value: '' },
         { type: 'metric', label: 'Gemini', percent: 4, severity: 'low' },
-        { type: 'metric', label: 'Claude & GPT OSS', percent: 0, severity: 'low' },
+        { type: 'metric', label: 'Third-party models', percent: 0, severity: 'low' },
         { type: 'text', label: 'Warning', value: 'credentials error: no local server found.' },
       ],
     }],
@@ -1611,7 +1611,7 @@ assert.equal(quotaAlternate(null, 'left'), '');
 
   // ASSERT: headings vanish, metrics carry their group, keys stay unique
   assert.deepEqual(card.rows.map((r) => r.label), [
-    'Gemini (Session)', 'Claude & GPT OSS (Session)', 'Gemini (Weekly)', 'Claude & GPT OSS (Weekly)',
+    'Gemini (Session)', 'Third-party models (Session)', 'Gemini (Weekly)', 'Third-party models (Weekly)',
   ]);
   // the Warning section is the card's warning, not a row
   assert.equal(card.rows.filter((r) => r.kind === 'text').length, 0);

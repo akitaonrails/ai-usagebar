@@ -1,8 +1,7 @@
 //! Antigravity renderer — bar text + bordered Pango tooltip.
 //!
-//! Antigravity splits its quota into two independent pools (Gemini, and
-//! Claude/GPT-OSS), each with a 5-hour and a weekly window. The two pools do
-//! **not** share a budget: exhausting Gemini leaves Claude & GPT OSS untouched.
+//! Antigravity splits its quota into two independent pools (Gemini and
+//! third-party models), each with a 5-hour and a weekly window.
 //! Some plans add per-model pools of their own (Pro's weekly "Gemini 4 Argon"
 //! limit); those rows follow the shared ones under the same headings and are
 //! named by the response, but take no part in the bar's fixed placeholders.
@@ -45,7 +44,7 @@ pub fn default_format(snap: &AntigravitySnapshot) -> &'static str {
 /// Both surfaces put these under a "Session"/"Weekly" heading, so the rows
 /// carry no window suffix of their own.
 pub const GROUP_PRIMARY: &str = "Gemini";
-pub const GROUP_THIRD_PARTY: &str = "Claude & GPT OSS";
+pub const GROUP_THIRD_PARTY: &str = "Third-party models";
 
 /// Every window this vendor reports, in dropdown order: the two 5-hour windows
 /// under "Session", then the two weekly ones under "Weekly".
@@ -68,7 +67,7 @@ pub struct Row<'a> {
 }
 
 /// The rows under one cadence heading, in display order: Gemini, the
-/// per-model pools named after it (Pro's "Gemini 4 Argon"), Claude & GPT OSS,
+/// per-model pools named after it (Pro's "Gemini 4 Argon"), Third-party models,
 /// then any other pool.
 pub fn rows(snap: &AntigravitySnapshot, weekly: bool) -> Vec<Row<'_>> {
     let (primary, third_party) = if weekly {
@@ -177,7 +176,7 @@ pub fn build_placeholders(
 }
 
 /// Worst of **every** window, per-model pools included. Grading on the Gemini
-/// pool alone would show a calm panel while the Claude & GPT OSS pool, or a
+/// pool alone would show a calm panel while the Third-party models pool, or a
 /// model's own limit, is exhausted.
 pub fn severity(snap: &AntigravitySnapshot) -> PaceSeverity {
     let worst = windows(snap)
@@ -212,9 +211,8 @@ pub fn render(
         .unwrap_or_else(|| default_format(snap).to_string());
     let mut values = build_placeholders(snap, now, opts.pace_tolerance);
     // Both sinks fed by this map (bar text and --tooltip-format) are Pango
-    // markup. One pool name carries an `&` ("Claude & GPT OSS") and the plan
-    // label is API-controlled, so escape the text placeholders here, at the
-    // projection boundary. The default tooltip escapes its own copies.
+    // markup. Escape plan and model names at the projection boundary. The
+    // default tooltip escapes its own copies.
     for key in [
         "plan",
         "session_model",
@@ -456,9 +454,8 @@ mod tests {
         assert_eq!(v["session_elapsed"], "60");
     }
 
-    /// The bar text and a custom tooltip are Pango markup, and the
-    /// third-party pool's name carries an `&`: a format naming the pool must
-    /// not hand Waybar a bare one, and neither may an API plan label.
+    /// The bar text and custom tooltip are Pango markup: render the pool
+    /// label and escape the API plan label.
     #[test]
     fn custom_formats_escape_the_pool_names_and_the_plan() {
         let mut snap = snapshot();
@@ -471,8 +468,8 @@ mod tests {
         let out = render(&outcome(None), &snap, &Theme::default(), &o, now());
         assert!(!out.text.contains(" & "), "{}", out.text);
         assert!(out.text.contains("Pro &amp; Ultra"), "{}", out.text);
-        assert!(out.text.contains("Claude &amp; GPT OSS"), "{}", out.text);
-        assert_eq!(out.tooltip, "Claude &amp; GPT OSS");
+        assert!(out.text.contains(GROUP_THIRD_PARTY), "{}", out.text);
+        assert_eq!(out.tooltip, GROUP_THIRD_PARTY);
     }
 
     #[test]
@@ -510,8 +507,7 @@ mod tests {
         assert!(out.contains("Weekly"), "{out}");
         // Gemini appears once per group; the third-party pool likewise.
         assert_eq!(out.matches(GROUP_PRIMARY).count(), 2, "{out}");
-        assert!(out.contains("Claude &amp; GPT OSS"), "{out}");
-        assert!(!out.contains("Claude & GPT OSS"), "unescaped: {out}");
+        assert_eq!(out.matches(GROUP_THIRD_PARTY).count(), 2, "{out}");
         // Four reset countdowns — one per window.
         assert_eq!(out.matches("Resets in").count(), 4, "{out}");
     }
@@ -561,7 +557,7 @@ mod tests {
         let tip = render_tooltip(&outcome(None), &snap, &Theme::default(), &opts(), now());
         let weekly_at = tip.find("Weekly").unwrap();
         let argon_at = tip.find("Gemini 4 Argon").expect(&tip);
-        let third_party_at = weekly_at + tip[weekly_at..].find("Claude &amp; GPT OSS").unwrap();
+        let third_party_at = weekly_at + tip[weekly_at..].find(GROUP_THIRD_PARTY).unwrap();
         // Right after the shared Gemini row, before the third-party pool.
         assert!(weekly_at < argon_at && argon_at < third_party_at, "{tip}");
         assert_eq!(tip.matches("Resets in").count(), 5, "{tip}");

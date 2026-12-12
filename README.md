@@ -1033,7 +1033,7 @@ The widget reads the providers and accounts already enabled in
   the highest percent and when it decides whether the icon is alarming, which
   follows the used share in either reading. The last metric on stays on.
   Cursor and Antigravity expose their independent model pools as buttons:
-  Cursor Models/Other Models and Gemini/Claude & GPT OSS. With both pools on,
+  Cursor Models/Other Models and Gemini/Third-party models. With both pools on,
   the bar shows both figures, one per pool.
 - Right-click launches the TUI.
 - Middle-click or the mouse wheel switches providers.
