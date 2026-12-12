@@ -299,8 +299,9 @@ vendor's response shape drifts:
   Credential Manager on Windows, `security` on macOS, `secret-tool` on
   Linux; read-only) to bind the fallback reading to the correct sign-in.
   It asks `agy` itself when `agy` is installed:
-  `agy -p "/quota" --output-format json` (`agy.rs`) is the reading `agy`'s own
-  Models & Quota page shows, which the Cloud Code request cannot reproduce for
+  `agy usage --json` on 1.5.22+, or `agy -p "/quota" --output-format json` on
+  older versions, reads the CLI's Models & Quota figures (see `agy.rs`).
+  The Cloud Code request cannot reproduce these figures for
   an `agy` account (#450); it starts a process, so it runs at most every
   `agy::QUOTA_INTERVAL`, and when it gives no reading its last one is kept,
   stale, rather than replaced by the Cloud Code figure (`kept_agy_reading`).

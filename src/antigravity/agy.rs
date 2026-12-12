@@ -1,11 +1,11 @@
 //! Run the `agy` CLI itself: to read the quota it reports, and to renew
 //! Antigravity's saved Google session.
 //!
-//! **Quota.** `agy -p "/quota" --output-format json` prints the summary that
-//! `agy`'s own Models & Quota page shows, as structured JSON, without starting
-//! an agent turn or leaving a conversation behind. For an `agy` account that
-//! reading is the reference, and the Cloud Code request the remote fallback
-//! makes cannot reproduce it: prod reports another Gemini tracker and daily
+//! **Quota.** `agy usage --json` (or `agy -p "/quota" --output-format json`
+//! on older versions) prints the summary from the CLI's Models & Quota page
+//! without starting an agent turn or leaving a conversation. For an `agy`
+//! account that reading is the reference, and the remote fallback's Cloud
+//! Code request cannot reproduce it: prod reports another Gemini tracker and daily
 //! leaves the Gemini group out (#450). [`quota_snapshot`] runs it, bounded in
 //! time, in output and — after a failure — in frequency.
 //!
@@ -46,6 +46,9 @@ const ATTEMPT_FILE: &str = "agy_renew_attempt";
 /// 5 s, and a run killed at 20 s was a failure that cost ten minutes of
 /// readings. Well past a minute and a half it is stuck or asking for a login.
 const QUOTA_TIMEOUT: Duration = Duration::from_secs(90);
+/// Version selection is local and must leave time for the actual reading.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_VERSION_BYTES: usize = 128;
 /// Each reading starts `agy` and costs about three seconds of CPU, so it is
 /// taken at most this often, however short the cache TTL. `agy` refreshes its
 /// own figures on about the same cadence while it works.
@@ -205,37 +208,76 @@ pub async fn quota_snapshot(
     snapshot
 }
 
-/// `agy -p "/quota" --output-format json`, read like any untrusted response:
-/// capped at [`MAX_BODY_BYTES`](crate::vendor::MAX_BODY_BYTES), and only from
-/// a run that exits cleanly in time.
+/// Select the quota command before making a request, so an auth failure on
+/// the new command never triggers a second request via the old command.
 async fn read_quota(program: &Path) -> Option<serde_json::Value> {
+    tokio::time::timeout(QUOTA_TIMEOUT, async {
+        let mut cmd = agy_command(program);
+        if supports_usage_command(program).await {
+            // This is a global flag; the usage subcommand rejects it after
+            // its name. A bare usage command would leave a log on each poll.
+            cmd.args(["--log-file", NULL_DEVICE, "usage", "--json"]);
+        } else {
+            cmd.args([
+                "-p",
+                "/quota",
+                "--output-format",
+                "json",
+                "--log-file",
+                NULL_DEVICE,
+            ]);
+        }
+        let bytes = read_stdout(cmd, crate::vendor::MAX_BODY_BYTES).await?;
+        serde_json::from_slice(&bytes).ok()
+    })
+    .await
+    .ok()?
+}
+
+async fn supports_usage_command(program: &Path) -> bool {
     let mut cmd = agy_command(program);
-    cmd.args([
-        "-p",
-        "/quota",
-        "--output-format",
-        "json",
-        "--log-file",
-        NULL_DEVICE,
-    ])
-    .stdout(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
-    let stdout = child.stdout.take()?;
-    let run = async move {
-        let mut bytes = Vec::new();
-        stdout
-            .take(crate::vendor::MAX_BODY_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)
-            .await
-            .ok()?;
-        if bytes.len() > crate::vendor::MAX_BODY_BYTES {
+    cmd.arg("--version");
+    let output = tokio::time::timeout(VERSION_TIMEOUT, read_stdout(cmd, MAX_VERSION_BYTES))
+        .await
+        .ok()
+        .flatten();
+    output
+        .as_deref()
+        .and_then(parse_cli_version)
+        .is_some_and(|version| version >= (1, 5, 22))
+}
+
+/// The official CLI prints a plain X.Y.Z. An unrecognized version (e.g. a
+/// custom wrapper) keeps using the legacy probe.
+fn parse_cli_version(bytes: &[u8]) -> Option<(u32, u32, u32)> {
+    let mut parts = std::str::from_utf8(bytes).ok()?.trim().split('.');
+    let mut number = || {
+        let part = parts.next()?;
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        let status = child.wait().await.ok()?;
-        status.success().then_some(bytes)
+        part.parse().ok()
     };
-    let bytes = tokio::time::timeout(QUOTA_TIMEOUT, run).await.ok()??;
-    serde_json::from_slice(&bytes).ok()
+    let version = (number()?, number()?, number()?);
+    parts.next().is_none().then_some(version)
+}
+
+/// Read at most the given number of stdout bytes from a successful run.
+/// Both callers have a deadline; dropping the child on timeout kills it.
+async fn read_stdout(mut cmd: Command, max_bytes: usize) -> Option<Vec<u8>> {
+    cmd.stdout(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    let mut bytes = Vec::new();
+    stdout
+        .take(max_bytes as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .ok()?;
+    if bytes.len() > max_bytes {
+        return None;
+    }
+    child.wait().await.ok()?.success().then_some(bytes)
 }
 
 /// `agy` prints the summary under `command.data.groups`, in snake_case; the
@@ -368,7 +410,11 @@ mod tests {
  {"id":"gemini-argon-wtu-weekly","name":"Gemini 4 Argon Weekly Limit","description":"Weekly","window":"weekly","remaining_fraction":0,"reset_time":"2026-10-24T01:10:47Z"}]}]}}}"#;
 
     fn printing(dir: &Path, output: &str) -> PathBuf {
-        script(dir, "agy", &format!("cat <<'EOF'\n{output}\nEOF"))
+        script(
+            dir,
+            "agy",
+            &format!("[ \"$1\" = --version ] && echo 1.4.0 && exit\ncat <<'EOF'\n{output}\nEOF"),
+        )
     }
 
     #[tokio::test]
@@ -391,7 +437,7 @@ mod tests {
             dir.path(),
             "agy",
             &format!(
-                "echo \"$@ $AGY_CLI_DISABLE_AUTO_UPDATE\" > '{}'\ncat <<'EOF'\n{QUOTA_OUTPUT}\nEOF",
+                "[ \"$1\" = --version ] && echo 1.4.0 && exit\necho \"$@ $AGY_CLI_DISABLE_AUTO_UPDATE\" > '{}'\ncat <<'EOF'\n{QUOTA_OUTPUT}\nEOF",
                 marker.display()
             ),
         );
@@ -414,6 +460,46 @@ mod tests {
         };
         assert_eq!(argon.name, "Gemini 4 Argon");
         assert_eq!(argon.window.utilization_pct, 100);
+    }
+
+    #[tokio::test]
+    async fn selects_one_quota_command_and_keeps_logs_and_updates_off() {
+        let oversized = format!("{}1.5.22", " ".repeat(MAX_VERSION_BYTES));
+        for (version, status, modern) in [
+            ("1.5.22", 0, true),
+            ("1.5.28", 0, true),
+            ("1.5.21", 0, false),
+            ("1.5.22-rc.1", 0, false),
+            ("unknown", 0, false),
+            ("1.5.22", 1, false),
+            (&oversized, 0, false),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let calls = dir.path().join("calls");
+            let agy = script(
+                dir.path(),
+                "agy",
+                &format!(
+                    "echo \"$@ $AGY_CLI_DISABLE_AUTO_UPDATE\" >> '{}'\nif [ \"$1\" = --version ]; then echo '{version}'; exit {status}; fi\ncat <<'EOF'\n{QUOTA_OUTPUT}\nEOF",
+                    calls.display()
+                ),
+            );
+            assert!(
+                quota_snapshot(&AgyCommand::At(agy), &cache(&dir), now())
+                    .await
+                    .is_some()
+            );
+            let expected = if modern {
+                "--log-file /dev/null usage --json true"
+            } else {
+                "-p /quota --output-format json --log-file /dev/null true"
+            };
+            assert_eq!(
+                std::fs::read_to_string(calls).unwrap(),
+                format!("--version true\n{expected}\n"),
+                "{version}"
+            );
+        }
     }
 
     /// Anything short of a summary we can use is no reading at all.
@@ -446,7 +532,11 @@ mod tests {
             ),
         ] {
             let dir = TempDir::new().unwrap();
-            let agy = script(dir.path(), "agy", &body);
+            let agy = script(
+                dir.path(),
+                "agy",
+                &format!("[ \"$1\" = --version ] && echo 1.5.22 && exit\n{body}"),
+            );
             assert!(
                 quota_snapshot(&AgyCommand::At(agy), &cache(&dir), now())
                     .await
@@ -465,16 +555,20 @@ mod tests {
         let agy = script(
             dir.path(),
             "agy",
-            &format!("echo x >> '{}'; exit 1", count.display()),
+            &format!(
+                "echo \"$@\" >> '{}'\n[ \"$1\" = --version ] && echo 1.5.22 && exit\nexit 1",
+                count.display()
+            ),
         );
         let command = AgyCommand::At(agy);
         assert!(quota_snapshot(&command, &store, now()).await.is_none());
         let soon = now() + chrono::Duration::seconds(30);
         assert!(quota_snapshot(&command, &store, soon).await.is_none());
-        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
+        let attempt = "--version\n--log-file /dev/null usage --json\n";
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), attempt);
         let later = now() + chrono::Duration::seconds(COOLDOWN_SECS + 1);
         assert!(quota_snapshot(&command, &store, later).await.is_none());
-        assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 2);
+        assert_eq!(std::fs::read_to_string(&count).unwrap(), attempt.repeat(2));
     }
 
     /// Only a failure holds the next reading off: how often a clean one is
