@@ -86,6 +86,7 @@ import {
   popoverShortcut,
   tabShortcutDigit,
   shortcutBlocked,
+  escapeAction,
   defaultStars,
   toggleStar,
   metricRowKey,
@@ -1200,6 +1201,50 @@ assert.equal(resetAlternate(badStampRow, 'exact', resetNow, utc), '');
   assert.match(hook, /document\.addEventListener\("keydown", onKeyDown, true\)/);
   const chrome = readFileSync(new URL('./src/components/Chrome.tsx', import.meta.url), 'utf8');
   assert.match(chrome, /shortcut=\{payload\.os === "macos" \? "⌘," : undefined\}/);
+}
+
+// --- escapeAction -----------------------------------------------------------------
+
+{
+  const press = (key = 'Escape') => ({
+    key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
+  });
+  let event = press();
+  assert.equal(escapeAction(event, { screen: 'dashboard', inMenu: false }), 'close');
+  assert.equal(event.defaultPrevented, true, 'a close consumes Escape');
+  event = press();
+  assert.equal(escapeAction(event, { screen: 'customize', inMenu: false }), 'back');
+  assert.equal(event.defaultPrevented, true, 'a back consumes Escape');
+  event = press();
+  assert.equal(escapeAction(event, { screen: 'dashboard', inMenu: true }), 'close', 'the dashboard closes even from a menu');
+  assert.equal(event.defaultPrevented, true);
+  event = press();
+  assert.equal(escapeAction(event, { screen: 'settings', inMenu: true }), null, 'a menu outside the dashboard owns Escape');
+  assert.equal(event.defaultPrevented, false);
+  event = press('Enter');
+  assert.equal(escapeAction(event, { screen: 'dashboard', inMenu: false }), null);
+  assert.equal(event.defaultPrevented, false);
+
+  // No DOM runner here: pin the wiring in App.tsx and the header buttons.
+  const app = readFileSync(new URL('./src/App.tsx', import.meta.url), 'utf8');
+  assert.ok(app.includes('escapeAction(event,'), 'App must route Escape through escapeAction');
+  assert.ok(
+    app.includes('if (event.key === "Escape") return;'),
+    'App must stop after an Escape, handled or not',
+  );
+  const section = readFileSync(
+    new URL('./src/components/ProviderSection.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.ok(
+    !section.includes('onKeyDown={(event) => event.stopPropagation()}'),
+    'header buttons must not swallow Escape',
+  );
+  assert.equal(
+    section.split('if (event.key !== "Escape") event.stopPropagation();').length - 1,
+    3,
+    'three header handlers let Escape bubble',
+  );
 }
 
 // --- ShortcutRecorder wiring guard -----------------------------------------------
