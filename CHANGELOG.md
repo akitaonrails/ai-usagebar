@@ -49,7 +49,9 @@
   tabs' component and the Native tab styles, so in Native they take each
   host's look: the segmented control on macOS, the pivot on Windows, and
   Omarchy's flat row. In Classic they are a segmented control with the radius
-  of the other controls.
+  of the other controls. In Classic and in Native on Linux, the selected tab
+  takes the fill of the buttons under each card instead of a raised, shadowed
+  pane; on Linux this also applies to the provider and Settings tabs.
 
 ### Fixed
 

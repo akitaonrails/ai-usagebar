@@ -119,9 +119,6 @@
   --header-card-gap: 2px;
   /* Extra room under a provider's account tabs, on top of --header-card-gap. */
   --account-tabs-gap: var(--space-sm);
-  /* The selected Classic segment's lift. No vertical offset: the segment sits in a 3px gutter,
-     and a shadow that falls downward reads as a thinner gap under it than over it. */
-  --segment-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
   --card-gutter: 3px;
   /* Floating menus and popover lists (Options, row menu, banked resets). */
   --menu-pad: 5px;
@@ -421,7 +418,7 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
 }
 
 /* Classic draws the same tab rows as a segmented control on the controls' fill, with the
-   controls' radius and the selected segment lifted on the menu surface. Native styles them per
+   controls' radius and the selected segment filled like the buttons under each card. Native styles them per
    host above and below; nothing here reaches a .native-panel. */
 body:not(:has(.native-panel)) .native-tabs {
   display: flex;
@@ -453,10 +450,9 @@ body:not(:has(.native-panel)) .native-tab:hover {
 }
 
 body:not(:has(.native-panel)) .native-tab[aria-selected="true"] {
-  background: var(--menu);
+  background: var(--control-fill);
   color: var(--label-1);
   font-weight: 600;
-  box-shadow: var(--segment-shadow);
 }
 
 body:not(:has(.native-panel)) .native-tab-label {
@@ -504,19 +500,13 @@ body:not(:has(.native-panel)) .native-tab-label {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
+/* The selected tab takes a button's fill (the chips under each card) over the row's own fill,
+   with no lift: a selection reads like the controls around it, not like a raised pane. */
 .native-panel .native-tab[aria-selected="true"],
 .native-panel .native-tab[data-active="true"] {
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--control-fill);
   color: var(--label-1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 2px 8px rgba(0, 0, 0, 0.12);
-  -webkit-backdrop-filter: blur(12px) saturate(1.6);
-  backdrop-filter: blur(12px) saturate(1.6);
-}
-
-.dark .native-panel .native-tab[aria-selected="true"],
-.dark .native-panel .native-tab[data-active="true"] {
-  background: rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px rgba(0, 0, 0, 0.28);
+  box-shadow: none;
 }
 
 .native-tab:focus-visible {

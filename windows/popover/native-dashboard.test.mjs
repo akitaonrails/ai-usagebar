@@ -322,10 +322,17 @@ try {
   assert.ok(accountTabs.every(tag => tag.includes('class="native-tab account-tab"')));
   // Classic draws the shared rows with the controls' radius; no Classic rule reaches Native.
   const css = await readFile(new URL('./src/index.css', import.meta.url), 'utf8');
-  const classicRule = (selector) => css.match(new RegExp(`\\nbody:not\\(:has\\(\\.native-panel\\)\\) ${selector.replace('.', '\\.')} \\{([^}]*)\\}`))?.[1] ?? '';
+  const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const classicRule = (selector) => css.match(new RegExp(`\\n${escapeRegExp(`body:not(:has(.native-panel)) ${selector} {`)}([^}]*)\\}`))?.[1] ?? '';
   assert.match(classicRule('.native-tabs'), /border-radius: var\(--radius-sm\);/);
   assert.match(classicRule('.native-tab'), /border-radius: calc\(var\(--radius-sm\) - var\(--card-gutter\)\);/);
   assert.match(classicRule('.native-tab'), /height: var\(--control-h\);/);
+  // The selected tab is filled like the buttons under each card, with no lift, in Classic and
+  // in the base Native style (Linux).
+  assert.match(classicRule('.native-tab[aria-selected="true"]'), /background: var\(--control-fill\);/);
+  const nativeSelected = css.match(/\n\.native-panel \.native-tab\[aria-selected="true"\],\n\.native-panel \.native-tab\[data-active="true"\] \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(nativeSelected, /background: var\(--control-fill\);/);
+  assert.match(nativeSelected, /box-shadow: none;/);
   // ASSERT: with no remembered tab the payload's primary is worth when it is one of the group's cards.
   assert.match(tabs, /data-card-id="anthropic"/);
   assert.doesNotMatch(tabs, /data-card-id="anthropic@work"/);
