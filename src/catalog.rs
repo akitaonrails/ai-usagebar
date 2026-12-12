@@ -298,7 +298,8 @@ fn credential_present(cfg: &Config, id: VendorId, probes: &Probes) -> bool {
         | VendorId::ExperientialLabs
         | VendorId::MartLlm
         | VendorId::Fireworks
-        | VendorId::Mistral => false,
+        | VendorId::Mistral
+        | VendorId::Venice => false,
     }
 }
 

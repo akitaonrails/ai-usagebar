@@ -445,6 +445,10 @@ pub fn compact_cells(snapshot: &VendorSnapshot) -> (String, Vec<(String, PaceSev
             (s.tier_name().unwrap_or_default().into(), cells)
         }
         VendorSnapshot::MartLlm(s) => (String::new(), vec![usd_cell(s.available_usd)]),
+        VendorSnapshot::Venice(s) => (
+            String::new(),
+            vec![(usd(s.usd), crate::venice::vendor::severity(s))],
+        ),
         VendorSnapshot::Fireworks(s) => (
             String::new(),
             vec![(
@@ -819,6 +823,7 @@ pub fn headline_pct(snapshot: &VendorSnapshot) -> Option<i32> {
         | VendorSnapshot::Novita(_)
         | VendorSnapshot::Lyceum(_)
         | VendorSnapshot::MartLlm(_)
+        | VendorSnapshot::Venice(_)
         | VendorSnapshot::Fireworks(_)
         | VendorSnapshot::Moonshot(_)
         | VendorSnapshot::Grok(_) => None,
@@ -891,6 +896,7 @@ pub(crate) fn sections_with_metadata_for(
                 VendorSnapshot::Lyceum(s) => lyceum_sections(s),
                 VendorSnapshot::ExperientialLabs(s) => explabs_sections(s, now, pace_tolerance),
                 VendorSnapshot::MartLlm(s) => martllm_sections(s),
+                VendorSnapshot::Venice(s) => venice_sections(s),
                 VendorSnapshot::Fireworks(s) => fireworks_sections(s),
                 VendorSnapshot::Moonshot(s) => moonshot_sections(s, prefs),
                 VendorSnapshot::Grok(s) => grok_sections(s, prefs),
@@ -2088,6 +2094,23 @@ fn martllm_sections(s: &crate::usage::MartLlmSnapshot) -> SectionBuilder {
         sections.push(Section::Text {
             label: "Held for requests".into(),
             value: usd(s.held_usd),
+        });
+    }
+    sections
+}
+
+fn venice_sections(s: &crate::usage::VeniceSnapshot) -> SectionBuilder {
+    let mut sections = SectionBuilder::new(vec![
+        Section::Title {
+            left: crate::vendor::VendorId::Venice.display_name().into(),
+            right: None,
+        },
+        Section::Spacer,
+    ]);
+    for (label, value) in crate::venice::vendor::balance_rows(s) {
+        sections.push(Section::Text {
+            label: label.into(),
+            value,
         });
     }
     sections
@@ -3315,6 +3338,43 @@ mod tests {
             &row.section, Section::Text { label, value }
                 if label == "Month-to-date spend (UTC)" && value == "$12.05"
         )));
+    }
+
+    #[test]
+    fn venice_report_shows_three_balances_and_access_without_inventing_quota() {
+        let reading = VendorSnapshot::Venice(crate::usage::VeniceSnapshot {
+            usd: 50.23,
+            diem: 100.023,
+            bundled_credits: 2.125,
+            access_permitted: false,
+        });
+        assert_eq!(headline_pct(&reading), None);
+        assert_eq!(
+            compact_cells(&reading).1[0],
+            ("$50.23".into(), PaceSeverity::Critical)
+        );
+        let rows = sections_with_metadata_for(&ready(reading), now(), 5);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row.section, Section::Metric { .. }))
+        );
+        let text_rows: Vec<_> = rows
+            .iter()
+            .filter_map(|row| match &row.section {
+                Section::Text { label, value } => Some((label.as_str(), value.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            text_rows,
+            [
+                ("USD balance", "$50.23"),
+                ("DIEM", "100.023"),
+                ("Bundled credits", "2.125"),
+                ("API access", "Blocked")
+            ]
+        );
     }
 
     #[test]

@@ -825,7 +825,13 @@ func testKimiMonthlyMirror() {
                 "Kimi fields retain their FORMAT indices")
     assertEqual(tokens[69], "{ull_balance}", "MartLLM balance is appended to FORMAT")
     assertEqual(tokens[70], "{explabs_balance}", "Experiential Labs balance is appended to FORMAT")
-    assertEqual(tokens[71], "{fw_monthly_cost}", "Fireworks cost is appended to FORMAT")
+    assertEqual(tokens[71], "{fw_monthly_cost}", "Fireworks cost retains its FORMAT index")
+    assertEqual(tokens[72], "{ve_usd}", "Venice balance is appended to FORMAT")
+    let venice = snapshot(FORMAT, vendor: "venice", fields: fields(through: 72, set: [
+        0: "Venice", 16: "ven", 72: "$50.23"
+    ]))
+    assertEqual(venice?.creditBalance, "$50.23", "Venice shows its USD balance")
+    assertEqual(venice?.hasUsageWindows, false, "Venice has no quota windows")
     assertEqual(tokens[65], "{synthetic_pct}", "existing Synthetic percentage index is unchanged")
     assertEqual(tokens[66], "{synthetic_reset}", "existing Synthetic reset index is unchanged")
 

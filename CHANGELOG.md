@@ -2,6 +2,9 @@
 
 ### Added
 
+- **Venice API balances:** Enable `[venice]` with a regular inference API key
+  to see USD, DIEM, bundled credits, and whether the key has API access (#756).
+
 - **Codex tooltip pacing:** `Codex 5h` and `Codex weekly` in the Waybar
   and CLI tooltip now display ratio pace arrows (`--pace-tolerance`) by default
   and switch to point-delta arrows with elapsed-position markers inside the bars

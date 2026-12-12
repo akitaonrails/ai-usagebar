@@ -16,7 +16,7 @@
 # missing, locked or denied, the error names the Keychain item.
 # Served sections: anthropic_api, zai, openrouter, deepseek, deepinfra, kilo,
 # novita, moonshot, grok, minimax, orcarouter, lyceum, synthetic, deeprelay,
-# mistral. An entry for any other section is a config error.
+# explabs, martllm, fireworks, mistral, venice. Other sections are invalid here.
 # macOS only. On other platforms an entry is validated but never read, and
 # it does not mark the vendor as configured.
 [keychain]
@@ -823,6 +823,12 @@ api_key_env = "DEEPRELAY_API_KEY"   # checked first; if set + non-empty, used
 # Prepaid USD balance from https://api.martllm.com/v1/balance.
 enabled = false
 api_key_env = "MARTLLM_API_KEY"
+# api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[venice]
+# USD, DIEM, and bundled credits from the inference-key rate-limits endpoint.
+enabled = false
+api_key_env = "VENICE_API_KEY"
 # api_key = "..."             # inline fallback; chmod 600 the file if used
 
 [explabs]

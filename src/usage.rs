@@ -519,6 +519,7 @@ pub enum VendorSnapshot {
     Lyceum(LyceumSnapshot),
     ExperientialLabs(crate::explabs::Snapshot),
     MartLlm(MartLlmSnapshot),
+    Venice(VeniceSnapshot),
     Fireworks(FireworksSnapshot),
     Devin(DevinSnapshot),
     Droid(DroidSnapshot),
@@ -781,6 +782,17 @@ pub struct MartLlmSnapshot {
     pub held_usd: f64,
 }
 impl Eq for MartLlmSnapshot {}
+
+/// Independent Venice API balances and the key's reported access status.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct VeniceSnapshot {
+    pub usd: f64,
+    pub diem: f64,
+    pub bundled_credits: f64,
+    pub access_permitted: bool,
+}
+
+impl Eq for VeniceSnapshot {}
 
 /// Fireworks' rated month-to-date cost, not a wallet balance or spending cap.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

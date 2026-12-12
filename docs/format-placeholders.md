@@ -636,6 +636,12 @@ is `—`. See [ollama-setup.md](ollama-setup.md).
 balance, and `{ull_held}` is the amount set aside for in-flight requests.
 No quota percentage or reset is reported. The vendor short name is `ull`.
 
+## Venice
+
+`{ve_usd}`, `{ve_diem}`, and `{ve_credits}` show the three separate
+balances. `{ve_access}` is `available` or `blocked`. The bar defaults to
+`{ve_usd}`; the short name is `ven`. No percentage or reset is reported.
+
 ## Experiential Labs
 
 `{explabs_balance}` is the prepaid USD wallet balance (negative when
