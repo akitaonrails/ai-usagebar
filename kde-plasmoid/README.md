@@ -56,6 +56,19 @@ One caveat worth knowing before you put a vendor in the scroll ring:
 > `ai-usagebar-tui` next to the binary, so the panel / middle-click TUI launch
 > does not fall back to an empty terminal when PATH cannot see the install.
 
+## Install (Arch)
+
+The community-maintained [`plasma6-applets-ai-usagebar` AUR package](https://aur.archlinux.org/packages/plasma6-applets-ai-usagebar)
+installs the widget from this project's releases. Its CLI dependency can be
+satisfied by either `ai-usagebar` or `ai-usagebar-bin` at the required version.
+
+```sh
+yay -S plasma6-applets-ai-usagebar
+```
+
+Right-click the panel, choose **Add or Manage Widgets…**, and search for
+**AI Usage Bar**.
+
 ## Install (dev)
 
 ```sh

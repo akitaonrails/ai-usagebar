@@ -192,7 +192,7 @@ the first command.
 
 ### Arch (AUR)
 
-Two packages. Pick one:
+Choose one CLI package:
 
 ```bash
 yay -S ai-usagebar-bin    # prebuilt binary from GitHub Releases (fast, ~5s install)
@@ -200,6 +200,9 @@ yay -S ai-usagebar        # compiles from source (~30-60s, hermetic)
 ```
 
 The `-bin` variant downloads the same x86_64 ELF that CI built and tested. The source variant compiles locally with your toolchain. Both install identical binaries to `/usr/bin/`. If you already have one installed, switch with `yay -S` the other package; pacman handles the swap through `conflicts`/`provides`.
+
+For Plasma 6, see the [community AUR package for the KDE widget](kde-plasmoid/README.md#install-arch).
+For GNOME Shell, follow the [extension installation guide](gnome-extension/README.md#install-dev).
 
 ### Other Linux / macOS (crates.io)
 
