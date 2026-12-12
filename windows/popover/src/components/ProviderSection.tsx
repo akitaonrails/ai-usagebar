@@ -297,7 +297,7 @@ export function ProviderSectionHeader({
   const tone = incidentTone(incident);
   return (
     <header
-      className="group/header flex items-center gap-[var(--gap-inline)] px-[var(--card-pad)] py-[var(--space-2xs)]"
+      className="group/header flex items-center gap-[var(--gap-inline)] py-[var(--space-2xs)]"
       data-incident={incident?.severity}
       {...handle?.attributes}
       {...handle?.listeners}

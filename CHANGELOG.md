@@ -51,7 +51,9 @@
   Omarchy's flat row. In Classic they are a segmented control with the radius
   of the other controls. In Classic and in Native on Linux, the selected tab
   takes the fill of the buttons under each card instead of a raised, shadowed
-  pane; on Linux this also applies to the provider and Settings tabs.
+  pane; on Linux this also applies to the provider and Settings tabs. A
+  provider's name and header buttons line up with the edges of its tabs and
+  card instead of sitting inset from them.
 
 ### Fixed
 
