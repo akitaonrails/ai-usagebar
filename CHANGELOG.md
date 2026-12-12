@@ -33,8 +33,12 @@
   and refresh the pinned release-build actions (#743–#749).
 - Replace the yanked Serde 1.0.229 packages with 1.0.230.
 - **Account tabs match the card below them.** In the tray popover, the account
-  tabs of a provider with several accounts follow the card's corner radius, and
-  sit a little further from the card. Omarchy keeps its spacing.
+  tabs of a provider with several accounts follow the card's corner radius and
+  span its width, each tab is as tall as the popover's other controls, and the
+  strip sits a little further from the card. The selected tab's shadow no
+  longer falls downward, which made the gap under it look thinner than the one
+  over it. Omarchy keeps its spacing, and Windows and Omarchy still draw no
+  shadow.
 
 ### Fixed
 
