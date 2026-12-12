@@ -119,6 +119,9 @@
   --header-card-gap: 2px;
   /* Extra room under a provider's account tabs, on top of --header-card-gap. */
   --account-tabs-gap: var(--space-sm);
+  /* The selected account tab's lift. No vertical offset: the tab sits in a 3px gutter, and a shadow
+     that falls downward reads as a thinner gap under the tab than over it. */
+  --account-tab-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
   --card-gutter: 3px;
   /* Floating menus and popover lists (Options, row menu, banked resets). */
   --menu-pad: 5px;

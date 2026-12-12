@@ -69,7 +69,7 @@ export function AccountTabs({ cards, providerName, selected, onSelect }: Account
             className={cn(
               "account-tab flex h-[var(--control-h)] min-w-0 flex-1 items-center justify-center rounded-[calc(var(--card-radius)-var(--card-gutter))] px-[var(--space-xl)] text-[length:var(--sz-body)] outline-none",
               isSelected
-                ? "bg-[var(--menu)] font-semibold text-foreground shadow-[var(--knob-shadow)]"
+                ? "bg-[var(--menu)] font-semibold text-foreground shadow-[var(--account-tab-shadow)]"
                 : "text-label-2 hover:text-foreground",
             )}
             onClick={() => select(id)}
