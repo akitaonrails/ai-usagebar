@@ -47,7 +47,7 @@ export function AccountTabs({ cards, providerName, selected, onSelect }: Account
 
   return (
     <div
-      className="flex gap-[var(--space-2xs)] rounded-[var(--radius-full)] bg-[var(--control-fill)] p-[var(--card-gutter)]"
+      className="flex gap-[var(--space-2xs)] rounded-[var(--card-radius)] bg-[var(--control-fill)] p-[var(--card-gutter)]"
       onKeyDown={onKeyDown}
       role="tablist"
       aria-label={m.accounts()}
@@ -67,9 +67,9 @@ export function AccountTabs({ cards, providerName, selected, onSelect }: Account
             aria-selected={isSelected}
             tabIndex={isSelected ? 0 : -1}
             className={cn(
-              "account-tab min-w-0 flex-1 rounded-[var(--radius-full)] px-[var(--space-xl)] py-[var(--space-sm)] text-[length:var(--sz-body)] outline-none",
+              "account-tab flex h-[var(--control-h)] min-w-0 flex-1 items-center justify-center rounded-[calc(var(--card-radius)-var(--card-gutter))] px-[var(--space-xl)] text-[length:var(--sz-body)] outline-none",
               isSelected
-                ? "bg-[var(--menu)] font-semibold text-foreground shadow-[var(--knob-shadow)]"
+                ? "bg-[var(--menu)] font-semibold text-foreground shadow-[var(--account-tab-shadow)]"
                 : "text-label-2 hover:text-foreground",
             )}
             onClick={() => select(id)}

@@ -312,6 +312,14 @@ try {
   // ASSERT: the tablist is plain — no dot or bullet standing in for a label.
   const tablist = tabs.slice(tabs.indexOf('role="tablist"'), tabs.indexOf('</div>', tabs.indexOf('role="tablist"')));
   assert.doesNotMatch(tablist, /aria-hidden|●|•/);
+  // The strip and its buttons use the card and control tokens; the geometry
+  // change keeps the same selected tab as the sole entry point for keyboard navigation.
+  const tabStrip = tabs.match(/<div[^>]*role="tablist" aria-label="Accounts"[^>]*>/)?.[0] ?? '';
+  assert.match(tabStrip, /rounded-\[var\(--card-radius\)\]/);
+  const accountTabs = buttonTags(tablist);
+  assert.deepEqual(accountTabs.map(tag => tag.match(/aria-selected="(true|false)" tabindex="(-?\d+)"/)?.slice(1)),
+    [['true', '0'], ['false', '-1']]);
+  assert.ok(accountTabs.every(tag => tag.includes('h-[var(--control-h)]')));
   // ASSERT: with no remembered tab the payload's primary is worth when it is one of the group's cards.
   assert.match(tabs, /data-card-id="anthropic"/);
   assert.doesNotMatch(tabs, /data-card-id="anthropic@work"/);

@@ -117,6 +117,11 @@
   --pad-text-row-condensed: 1px;
   --row-inner: 3px;
   --header-card-gap: 2px;
+  /* Extra room under a provider's account tabs, on top of --header-card-gap. */
+  --account-tabs-gap: var(--space-sm);
+  /* The selected account tab's lift. No vertical offset: the tab sits in a 3px gutter, and a shadow
+     that falls downward reads as a thinner gap under the tab than over it. */
+  --account-tab-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
   --card-gutter: 3px;
   /* Floating menus and popover lists (Options, row menu, banked resets). */
   --menu-pad: 5px;
@@ -757,6 +762,7 @@ body:has(.native-panel[data-os="windows"]) {
   --switch-off-knob: rgba(0, 0, 0, 0.62);
   --switch-on-knob: #ffffff;
   --knob-shadow: none;
+  --account-tab-shadow: none;
 }
 
 .dark body:has(.native-panel[data-os="windows"]) {
@@ -1599,6 +1605,7 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
   --incident-orange: var(--om-orange, #b84a00);
   --switch-off: var(--om-muted, var(--om-selection, rgba(0, 0, 0, 0.1)));
   --knob-shadow: none;
+  --account-tab-shadow: none;
   --native-blur: 0px;
 
   --sz-badge: 12px;
@@ -1613,6 +1620,7 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
   --card-pad: 0px;
   --card-gutter: 0px;
   --header-card-gap: 10px;
+  --account-tabs-gap: 0px;
   --section-gap: 20px;
   --pad-bar-row: 6px;
   --pad-control: 6px;
