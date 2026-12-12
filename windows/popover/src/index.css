@@ -28,6 +28,11 @@
   --fill-tertiary: rgba(0, 0, 0, 0.09);
   --separator: rgba(0, 0, 0, 0.1);
   --menu: #ffffff;
+  /* Classic's selected segment: white and lifted in light (it reads as the chosen pane on the
+     grey row); the buttons' fill in dark, where a lighter pane would glare. No vertical offset
+     on the lift: in a 3px gutter a shadow that falls downward reads as a thinner gap under it. */
+  --segment-fill: var(--menu);
+  --segment-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
 
   /* Labels: primary / secondary / tertiary. */
   --label-1: rgba(0, 0, 0, 0.85);
@@ -199,6 +204,8 @@
   --fill-tertiary: rgba(255, 255, 255, 0.1);
   --separator: rgba(255, 255, 255, 0.1);
   --menu: #2b2b2b;
+  --segment-fill: var(--control-fill);
+  --segment-shadow: none;
   --label-1: rgba(255, 255, 255, 0.85);
   --label-2: rgba(255, 255, 255, 0.55);
   --label-3: rgba(255, 255, 255, 0.25);
@@ -418,7 +425,8 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
 }
 
 /* Classic draws the same tab rows as a segmented control on the controls' fill, with the
-   controls' radius and the selected segment filled like the buttons under each card. Native styles them per
+   controls' radius; the selected segment is white in light and filled like the buttons under
+   each card in dark (--segment-fill). Native styles them per
    host above and below; nothing here reaches a .native-panel. */
 body:not(:has(.native-panel)) .native-tabs {
   display: flex;
@@ -450,9 +458,10 @@ body:not(:has(.native-panel)) .native-tab:hover {
 }
 
 body:not(:has(.native-panel)) .native-tab[aria-selected="true"] {
-  background: var(--control-fill);
+  background: var(--segment-fill);
   color: var(--label-1);
   font-weight: 600;
+  box-shadow: var(--segment-shadow);
 }
 
 body:not(:has(.native-panel)) .native-tab-label {

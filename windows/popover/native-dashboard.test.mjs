@@ -327,9 +327,11 @@ try {
   assert.match(classicRule('.native-tabs'), /border-radius: var\(--radius-sm\);/);
   assert.match(classicRule('.native-tab'), /border-radius: calc\(var\(--radius-sm\) - var\(--card-gutter\)\);/);
   assert.match(classicRule('.native-tab'), /height: var\(--control-h\);/);
-  // The selected tab is filled like the buttons under each card, with no lift, in Classic and
-  // in the base Native style (Linux).
-  assert.match(classicRule('.native-tab[aria-selected="true"]'), /background: var\(--control-fill\);/);
+  // Classic's selected tab is white and lifted in light and takes the buttons' fill in dark; the
+  // base Native style (Linux) fills it like the buttons under each card, with no lift.
+  assert.match(classicRule('.native-tab[aria-selected="true"]'), /background: var\(--segment-fill\);/);
+  assert.match(css, /\n\.dark \{[^}]*--segment-fill: var\(--control-fill\);[^}]*\}/);
+  assert.match(css, /\n:root \{[^}]*--segment-fill: var\(--menu\);[^}]*\}/);
   const nativeSelected = css.match(/\n\.native-panel \.native-tab\[aria-selected="true"\],\n\.native-panel \.native-tab\[data-active="true"\] \{([^}]*)\}/)?.[1] ?? '';
   assert.match(nativeSelected, /background: var\(--control-fill\);/);
   assert.match(nativeSelected, /box-shadow: none;/);
