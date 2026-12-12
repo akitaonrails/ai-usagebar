@@ -39,6 +39,7 @@
 
 - On macOS, Esc in the tray popover no longer plays the system alert sound
   when it goes back or closes the popover.
+
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or
   login. The cooldown also holds for unreadable Claude, Codex and Devin

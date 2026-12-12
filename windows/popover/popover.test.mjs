@@ -1224,6 +1224,8 @@ assert.equal(resetAlternate(badStampRow, 'exact', resetNow, utc), '');
   event = press('Enter');
   assert.equal(escapeAction(event, { screen: 'dashboard', inMenu: false }), null);
   assert.equal(event.defaultPrevented, false);
+  assert.equal(escapeAction(null, { screen: 'dashboard', inMenu: false }), null);
+  assert.equal(escapeAction(undefined, { screen: 'dashboard', inMenu: false }), null);
 
   // No DOM runner here: pin the wiring in App.tsx and the header buttons.
   const app = readFileSync(new URL('./src/App.tsx', import.meta.url), 'utf8');
