@@ -263,7 +263,7 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
             use_markup: false,
             model: Gtk.StringList.new(poolLabels),
         });
-        pools.subtitle = _('for providers with two independent pools (e.g. Antigravity: Gemini and Claude & GPT OSS)');
+        pools.subtitle = _('for providers with two independent pools (e.g. Antigravity: Gemini and Third-party models)');
         bindCombo(settings, 'panel-pools', pools, poolValues);
         display.add(pools);
 

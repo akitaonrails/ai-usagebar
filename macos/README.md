@@ -126,7 +126,7 @@ The selector dynamically discovers **all providers** that ship in the binary via
 
 - **Rate-limit windows (session / weekly / monthly):** Claude, Codex,
   Z.AI (GLM), Google Antigravity (two independent pools — Gemini, and
-  Claude & GPT OSS — each with its own 5h/weekly pair), MiniMax (chat and video
+  Third-party models — each with its own 5h/weekly pair), MiniMax (chat and video
   pools, each with 5h/weekly tracking), GitHub Copilot (premium finite pool,
   with unlimited chat and completions reported cleanly), SuperGrok, Kiro,
   Kimi (rolling five-hour quota plus the reported weekly or monthly pool),

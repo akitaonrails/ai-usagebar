@@ -1176,7 +1176,7 @@ const PROVIDER_LABEL_PREFIX = {
 /**
  * Card-local names: drop well-known window lengths ("Session (5h)" → "Session")
  * and a redundant provider prefix ("Codex weekly" → "Weekly"). Keep
- * Antigravity's "Gemini (Session)" vs "Claude & GPT OSS (Session)".
+ * Antigravity's "Gemini (Session)" vs "Third-party models (Session)".
  */
 export function prettyMetricLabel(entryId, raw, group) {
   let name = String(raw || "").trim();

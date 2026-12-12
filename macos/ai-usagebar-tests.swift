@@ -395,9 +395,9 @@ func testParserBalances() {
     let agy = snapshot(FORMAT, vendor: "antigravity",
                        fields: fields(through: 30, set: [
                           0: "Pro", 1: "12", 2: "4h", 3: "34", 4: "5d",
-                          7: "78", 10: "Claude & GPT OSS", 11: "56", 12: "3h",
+                          7: "78", 10: "Third-party models", 11: "56", 12: "3h",
                           13: "20", 14: "30", 15: "40", 16: "agy",
-                          28: "Claude & GPT OSS", 29: "6d", 30: "50"
+                          28: "Third-party models", 29: "6d", 30: "50"
                        ]))
     assertEqual(agy?.session?.pct, 12, "antigravity Gemini 5h pct")
     assertEqual(agy?.weekly?.pct, 34, "antigravity Gemini weekly pct")
@@ -407,8 +407,8 @@ func testParserBalances() {
     assertEqual(agy?.secondaryWeekly?.elapsed, 50, "antigravity fourth elapsed")
     assertEqual(agy?.sessionLabel, "Gemini 5h", "antigravity primary 5h label")
     assertEqual(agy?.weeklyLabel, "Gemini Weekly", "antigravity primary weekly label")
-    assertEqual(agy?.sonnetLabel, "Claude & GPT OSS 5h", "antigravity third-party 5h label")
-    assertEqual(agy?.secondaryWeeklyLabel, "Claude & GPT OSS Weekly", "antigravity fourth label")
+    assertEqual(agy?.sonnetLabel, "Third-party models 5h", "antigravity third-party 5h label")
+    assertEqual(agy?.secondaryWeeklyLabel, "Third-party models Weekly", "antigravity fourth label")
     assertNil(agy?.extra, "antigravity fourth window is not a spend bar")
 
     // Z.AI's monthly MCP-tools pool fills the same fourth-window slot.
@@ -892,9 +892,9 @@ func testOverviewHeadline() {
         session: Window(pct: 20, reset: "3h", elapsed: nil),
         weekly: Window(pct: 40, reset: "4d", elapsed: nil),
         sonnet: Window(pct: 60, reset: "2h", elapsed: nil),
-        sonnetLabel: "Claude & GPT OSS", extra: nil,
+        sonnetLabel: "Third-party models", extra: nil,
         secondaryWeekly: Window(pct: 95, reset: "6d", elapsed: nil),
-        secondaryWeeklyLabel: "Claude & GPT OSS")
+        secondaryWeeklyLabel: "Third-party models")
     assertEqual(app.overviewHeadline(antigravity).pct, 95,
                 "antigravity overview includes fourth window")
     // Cursor: the combined total, not the worse of the two pools.

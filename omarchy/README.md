@@ -208,7 +208,7 @@ omarchy bar set akitaonrails.ai-usagebar showCursorOnDemand false --json
 omarchy bar set akitaonrails.ai-usagebar showCursorCredits false --json
 
 # Antigravity's chip shows one figure per model pool: the most-used Session or
-# Weekly window of Gemini and of Claude & GPT OSS.
+# Weekly window of Gemini and of Third-party models.
 omarchy bar set akitaonrails.ai-usagebar showAntigravityGemini false --json
 omarchy bar set akitaonrails.ai-usagebar showAntigravityClaudeGpt false --json
 ```
@@ -230,7 +230,7 @@ section of the settings flips the same switches. The last remaining figure
 cannot be turned off. A pool
 the report does not contain does not count as that last figure. The bar's
 urgent color follows the pools still on the chip; each panel row keeps its
-own color. Antigravity works the same way: Gemini and Claude & GPT OSS are
+own color. Antigravity works the same way: Gemini and Third-party models are
 independent pools, each represented by its most-used Session or Weekly window,
 and the pool buttons above its list hide both of that pool's windows. For every
 other provider, panel rows list every window and the alert

@@ -105,8 +105,8 @@ pub struct Notification {
 /// One metric row of a refresh, as the shared panel projection shapes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MetricRow {
-    /// Window label ("Session (5h)", "Weekly (7d)"). Stable per vendor, so it
-    /// is the window half of the dedupe key.
+    /// Display label ("Session (5h)", "Weekly (7d)"). Normally also the
+    /// window half of the dedupe key.
     pub window: String,
     pub percent: u16,
     /// Vendor-reported absolute reset or refill instant. `None` when the
@@ -164,7 +164,7 @@ pub fn decide(
     let threshold = threshold as i32;
     let rearm_below = threshold - HYSTERESIS_PCT;
     for row in &input.rows {
-        let key = format!("{}::{}", input.entry_id, row.window);
+        let key = threshold_key(&input.entry_id, &row.window);
         let pct = row.percent as i32;
         if pct >= threshold {
             let armed = match state.entries.get(&key) {
@@ -175,7 +175,7 @@ pub fn decide(
                 Some(record) => reset_moved_later(row.reset_at, record.reset_at_snapshot),
             };
             if armed {
-                fired.push(threshold_notification(input, row, now));
+                fired.push(threshold_notification(input, row, key.clone(), now));
                 state.entries.insert(
                     key,
                     KeyRecord {
@@ -272,9 +272,24 @@ fn reset_moved_later(current: Option<DateTime<Utc>>, snapshot: Option<DateTime<U
     }
 }
 
+fn threshold_key(entry_id: &str, window: &str) -> String {
+    // Keep the on-disk identity of the Antigravity pool across the rename.
+    let window = if entry_id.split('@').next() == Some("antigravity") {
+        match window {
+            "Session · Third-party models" => "Session · Claude & GPT OSS",
+            "Weekly · Third-party models" => "Weekly · Claude & GPT OSS",
+            _ => window,
+        }
+    } else {
+        window
+    };
+    format!("{entry_id}::{window}")
+}
+
 fn threshold_notification(
     input: &RefreshInput,
     row: &MetricRow,
+    key: String,
     now: DateTime<Utc>,
 ) -> Notification {
     let who = match &input.account {
@@ -303,7 +318,7 @@ fn threshold_notification(
         } else {
             Urgency::Normal
         },
-        key: format!("{}::{}", input.entry_id, row.window),
+        key,
     }
 }
 
@@ -1717,9 +1732,9 @@ mod tests {
             windows,
             [
                 "Session · Gemini",
-                "Session · Claude & GPT OSS",
+                "Session · Third-party models",
                 "Weekly · Gemini",
-                "Weekly · Claude & GPT OSS",
+                "Weekly · Third-party models",
             ]
         );
     }
@@ -1748,7 +1763,7 @@ mod tests {
         assert_eq!(
             fired[0],
             [
-                "Antigravity — Session · Claude & GPT OSS at 100%",
+                "Antigravity — Session · Third-party models at 100%",
                 "Antigravity — Weekly · Gemini at 98%",
             ]
         );
@@ -1756,6 +1771,23 @@ mod tests {
             fired[1..].iter().all(Vec::is_empty),
             "later refreshes must stay quiet: {fired:?}"
         );
+    }
+
+    #[test]
+    fn antigravity_pool_rename_does_not_replay_alerts() {
+        use crate::tui::app::TabId;
+
+        let now = at(23, 22, 0);
+        let tab = TabId::vendor(crate::vendor::VendorId::Antigravity);
+        let ready = antigravity_ready(0, 100, 0, 100);
+        let current = RefreshInput::from_tab(&tab, &ready, now).expect("ready tab projects");
+        let mut legacy = current.clone();
+        for row in &mut legacy.rows {
+            row.window = row.window.replace("Third-party models", "Claude & GPT OSS");
+        }
+        let mut state = NotifyState::default();
+        assert_eq!(decide(&legacy, 97, &mut state, now).len(), 2);
+        assert!(decide(&current, 97, &mut state, now).is_empty());
     }
 
     /// A window's identity must not depend on whether its sibling arrived.

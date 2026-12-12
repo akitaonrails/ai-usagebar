@@ -1055,11 +1055,11 @@ mod tests {
         let report = antigravity(json!([
             heading("Session"),
             metric("Gemini", 55),
-            metric("Claude & GPT OSS", 0),
+            metric("Third-party models", 0),
             heading("Weekly"),
             metric("Gemini", 39),
             pool("Gemini 4 Argon", 100),
-            metric("Claude & GPT OSS", 0),
+            metric("Third-party models", 0),
         ]));
         assert_eq!(chip(&report, &HiddenRows::new()), vec![String::from("55%")]);
 
@@ -1068,9 +1068,9 @@ mod tests {
             String::from("antigravity"),
             [
                 "metric:Gemini (Session)",
-                "metric:Claude & GPT OSS (Session)",
+                "metric:Third-party models (Session)",
                 "metric:Gemini (Weekly)",
-                "metric:Claude & GPT OSS (Weekly)",
+                "metric:Third-party models (Weekly)",
             ]
             .map(String::from)
             .to_vec(),

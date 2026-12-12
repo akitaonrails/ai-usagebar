@@ -2,6 +2,9 @@
 // QML globals so the exact report contract and selection behavior can also be
 // exercised by Node in CI.
 
+var ANTIGRAVITY_THIRD_PARTY_LABEL = "Third-party models"
+var ANTIGRAVITY_LEGACY_THIRD_PARTY_LABEL = "Claude & GPT OSS"
+
 function cleanText(value, maxLength) {
   var text = value === undefined || value === null ? "" : String(value)
   // The Rust projection already strips terminal controls. This second, cheap
@@ -106,7 +109,12 @@ function normalizeEntry(raw) {
   var sections = []
   for (var i = 0; i < sourceSections.length && i < 96; i++) {
     var section = normalizeSection(sourceSections[i])
-    if (section) sections.push(section)
+    if (!section) continue
+    // The widget and CLI can be upgraded separately.
+    if (baseProvider(id) === "antigravity" && section.type === "metric"
+        && section.label === ANTIGRAVITY_LEGACY_THIRD_PARTY_LABEL)
+      section.label = ANTIGRAVITY_THIRD_PARTY_LABEL
+    sections.push(section)
   }
   var error = raw.error === undefined || raw.error === null ? "" : cleanText(raw.error, 1200)
   return {
@@ -375,6 +383,9 @@ function metricKeys(entry) {
     }
     var group = cleanText(section.group, 80).trim() || heading
     var label = cleanText(section.label, 160).trim()
+    // Keep persisted hiddenMetrics keys stable across upgrades and downgrades.
+    if (baseProvider(entry.id) === "antigravity" && label === ANTIGRAVITY_THIRD_PARTY_LABEL)
+      label = ANTIGRAVITY_LEGACY_THIRD_PARTY_LABEL
     var base = group === "" ? label : group + " / " + label
     var count = hasOwn(seen, base) ? seen[base] : 0
     seen[base] = count + 1
@@ -1027,7 +1038,7 @@ function antigravityPoolOf(section) {
   // Per-model Gemini pools (currently "Gemini 4 Argon") belong to the same
   // visibility control and headline as the shared Gemini windows.
   if (section.label === "Gemini" || section.label.indexOf("Gemini ") === 0) return "gemini"
-  if (section.label === "Claude & GPT OSS") return "third_party"
+  if (section.label === ANTIGRAVITY_THIRD_PARTY_LABEL) return "third_party"
   return ""
 }
 
@@ -1530,7 +1541,7 @@ function antigravityDualHeadline(entry, flags, showAs, barWindow) {
   var show = antigravityBarFlags(entry, flags)
   var definitions = [
     { id: "gemini", label: "Gemini" },
-    { id: "third_party", label: "Claude & GPT OSS" }
+    { id: "third_party", label: ANTIGRAVITY_THIRD_PARTY_LABEL }
   ]
   var parts = []
   for (var i = 0; i < definitions.length; i++) {
@@ -1585,7 +1596,7 @@ function antigravityDualHeadline(entry, flags, showAs, barWindow) {
     percent: worse.percent,
     severity: worse.severity,
     allCritical: allCritical,
-    label: "Gemini · Claude & GPT OSS"
+    label: "Gemini · " + ANTIGRAVITY_THIRD_PARTY_LABEL
   }
 }
 

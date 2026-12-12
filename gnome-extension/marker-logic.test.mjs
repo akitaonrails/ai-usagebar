@@ -56,7 +56,7 @@ assert.equal(isGrouped(undefined), false);
 
 // Panel pool tags.
 assert.equal(poolTag('Gemini'), 'G');
-assert.equal(poolTag('Claude & GPT OSS'), 'C');
+assert.equal(poolTag('Third-party models'), 'T');
 assert.equal(poolTag(''), '');
 assert.equal(poolTag('{session_model}'), ''); // older binary echoes it back
 assert.equal(poolTag(undefined), '');
@@ -65,7 +65,7 @@ assert.equal(poolTag('  &claude'), 'C');
 const astralTag = poolTag('𐐨elta');
 assert.equal(Array.from(astralTag).length, 1); // never split a non-BMP letter
 
-assert.deepEqual(disambiguateTags('Gemini', 'Claude & GPT OSS'), ['G', 'C']);
+assert.deepEqual(disambiguateTags('Gemini', 'Third-party models'), ['G', 'T']);
 // Shared initial widens both tags until they differ.
 assert.deepEqual(disambiguateTags('Gemini', 'GPT OSS'), ['GE', 'GP']);
 assert.deepEqual(disambiguateTags('Gemini Pro', 'Gemini Flash'), ['GEMINIP', 'GEMINIF']);
