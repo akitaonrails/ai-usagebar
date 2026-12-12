@@ -300,8 +300,9 @@ enabled = false            # opt in after signing in with Antigravity
 # Antigravity is read locally first: the running desktop product or `agy`
 # language server supplies quota over its loopback RPC. When that source is
 # unavailable — including `agy` sessions whose CSRF token is not published —
-# ai-usagebar asks `agy -p "/quota"` when `agy` is installed (at most every two
-# minutes). Otherwise the last usable reading is shown as stale.
+# ai-usagebar asks `agy usage --json` on CLI 1.5.22+ or `agy -p "/quota"` on
+# older versions (at most every two minutes). Otherwise the last usable
+# reading is shown as stale.
 # By default `agy` is discovered on `PATH` and in `~/.local/bin`. Set
 # `agy_binary = "~/.local/bin/agy"` to pin the exact executable.
 # The session is read-only from either the OS keyring or the CLI file:
@@ -321,7 +322,7 @@ enabled = false            # opt in after signing in with Antigravity
 #
 # oauth_fallback = true opts in to the direct Google Cloud Code OAuth fallback
 # (default: false). By default, only local/official sources are used (status
-# line, loopback `language_server` RPC, and `agy -p "/quota"`): ai-usagebar
+# line, loopback `language_server` RPC, and the `agy` quota command): ai-usagebar
 # never sends OAuth requests to `cloudcode-pa.googleapis.com` (including plan
 # lookups) or refreshes Google OAuth tokens. When no local source answers, the
 # last cached reading is kept stale if available.

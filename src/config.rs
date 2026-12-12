@@ -2500,7 +2500,7 @@ pub struct AntigravityConfig {
     /// Fall back to Google's Cloud Code API using the saved OAuth session
     /// (default false). Disabled by default so ai-usagebar only uses
     /// local/official sources (status line, loopback `language_server` RPC,
-    /// and `agy -p "/quota"`), never sending direct requests to
+    /// and the `agy` quota command), never sending direct requests to
     /// `cloudcode-pa.googleapis.com` or refreshing Google OAuth tokens unless
     /// explicitly opted in.
     pub oauth_fallback: bool,

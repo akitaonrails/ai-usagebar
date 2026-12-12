@@ -205,7 +205,7 @@ pub async fn fetch_snapshot(
 /// `[antigravity] oauth_fallback`: allow falling back to Google's Cloud Code
 /// API with the saved OAuth session (`false`, the default — opt-in) or restrict
 /// to local/official sources (`language_server` loopback RPC and
-/// `agy -p "/quota"`).
+/// `agy`'s quota command).
 pub(crate) async fn fetch_snapshot_with_policy(
     client: &reqwest::Client,
     cache: &Cache,
@@ -488,7 +488,7 @@ struct Session {
 enum Origin {
     /// Local loopback `language_server` RPC.
     Local(Result<Session>),
-    /// Post-RPC fallback: `agy -p "/quota"` and (when `oauth_fallback` is
+    /// Post-RPC fallback: `agy`'s quota command and (when `oauth_fallback` is
     /// enabled) the Cloud Code API.
     Fallback(Result<StoredToken>),
     /// No local server, no `agy` CLI, and `oauth_fallback` is disabled.
@@ -937,7 +937,7 @@ enum FallbackReading {
     Backoff(Duration),
 }
 
-/// Post-RPC fallback cascade: try the official `agy -p "/quota"` CLI first
+/// Post-RPC fallback cascade: try the official `agy` CLI first
 /// (keeping its last cached reading while valid), and only fall back to direct
 /// Cloud Code OAuth requests when `oauth_fallback` is opted in and this caller
 /// is not `agy_only`.
@@ -952,7 +952,7 @@ async fn fetch_fallback(
 ) -> Result<FallbackReading> {
     let token = token?;
 
-    // Tier 2: official `agy -p "/quota"` CLI (or its last cached reading).
+    // Tier 2: official `agy` CLI (or its last cached reading).
     if let Some(reading) = fetch_via_agy(client, cache, endpoints, &token, &fallback, now).await? {
         return Ok(reading);
     }
@@ -972,7 +972,7 @@ async fn fetch_fallback(
     fetch_via_cloud_code(client, cache, oauth, endpoints, token, &fallback, now).await
 }
 
-/// Tier 2: ask `agy -p "/quota"` directly (#450), or keep its last reading
+/// Tier 2: ask `agy` directly (#450), or keep its last reading
 /// stale when `agy` is installed but temporarily fails.
 ///
 /// `agy` output names no plan; when `oauth_fallback` is enabled, a plan is
@@ -4994,7 +4994,7 @@ mod tests {
         crate::test_support::write_script(
             &path,
             &format!(
-                "[ \"$1\" = -p ] && exit 1\necho \"$@\" >> '{}'\nprintf '%s' '{}' > '{}'",
+                "[ \"$1\" = models ] || exit 1\necho \"$@\" >> '{}'\nprintf '%s' '{}' > '{}'",
                 runs.display(),
                 blob,
                 file.display()
@@ -5100,15 +5100,16 @@ mod tests {
 {"name":"Gemini 4 Argon","buckets":[
  {"id":"gemini-argon-wtu-weekly","name":"Gemini 4 Argon Weekly Limit","window":"weekly","remaining_fraction":0,"reset_time":"2026-07-28T01:10:47Z"}]}]}}}"#;
 
-    /// An `agy` that appends its arguments to `runs` and answers print mode
-    /// with [`AGY_QUOTA`]; any other command fails.
+    /// An older `agy` that records the version probe separately, and appends
+    /// print-mode args to `runs` before answering with [`AGY_QUOTA`].
     #[cfg(unix)]
     fn agy_reading(dir: &std::path::Path, runs: &std::path::Path) -> std::path::PathBuf {
         let path = dir.join("agy");
         crate::test_support::write_script(
             &path,
             &format!(
-                "echo \"$@\" >> '{}'\n[ \"$1\" = -p ] || exit 1\ncat <<'EOF'\n{AGY_QUOTA}\nEOF",
+                "if [ \"$1\" = --version ]; then : > '{}'; echo 1.4.0; exit; fi\n[ \"$1\" = -p ] || exit 1\necho \"$@\" >> '{}'\ncat <<'EOF'\n{AGY_QUOTA}\nEOF",
+                runs.with_extension("version").display(),
                 runs.display()
             ),
         );
@@ -5319,6 +5320,7 @@ mod tests {
                     assert!(out.is_err());
                 }
                 assert!(!runs.exists(), "an unmatched account must not launch agy");
+                assert!(!runs.with_extension("version").exists());
             }
         }
     }
@@ -5363,6 +5365,7 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, AppError::Http { status: 403, .. }));
         assert!(!runs.exists());
+        assert!(!runs.with_extension("version").exists());
         root.assert_async().await;
         status.assert_async().await;
     }
@@ -5399,7 +5402,7 @@ mod tests {
             crate::test_support::write_script(
                 &agy,
                 &format!(
-                    "echo run >> '{}'\nprintf '%s' '{}' > '{}'\ncat <<'EOF'\n{AGY_QUOTA}\nEOF",
+                    "[ \"$1\" = -p ] || exit 1\necho run >> '{}'\nprintf '%s' '{}' > '{}'\ncat <<'EOF'\n{AGY_QUOTA}\nEOF",
                     runs.display(),
                     blob,
                     file.display()
@@ -5444,7 +5447,7 @@ mod tests {
             crate::test_support::write_script(
                 &agy,
                 &format!(
-                    "echo run >> '{}'\ncat <<'EOF'\n{fresh}\nEOF",
+                    "[ \"$1\" = -p ] || exit 1\necho run >> '{}'\ncat <<'EOF'\n{fresh}\nEOF",
                     runs.display()
                 ),
             );
@@ -5655,7 +5658,10 @@ mod tests {
         let agy = td.path().join("agy");
         crate::test_support::write_script(
             &agy,
-            &format!("echo \"$@\" >> '{}'\nexit 1", runs.display()),
+            &format!(
+                "[ \"$1\" = -p ] && echo \"$@\" >> '{}'\nexit 1",
+                runs.display()
+            ),
         );
         let remote = || RemoteOverride {
             agy: super::super::agy::AgyCommand::At(agy.clone()),
@@ -5726,7 +5732,10 @@ mod tests {
         age_past_reading_floor(&cache);
         crate::test_support::write_script(
             &agy,
-            &format!("echo \"$@\" >> '{}'\nexit 1", runs.display()),
+            &format!(
+                "[ \"$1\" = -p ] && echo \"$@\" >> '{}'\nexit 1",
+                runs.display()
+            ),
         );
 
         for _ in 0..2 {
@@ -6283,7 +6292,7 @@ mod tests {
         assert!(msg.contains("oauth_fallback is disabled"), "{msg}");
     }
 
-    /// With `oauth_fallback = false`, `agy -p "/quota"` still runs as an
+    /// With `oauth_fallback = false`, the quota command still runs as an
     /// official local source, and never sends a `:loadCodeAssist` plan request
     /// to Cloud Code.
     #[cfg(unix)]
@@ -6320,7 +6329,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
     }
 
-    /// With `oauth_fallback = false`, if `agy -p "/quota"` fails and there is
+    /// With `oauth_fallback = false`, if the quota command fails and there is
     /// no cached reading to keep, Cloud Code and OAuth refresh are not tried.
     #[cfg(unix)]
     #[tokio::test]
@@ -6410,7 +6419,7 @@ mod tests {
         crate::test_support::write_script(
             &agy,
             &format!(
-                "echo \"$@\" >> '{}'\n[ \"$1\" = -p ] || exit 1\ncat <<'EOF'\n{payload}\nEOF",
+                "[ \"$1\" = -p ] || exit 1\necho \"$@\" >> '{}'\ncat <<'EOF'\n{payload}\nEOF",
                 runs.display()
             ),
         );
