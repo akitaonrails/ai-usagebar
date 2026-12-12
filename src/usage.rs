@@ -374,6 +374,7 @@ pub enum VendorSnapshot {
     OpenCodeGo(crate::opencode_go::types::Usage),
     CommandCode(crate::commandcode::types::Snapshot),
     Ollama(OllamaSnapshot),
+    Venice(VeniceSnapshot),
     /// A `[[custom]]` provider. Which one is not in the snapshot: the caller
     /// that fetched it holds the `CustomProviderConfig`, and the cache
     /// directory is keyed by its `id`.
@@ -502,6 +503,18 @@ pub struct NovitaSnapshot {
 }
 
 impl Eq for NovitaSnapshot {}
+
+/// Venice API balances returned by the inference-key rate-limits endpoint.
+/// The currencies stay separate because they are distinct spend pools.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VeniceSnapshot {
+    pub usd: f64,
+    pub diem: f64,
+    pub bundled_credits: f64,
+    pub access_permitted: bool,
+}
+
+impl Eq for VeniceSnapshot {}
 
 /// Moonshot / Kimi — account balance from `/v1/users/me/balance`. Currency is
 /// USD (`api.moonshot.ai`) or CNY (`api.moonshot.cn`); there's no currency

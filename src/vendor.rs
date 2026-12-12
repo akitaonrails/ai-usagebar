@@ -43,6 +43,7 @@ pub(crate) const VENDOR_SECRET_ENV_VARS: &[&str] = &[
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "OLLAMA_API_KEY",
+    "VENICE_API_KEY",
 ];
 
 /// Env var names a `[[custom]]` provider reads its token from. They are not
@@ -177,6 +178,7 @@ pub enum VendorId {
     #[serde(rename = "commandcode")]
     CommandCode,
     Ollama,
+    Venice,
 }
 
 /// How a provider authenticates. Drives what a frontend offers a provider that
@@ -228,6 +230,7 @@ impl VendorId {
             VendorId::OpenCodeGo => "opencode-go",
             VendorId::CommandCode => "commandcode",
             VendorId::Ollama => "ollama",
+            VendorId::Venice => "venice",
         }
     }
 
@@ -257,6 +260,7 @@ impl VendorId {
             VendorId::OpenCodeGo => "OpenCode Go",
             VendorId::CommandCode => "Command Code",
             VendorId::Ollama => "Ollama Cloud",
+            VendorId::Venice => "Venice",
         }
     }
 
@@ -287,6 +291,7 @@ impl VendorId {
             // No distinct Nerd Font mark for Ollama Cloud; the `oll` short
             // name is unique by construction and cannot render as tofu.
             VendorId::Ollama => VendorId::Ollama.short_name(),
+            VendorId::Venice => "ven",
         }
     }
 
@@ -317,6 +322,7 @@ impl VendorId {
             VendorId::OpenCodeGo => "ocg",
             VendorId::CommandCode => "cmc",
             VendorId::Ollama => "oll",
+            VendorId::Venice => "ven",
         }
     }
 
@@ -350,6 +356,7 @@ impl VendorId {
             VendorId::OpenCodeGo => "opencode-go",
             VendorId::CommandCode => "commandcode",
             VendorId::Ollama => "ollama",
+            VendorId::Venice => "venice",
         }
     }
 
@@ -376,7 +383,8 @@ impl VendorId {
             | VendorId::Grok
             | VendorId::Minimax
             | VendorId::OpenCodeGo
-            | VendorId::Ollama => AuthKind::ApiKey,
+            | VendorId::Ollama
+            | VendorId::Venice => AuthKind::ApiKey,
             // No credential of their own: another local product's session is
             // the login. Antigravity has no credential file at all (the binary
             // probes whichever local server answers), Cursor and Kiro read the
@@ -406,6 +414,7 @@ impl VendorId {
             VendorId::Minimax => "MINIMAX_API_KEY",
             VendorId::OpenCodeGo => "OPENCODE_GO_API_KEY",
             VendorId::Ollama => "OLLAMA_API_KEY",
+            VendorId::Venice => "VENICE_API_KEY",
             // OAuth-first, with an environment override for CI and headless
             // use. Neither name is configurable, so neither has an
             // `api_key_env` field in its config section.
@@ -461,6 +470,7 @@ impl VendorId {
             | VendorId::Minimax
             | VendorId::OpenCodeGo
             | VendorId::Ollama => "Add an API key in Settings, then Refresh.",
+            VendorId::Venice => "Add a Venice inference API key in Settings, then Refresh.",
         }
     }
 
@@ -488,7 +498,8 @@ impl VendorId {
             | VendorId::Cursor
             | VendorId::Minimax
             | VendorId::OpenCodeGo
-            | VendorId::Ollama => "",
+            | VendorId::Ollama
+            | VendorId::Venice => "",
         }
     }
 
@@ -515,6 +526,7 @@ impl VendorId {
             VendorId::OpenCodeGo,
             VendorId::CommandCode,
             VendorId::Ollama,
+            VendorId::Venice,
         ]
     }
 }

@@ -9,6 +9,12 @@ Each release is also published at
 
 ## [Unreleased]
 
+### Added
+
+- **Venice API balance provider.** Reads USD, DIEM, bundled credits, and API
+  access status from the inference-key rate-limits endpoint. Configure with
+  `VENICE_API_KEY` or `[venice] api_key`; disabled by default.
+
 ## [1.17.0] — 2026-09-12
 
 ### Added

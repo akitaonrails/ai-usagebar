@@ -23,7 +23,7 @@ ai-usagebar-tui --config ./config.test.toml
 # primary = "anthropic"   # anthropic | anthropic_api | openai | copilot | ollama
 #                         # | zai | openrouter | deepseek | kimi | kilo | novita
 #                         # | moonshot | grok | supergrok | antigravity | cursor
-#                         # | minimax | kiro | nous | opencode-go | commandcode
+#                         # | minimax | kiro | nous | opencode-go | commandcode | venice
 
 [context]
 enabled = false           # opt in, then press c in ai-usagebar-tui
@@ -109,6 +109,11 @@ api_key_env = "NOVITA_API_KEY"
 enabled = true
 api_key_env = "OLLAMA_API_KEY"
 # api_key = "..."          # used if OLLAMA_API_KEY is unset; chmod 600 the file!
+
+[venice]
+enabled = false             # opt in; requires a Venice inference key
+api_key_env = "VENICE_API_KEY"
+# api_key = "..."          # used if VENICE_API_KEY is unset; chmod 600 the file!
 
 [moonshot]
 enabled = true             # disabled by default; enable once you add an API key

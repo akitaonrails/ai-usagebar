@@ -165,7 +165,31 @@ async fn build_output(cli: &Cli) -> Result<WaybarOutput> {
         Vendor::OpenCodeGo => opencode_go_output(cli, &config).await,
         Vendor::CommandCode => commandcode_output(cli, &config).await,
         Vendor::Ollama => ollama_output(cli, &config).await,
+        Vendor::Venice => venice_output(cli, &config).await,
     }
+}
+
+async fn venice_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
+    let api_key = crate::config::resolve_api_key(
+        "Venice",
+        &config.venice.api_key_env,
+        config.venice.api_key.as_deref(),
+    )?;
+    let client = http_client()?;
+    let cache = vendor_cache(cli, "venice")?;
+    let endpoints = crate::venice::fetch::Endpoints::default();
+    let outcome =
+        crate::venice::fetch::fetch_snapshot(&client, &api_key, &cache, &endpoints, DEFAULT_TTL)
+            .await?;
+    let snapshot = outcome.snapshot.clone();
+    let theme = theme_from_cli(cli);
+    Ok(crate::venice::vendor::render(
+        &outcome.into(),
+        &snapshot,
+        &theme,
+        &RenderOpts::from_cli(cli),
+        Utc::now(),
+    ))
 }
 
 fn validate_vendor_options(cli: &Cli, vendor: Vendor) -> Result<()> {

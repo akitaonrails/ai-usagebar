@@ -63,6 +63,7 @@ pub struct Config {
     pub opencode_go: OpenCodeGoConfig,
     pub commandcode: CommandCodeConfig,
     pub ollama: OllamaConfig,
+    pub venice: VeniceConfig,
     /// User-defined providers, one `[[custom]]` table each.
     pub custom: Vec<CustomProviderConfig>,
 }
@@ -831,6 +832,25 @@ pub struct OllamaConfig {
     /// Display label for the plan row. The API itself does not report a plan
     /// name; "pro" is what an Ollama Cloud Pro account shows in the UI.
     pub plan: String,
+}
+
+/// Venice API-key balance endpoint. Disabled until an inference key is set.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct VeniceConfig {
+    pub enabled: bool,
+    pub api_key_env: String,
+    pub api_key: Option<String>,
+}
+
+impl Default for VeniceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_key_env: "VENICE_API_KEY".into(),
+            api_key: None,
+        }
+    }
 }
 
 impl Default for OllamaConfig {
@@ -1789,6 +1809,7 @@ impl Config {
             VendorId::OpenCodeGo => self.opencode_go.enabled,
             VendorId::CommandCode => self.commandcode.enabled,
             VendorId::Ollama => self.ollama.enabled,
+            VendorId::Venice => self.venice.enabled,
         }
     }
 
@@ -1812,6 +1833,7 @@ impl Config {
             VendorId::Minimax => &self.minimax.api_key_env,
             VendorId::OpenCodeGo => &self.opencode_go.api_key_env,
             VendorId::Ollama => &self.ollama.api_key_env,
+            VendorId::Venice => &self.venice.api_key_env,
             // Fixed names: OAuth-first providers whose environment override is
             // not user-renameable, and the providers with no key at all.
             VendorId::Anthropic
@@ -1843,6 +1865,7 @@ impl Config {
             VendorId::Minimax => self.minimax.api_key.as_deref(),
             VendorId::OpenCodeGo => self.opencode_go.api_key.as_deref(),
             VendorId::Ollama => self.ollama.api_key.as_deref(),
+            VendorId::Venice => self.venice.api_key.as_deref(),
             VendorId::Anthropic
             | VendorId::Openai
             | VendorId::Copilot

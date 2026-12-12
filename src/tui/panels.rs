@@ -261,6 +261,7 @@ pub fn compact_cells(snapshot: &VendorSnapshot) -> (String, Vec<(String, PaceSev
                 .collect();
             (s.plan.clone(), cells)
         }
+        VendorSnapshot::Venice(_) => ("Venice API".into(), vec![]),
         VendorSnapshot::Custom(s) => (
             s.plan.clone().unwrap_or_default(),
             s.metrics
@@ -349,6 +350,7 @@ pub fn headline_pct(snapshot: &VendorSnapshot) -> Option<i32> {
         .into_iter()
         .flatten()
         .max(),
+        VendorSnapshot::Venice(_) => None,
         VendorSnapshot::Custom(s) => s.metrics.first().map(|metric| i32::from(metric.pct)),
         VendorSnapshot::Openrouter(_)
         | VendorSnapshot::Deepseek(_)
@@ -429,6 +431,7 @@ pub(crate) fn sections_with_metadata_for(
                 VendorSnapshot::OpenCodeGo(s) => opencode_go_sections(s, now, pace_tolerance),
                 VendorSnapshot::CommandCode(s) => commandcode_sections(s, now),
                 VendorSnapshot::Ollama(s) => ollama_sections(s, now, pace_tolerance),
+                VendorSnapshot::Venice(s) => venice_sections(s),
                 VendorSnapshot::Custom(s) => custom_sections(s),
             };
             // Inject the (already-absolute) fetched-at instant into the title
@@ -1188,6 +1191,37 @@ fn novita_sections(s: &crate::usage::NovitaSnapshot) -> SectionBuilder {
         });
     }
     v
+}
+
+fn venice_sections(s: &crate::usage::VeniceSnapshot) -> SectionBuilder {
+    SectionBuilder::new(vec![
+        Section::Title {
+            left: "Venice API".into(),
+            right: None,
+        },
+        Section::Spacer,
+        Section::Text {
+            label: "USD balance".into(),
+            value: usd(s.usd),
+        },
+        Section::Text {
+            label: "DIEM".into(),
+            value: format!("{:.2}", s.diem),
+        },
+        Section::Text {
+            label: "Bundled credits".into(),
+            value: format!("{:.0}", s.bundled_credits),
+        },
+        Section::Text {
+            label: "API access".into(),
+            value: if s.access_permitted {
+                "Available"
+            } else {
+                "Blocked"
+            }
+            .into(),
+        },
+    ])
 }
 
 fn moonshot_sections(s: &crate::usage::MoonshotSnapshot) -> SectionBuilder {

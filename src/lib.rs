@@ -60,6 +60,7 @@ pub mod tui;
 pub mod update;
 pub mod usage;
 pub mod vendor;
+pub mod venice;
 pub mod waybar;
 pub mod widget;
 pub mod zai;

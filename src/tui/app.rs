@@ -866,6 +866,24 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             .await?;
             Ok(outcome.into())
         }
+        VendorId::Venice => {
+            let api_key = crate::config::resolve_api_key(
+                "Venice",
+                &config.venice.api_key_env,
+                config.venice.api_key.as_deref(),
+            )?;
+            let cache = crate::cache::Cache::for_vendor("venice")?;
+            let endpoints = crate::venice::fetch::Endpoints::default();
+            let outcome = crate::venice::fetch::fetch_snapshot(
+                client,
+                &api_key,
+                &cache,
+                &endpoints,
+                DEFAULT_TTL,
+            )
+            .await?;
+            Ok(outcome.into())
+        }
     }
 }
 

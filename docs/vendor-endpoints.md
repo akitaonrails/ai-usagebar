@@ -28,6 +28,7 @@ defensive and includes opt-in live tests for catching response changes.
 | **OpenCode Go** | `opencode.ai/zen/go/v1/usage` | Rolling, weekly, and monthly `percent` windows with absolute reset timestamps | Yes |
 | **Command Code** | `api.commandcode.ai` `/alpha/billing/credits` + `/alpha/billing/subscriptions` (undocumented; the same calls the official `commandcode` CLI's `/usage` makes) | 5-hour and weekly rolling spend windows ($ used of $ cap), plan, and remaining monthly credits | No — widget/TUI only |
 | **Ollama Cloud** | `ollama.com/api/usage` (undocumented; the same route the official ollama.com/settings page calls) | 5-hour session % and weekly %, per-model request counts, last-4-weeks activity cost, config-supplied plan label | No — widget/TUI only |
+| **Venice** | `api.venice.ai/api/v1/api_keys/rate_limits` (documented) | USD, DIEM, bundled credit balances, and whether API access is permitted | No — widget/TUI only |
 
 
 ## Providers evaluated and not added

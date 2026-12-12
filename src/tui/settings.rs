@@ -148,6 +148,14 @@ pub const KEY_VENDORS: &[KeyVendor] = &[
         secret_label: "API key",
         note: "ollama.com/settings/keys",
     },
+    KeyVendor {
+        id: VendorId::Venice,
+        label: "Venice",
+        section: VendorId::Venice.config_section(),
+        config_key: "api_key",
+        secret_label: "Inference API key",
+        note: "account balances via rate-limits API",
+    },
 ];
 
 /// Which control has keyboard focus. `Key(i)` indexes into [`KEY_VENDORS`].

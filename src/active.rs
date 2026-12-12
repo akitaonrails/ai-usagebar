@@ -120,6 +120,7 @@ fn parse_slug(s: &str) -> Option<VendorId> {
         "opencode-go" => Some(VendorId::OpenCodeGo),
         "commandcode" => Some(VendorId::CommandCode),
         "ollama" => Some(VendorId::Ollama),
+        "venice" => Some(VendorId::Venice),
         _ => None,
     }
 }
