@@ -645,8 +645,8 @@ impl VendorId {
             | VendorId::MartLlm
             | VendorId::Fireworks
             | VendorId::DeepRelay
-            | VendorId::Mistral => "Add an API key in Settings, then Refresh.",
-            VendorId::Venice => "Add a Venice inference API key in Settings, then Refresh.",
+            | VendorId::Mistral
+            | VendorId::Venice => "Add an API key in Settings, then Refresh.",
         }
     }
 

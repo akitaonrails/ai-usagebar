@@ -4255,7 +4255,10 @@ enabled = true
         let theme = crate::theme::Theme::default();
         let mut state = blank_state(VendorId::Anthropic);
         state.focus = Focus::Vendor(0);
-        let mut terminal = Terminal::new(TestBackend::new(100, 80)).unwrap();
+        let rows = body_layout(KEY_VENDORS.len(), state.vendors.len(), state.accounts.len()).rows;
+        // The popup uses 88% of the viewport, with space for borders and chrome.
+        let height = u16::try_from(((rows + 4) * 100).div_ceil(88)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(100, height)).unwrap();
         let mut hits = Vec::new();
         terminal
             .draw(|f| render(f, f.area(), &mut state, &theme, &mut hits))
