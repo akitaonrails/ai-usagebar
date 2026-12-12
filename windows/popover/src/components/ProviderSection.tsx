@@ -190,7 +190,7 @@ export function ProviderSection({
         title={group?.name}
       />
       {grouped ? (
-        <div className="px-[var(--card-pad)]">
+        <div className="px-[var(--card-pad)] pb-[var(--space-sm)]">
           <AccountTabs cards={group.cards} providerName={group.name} selected={group.activeId} onSelect={group.onSelect} />
         </div>
       ) : null}
