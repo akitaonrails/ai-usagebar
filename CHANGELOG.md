@@ -42,12 +42,14 @@
   and refresh the pinned release-build actions (#743–#749).
 - Replace the yanked Serde 1.0.229 packages with 1.0.230.
 - **Account tabs match the card below them.** In the tray popover, the account
-  tabs of a provider with several accounts follow the card's corner radius and
-  span its width, each tab is as tall as the popover's other controls, and the
-  strip sits a little further from the card. The selected tab's shadow no
-  longer falls downward, which made the gap under it look thinner than the one
-  over it. Omarchy keeps its spacing, and Windows and Omarchy still draw no
-  shadow.
+  tabs of a provider with several accounts span the card's width, each tab is
+  as tall as the popover's other controls, and the strip sits a little further
+  from the card.
+- **Account tabs follow each system's tab control.** They share the Settings
+  tabs' component and the Native tab styles, so in Native they take each
+  host's look: the segmented control on macOS, the pivot on Windows, and
+  Omarchy's flat row. In Classic they are a segmented control with the radius
+  of the other controls.
 
 ### Fixed
 

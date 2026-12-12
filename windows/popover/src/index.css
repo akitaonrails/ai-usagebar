@@ -119,9 +119,9 @@
   --header-card-gap: 2px;
   /* Extra room under a provider's account tabs, on top of --header-card-gap. */
   --account-tabs-gap: var(--space-sm);
-  /* The selected account tab's lift. No vertical offset: the tab sits in a 3px gutter, and a shadow
-     that falls downward reads as a thinner gap under the tab than over it. */
-  --account-tab-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
+  /* The selected Classic segment's lift. No vertical offset: the segment sits in a 3px gutter,
+     and a shadow that falls downward reads as a thinner gap under it than over it. */
+  --segment-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
   --card-gutter: 3px;
   /* Floating menus and popover lists (Options, row menu, banked resets). */
   --menu-pad: 5px;
@@ -407,6 +407,65 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   padding-inline: 10px;
 }
 
+/* Account tabs split the row evenly; a long label shrinks with an ellipsis. Windows keeps its
+   pivot's own widths (its rules below come later). */
+.native-panel .account-tabs .native-tab {
+  flex: 1 1 0;
+}
+
+.native-panel .account-tabs .native-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Classic draws the same tab rows as a segmented control on the controls' fill, with the
+   controls' radius and the selected segment lifted on the menu surface. Native styles them per
+   host above and below; nothing here reaches a .native-panel. */
+body:not(:has(.native-panel)) .native-tabs {
+  display: flex;
+  gap: var(--space-2xs);
+  padding: var(--card-gutter);
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+}
+
+body:not(:has(.native-panel)) .native-tab {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: var(--control-h);
+  border: 0;
+  border-radius: calc(var(--radius-sm) - var(--card-gutter));
+  padding: 0 var(--space-xl);
+  background: transparent;
+  color: var(--label-2);
+  font: inherit;
+  font-size: var(--sz-body);
+  cursor: pointer;
+}
+
+body:not(:has(.native-panel)) .native-tab:hover {
+  color: var(--label-1);
+}
+
+body:not(:has(.native-panel)) .native-tab[aria-selected="true"] {
+  background: var(--menu);
+  color: var(--label-1);
+  font-weight: 600;
+  box-shadow: var(--segment-shadow);
+}
+
+body:not(:has(.native-panel)) .native-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .native-panel .native-tab {
   display: flex;
   align-items: center;
@@ -460,8 +519,7 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px rgba(0, 0, 0, 0.28);
 }
 
-.native-panel .native-tab:focus-visible,
-.account-tab:focus-visible {
+.native-tab:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -762,7 +820,6 @@ body:has(.native-panel[data-os="windows"]) {
   --switch-off-knob: rgba(0, 0, 0, 0.62);
   --switch-on-knob: #ffffff;
   --knob-shadow: none;
-  --account-tab-shadow: none;
 }
 
 .dark body:has(.native-panel[data-os="windows"]) {
@@ -1605,7 +1662,6 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
   --incident-orange: var(--om-orange, #b84a00);
   --switch-off: var(--om-muted, var(--om-selection, rgba(0, 0, 0, 0.1)));
   --knob-shadow: none;
-  --account-tab-shadow: none;
   --native-blur: 0px;
 
   --sz-badge: 12px;
@@ -1748,24 +1804,23 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
     font-size: var(--sz-control, 13px);
   }
 
-  & .settings-tabs .native-tab {
+  & :is(.settings-tabs, .account-tabs) .native-tab {
     flex: 1 1 0;
     padding-inline: 4px;
   }
 
-  & .settings-tabs .native-tab-label {
+  & :is(.settings-tabs, .account-tabs) .native-tab-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  & .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover,
-  & .account-tab[aria-selected="false"]:hover {
+  & .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover {
     background: var(--control-fill-hover, transparent);
     box-shadow: none;
   }
 
-  & :is(.native-tab[aria-selected="true"], .native-tab[data-active="true"], .account-tab[aria-selected="true"]) {
+  & :is(.native-tab[aria-selected="true"], .native-tab[data-active="true"]) {
     background: var(--control-fill-hover, transparent);
     color: var(--label-1, currentColor);
     box-shadow: none;

@@ -7,6 +7,7 @@ import { ScreenCrossLinkRow } from "@/components/Chrome";
 import { IconButton } from "@/components/IconButton";
 import { ProviderList } from "@/components/ProviderList";
 import { PopoverWidthControl } from "@/components/PopoverWidthControl";
+import { SegmentedTabs } from "@/components/SegmentedTabs";
 import { ShortcutRecorder } from "@/components/ShortcutRecorder";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -97,41 +98,23 @@ export function Settings({
   const linux = payload.os === "linux";
   const updateModes: UpdateMode[] = linux ? ["notify", "off"] : ["auto", "notify", "off"];
 
-  function onTabKeyDown(event: React.KeyboardEvent<HTMLButtonElement>, current: SettingsTab) {
-    const index = settingsTabs.findIndex(([name]) => name === current);
-    let next = index;
-    if (event.key === "ArrowRight") next = (index + 1) % settingsTabs.length;
-    else if (event.key === "ArrowLeft") next = (index + settingsTabs.length - 1) % settingsTabs.length;
-    else if (event.key === "Home") next = 0;
-    else if (event.key === "End") next = settingsTabs.length - 1;
-    else return;
-    event.preventDefault();
-    const nextTab = settingsTabs[next][0];
-    onTabChange(nextTab);
-    document.getElementById(`settings-tab-${nextTab}`)?.focus();
-  }
-
   return (
     <div className="flex flex-col gap-[var(--section-gap)] native-settings">
       {native ? (
-        <div ref={wheelScrollRef} className="native-tabs settings-tabs" role="tablist" aria-label={m.settings()}>
-          {settingsTabs.map(([name, label]) => (
-            <button
-              key={name}
-              type="button"
-              id={`settings-tab-${name}`}
-              className="native-tab settings-tab"
-              role="tab"
-              aria-controls={`settings-panel-${name}`}
-              aria-selected={tab === name}
-              tabIndex={tab === name ? 0 : -1}
-              onClick={() => onTabChange(name)}
-              onKeyDown={(event) => onTabKeyDown(event, name)}
-            >
-              <span className="native-tab-label" data-text={label()}>{label()}</span>
-            </button>
-          ))}
-        </div>
+        <SegmentedTabs
+          stripRef={wheelScrollRef}
+          className="settings-tabs"
+          tabClassName="settings-tab"
+          label={m.settings()}
+          tabs={settingsTabs.map(([name, label]) => ({
+            id: name,
+            label: label(),
+            tabId: `settings-tab-${name}`,
+            panelId: `settings-panel-${name}`,
+          }))}
+          selected={tab}
+          onSelect={(name) => onTabChange(name as SettingsTab)}
+        />
       ) : null}
       {native && tab === "providers" ? (
         <div id="settings-panel-providers" role="tabpanel" aria-labelledby="settings-tab-providers">
