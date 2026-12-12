@@ -117,6 +117,8 @@
   --pad-text-row-condensed: 1px;
   --row-inner: 3px;
   --header-card-gap: 2px;
+  /* Extra room under a provider's account tabs, on top of --header-card-gap. */
+  --account-tabs-gap: var(--space-sm);
   --card-gutter: 3px;
   /* Floating menus and popover lists (Options, row menu, banked resets). */
   --menu-pad: 5px;
@@ -1613,6 +1615,7 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
   --card-pad: 0px;
   --card-gutter: 0px;
   --header-card-gap: 10px;
+  --account-tabs-gap: 0px;
   --section-gap: 20px;
   --pad-bar-row: 6px;
   --pad-control: 6px;
