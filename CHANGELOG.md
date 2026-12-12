@@ -51,6 +51,10 @@
 
 ### Fixed
 
+- On macOS, switching apps from the keyboard (Cmd+Tab, Cmd+Space) closes the
+  tray popover again. An app that brings itself forward with no click or
+  Command, such as a Teams call or a system alert, still leaves it open (#759).
+
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or
   login. The cooldown also holds for unreadable Claude, Codex and Devin
