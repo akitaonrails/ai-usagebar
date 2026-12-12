@@ -14,15 +14,18 @@ pub const PROCESS_NAME: &str = "waybar";
 
 /// Best-effort Waybar refresh. Failing is harmless when Waybar is not running.
 ///
-/// Shells out to `pkill -RTMIN+13 waybar` on Unix. Waybar is a Wayland-only
-/// program, so off Unix (e.g. Windows) there is no process to signal and no
-/// `pkill`; the body is gated out and the call becomes a no-op — consumers
-/// there (such as a tray app) refresh on their own polling interval instead.
+/// Shells out to `pkill -RTMIN+13 waybar` on Unix except macOS, which does not
+/// support this real-time signal. On macOS and non-Unix platforms the call is
+/// a no-op; native frontends refresh on their own polling interval instead.
+/// The best-effort child must not read from or write into the caller's TUI.
 pub fn request_refresh() {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         let _ = std::process::Command::new("pkill")
             .args([REFRESH_SIGNAL, PROCESS_NAME])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .status();
     }
 }
@@ -93,6 +96,82 @@ impl WaybarOutput {
 mod tests {
     use super::*;
     use crate::pacing::PaceSeverity;
+
+    #[cfg(unix)]
+    fn refresh_in_subprocess(with_pkill: bool) -> (std::process::Output, Option<String>) {
+        let directory = tempfile::tempdir().unwrap();
+        let record = directory.path().join("invocation");
+        if with_pkill {
+            crate::test_support::write_script(
+                &directory.path().join("pkill"),
+                r#"printf '%s\n' "$@" > "$AI_USAGEBAR_TEST_REFRESH_RECORD"
+printf 'unexpected-pkill-stdout\n'
+printf 'unexpected-pkill-stderr\n' >&2
+exit 2"#,
+            );
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "waybar::tests::refresh_subprocess_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("PATH", directory.path())
+            .env("AI_USAGEBAR_TEST_REFRESH_RECORD", &record)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let invocation = std::fs::read_to_string(record).ok();
+        (output, invocation)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "invoked only with an isolated PATH by the subprocess tests"]
+    fn refresh_subprocess_helper() {
+        let record = std::path::PathBuf::from(
+            std::env::var_os("AI_USAGEBAR_TEST_REFRESH_RECORD")
+                .expect("only the parent regression test may invoke this helper"),
+        );
+        assert_eq!(
+            std::env::var_os("PATH").as_deref(),
+            record.parent().map(std::path::Path::as_os_str),
+            "the helper must never find a real pkill"
+        );
+        request_refresh();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refresh_on_macos_does_not_launch_pkill() {
+        let (_, invocation) = refresh_in_subprocess(true);
+        assert_eq!(invocation, None, "macOS has no Waybar refresh to signal");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_failure_does_not_write_to_callers_stdio() {
+        let (output, invocation) = refresh_in_subprocess(true);
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("unexpected-pkill-stdout"),
+            "pkill stdout leaked into the caller: {output:?}"
+        );
+        assert!(output.stderr.is_empty(), "pkill stderr leaked: {output:?}");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(invocation.as_deref(), Some("-RTMIN+13\nwaybar\n"));
+        #[cfg(target_os = "macos")]
+        assert!(invocation.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_without_pkill_is_harmless() {
+        let (output, invocation) = refresh_in_subprocess(false);
+        assert!(output.stderr.is_empty(), "{output:?}");
+        assert!(invocation.is_none());
+    }
 
     #[test]
     fn serializes_compact_json() {

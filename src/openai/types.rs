@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{AppError, Result as AppResult};
 use crate::usage::{
     OpenAiCredits, OpenAiNamedLimit, OpenAiSnapshot, OpenAiSource, OpenAiUnavailableModel,
-    ResetCredit as BankedReset, ResetCredits, UsageWindow,
+    ResetCredit as BankedReset, ResetCredits, UsageWindow, checked_reset_title,
 };
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
@@ -91,7 +91,7 @@ pub struct Window {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CreditsBlock {
-    #[serde(default, deserialize_with = "de_opt_money_string")]
+    #[serde(default, deserialize_with = "de_opt_credit_balance")]
     pub balance: Option<String>,
     pub has_credits: bool,
     pub unlimited: bool,
@@ -217,18 +217,26 @@ where
     }
 }
 
-/// Accept either a string ("$0.00") or a finite number (0.0) — codexbar
-/// treats both. Null and an omitted field mean that no balance was supplied.
-fn de_opt_money_string<'de, D>(d: D) -> Result<Option<String>, D::Error>
+/// Accept either a string or a finite number — codexbar treats both. The
+/// value is a count of Codex credits, not money, so it is kept as a bare
+/// number: whole counts without decimals ("62500"), fractional ones rounded
+/// to two places with the trailing zeros dropped ("12.5"). A string that is
+/// not a number ("$2.50", observed before this fix, when the count was
+/// rendered as dollars) passes through as sent. Null and an omitted field
+/// mean that no balance was supplied.
+fn de_opt_credit_balance<'de, D>(d: D) -> Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let v = serde_json::Value::deserialize(d)?;
     match v {
         serde_json::Value::Null => Ok(None),
-        serde_json::Value::String(s) => Ok(Some(s)),
+        serde_json::Value::String(s) => Ok(Some(match s.trim().parse::<f64>() {
+            Ok(value) if value.is_finite() => credit_count(value),
+            _ => s,
+        })),
         serde_json::Value::Number(n) => match n.as_f64() {
-            Some(value) if value.is_finite() => Ok(Some(crate::format::usd(value))),
+            Some(value) if value.is_finite() => Ok(Some(credit_count(value))),
             _ => Err(serde::de::Error::custom(
                 "credit balance is not a finite number",
             )),
@@ -237,6 +245,22 @@ where
             "expected credit balance string, number, or null; got {other:?}"
         ))),
     }
+}
+
+/// Render a credit count the way the user reads it. Credits are a count, not
+/// money, so there is no currency symbol and no forced two decimals: whole
+/// values stay bare ("62500", "-3"), fractional ones are rounded to two
+/// places with trailing zeros dropped ("12.5", "0.25", 1.239 -> "1.24"). A
+/// sub-half-cent negative rounds to zero, and the zero is not negative.
+fn credit_count(v: f64) -> String {
+    let mut s = format!("{v:.2}");
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    if s == "-0" { "0".to_string() } else { s }
 }
 
 /// OpenAI sends `null` for an empty collection rather than `[]`/`{}` (observed
@@ -258,29 +282,28 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-const MAX_RESET_TITLE_CHARS: usize = 80;
-
-fn checked_reset_title(value: Option<String>) -> Option<String> {
-    let value = value
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())?;
-    if value.chars().count() > MAX_RESET_TITLE_CHARS || value.chars().any(char::is_control) {
-        None
-    } else {
-        Some(value)
-    }
-}
-
 impl UsageResponse {
     pub fn into_snapshot(self, plan_hint: Option<&str>) -> AppResult<OpenAiSnapshot> {
+        self.into_snapshot_at(plan_hint, Some(Utc::now()))
+    }
+
+    /// Relative resets describe the response's observation time. A cache
+    /// reader supplies its payload timestamp; without one the deadline is
+    /// unknown. Absolute reset timestamps do not depend on this reference.
+    pub(super) fn into_snapshot_at(
+        self,
+        plan_hint: Option<&str>,
+        observed_at: Option<DateTime<Utc>>,
+    ) -> AppResult<OpenAiSnapshot> {
         let plan_type = self.plan_type.as_deref().or(plan_hint).unwrap_or("Unknown");
         let plan = format!("ChatGPT {}", crate::format::capitalize(plan_type));
 
-        let (session, weekly) = classify_rate_limit(self.rate_limit.unwrap_or_default())?;
+        let (session, weekly) =
+            classify_rate_limit(self.rate_limit.unwrap_or_default(), observed_at)?;
         let code_review = self
             .code_review_rate_limit
             .and_then(|c| c.primary_window)
-            .map(|w| to_window(&w, chrono::Duration::days(7)));
+            .map(|w| to_window(&w, chrono::Duration::days(7), observed_at));
 
         let credits = self.credits.map(|c| OpenAiCredits {
             balance: c.balance.unwrap_or_default(),
@@ -289,26 +312,23 @@ impl UsageResponse {
             approx_local_messages: range_from_vec(c.approx_local_messages),
             approx_cloud_messages: range_from_vec(c.approx_cloud_messages),
         });
-        let reset_credits = self
-            .rate_limit_reset_credits
-            .map(|credits| ResetCredits {
-                available: credits.available_count,
-                credits: credits
-                    .credits
-                    .into_iter()
-                    .filter(|credit| credit.status == "available")
-                    .map(|credit| BankedReset {
-                        title: checked_reset_title(credit.title),
-                        expires_at: credit.expires_at,
-                    })
-                    .collect(),
-            })
-            .unwrap_or_default();
+        let reset_credits = self.rate_limit_reset_credits.map(|credits| ResetCredits {
+            available: credits.available_count,
+            credits: credits
+                .credits
+                .into_iter()
+                .filter(|credit| credit.status == "available")
+                .map(|credit| BankedReset {
+                    title: checked_reset_title(credit.title),
+                    expires_at: credit.expires_at,
+                })
+                .collect(),
+        });
 
         let additional_limits = self
             .additional_rate_limits
             .into_iter()
-            .filter_map(named_limit)
+            .filter_map(|limit| named_limit(limit, observed_at))
             .collect();
         // Only the unavailable ones: a roster of working models is noise, and
         // this list exists to name a refusal nothing else accounts for.
@@ -350,12 +370,15 @@ pub(crate) const WEEKLY_WINDOW_SECS: u64 = 604_800;
 /// One named limit, or `None` when it carries no window we can show. Windows
 /// go through the same classifier as the main limit — identified by duration,
 /// not wire position — so a named 5h reads as a 5h everywhere.
-fn named_limit(entry: AdditionalRateLimit) -> Option<OpenAiNamedLimit> {
+fn named_limit(
+    entry: AdditionalRateLimit,
+    observed_at: Option<DateTime<Utc>>,
+) -> Option<OpenAiNamedLimit> {
     let name = entry
         .limit_name
         .or(entry.metered_feature)
         .filter(|name| !name.trim().is_empty())?;
-    let (session, weekly) = classify_rate_limit(entry.rate_limit?).ok()?;
+    let (session, weekly) = classify_rate_limit(entry.rate_limit?, observed_at).ok()?;
     if session.is_none() && weekly.is_none() {
         return None;
     }
@@ -368,6 +391,7 @@ fn named_limit(entry: AdditionalRateLimit) -> Option<OpenAiNamedLimit> {
 
 fn classify_rate_limit(
     rate_limit: RateLimit,
+    observed_at: Option<DateTime<Utc>>,
 ) -> AppResult<(Option<UsageWindow>, Option<UsageWindow>)> {
     let mut session = None;
     let mut weekly = None;
@@ -376,12 +400,14 @@ fn classify_rate_limit(
         WindowKind::Session,
         &mut session,
         &mut weekly,
+        observed_at,
     )?;
     insert_window(
         rate_limit.secondary_window,
         WindowKind::Weekly,
         &mut session,
         &mut weekly,
+        observed_at,
     )?;
     Ok((session, weekly))
 }
@@ -391,6 +417,7 @@ fn insert_window(
     fallback_kind: WindowKind,
     session: &mut Option<UsageWindow>,
     weekly: &mut Option<UsageWindow>,
+    observed_at: Option<DateTime<Utc>>,
 ) -> AppResult<()> {
     let Some(wire_window) = wire_window else {
         return Ok(());
@@ -404,7 +431,7 @@ fn insert_window(
             wire_window.limit_window_seconds,
         ));
     }
-    *target = Some(to_window(&wire_window, default_duration));
+    *target = Some(to_window(&wire_window, default_duration, observed_at));
     Ok(())
 }
 
@@ -448,7 +475,11 @@ impl WindowKind {
     }
 }
 
-fn to_window(w: &Window, default_dur: chrono::Duration) -> UsageWindow {
+fn to_window(
+    w: &Window,
+    default_dur: chrono::Duration,
+    observed_at: Option<DateTime<Utc>>,
+) -> UsageWindow {
     // `Duration::seconds` panics past ~1e16, and the widget must always exit 0
     // — so an absurd counter degrades to the caller's default, never a crash.
     let dur = match chrono::Duration::try_seconds(w.limit_window_seconds) {
@@ -460,10 +491,10 @@ fn to_window(w: &Window, default_dur: chrono::Duration) -> UsageWindow {
         None => w
             .reset_after_seconds
             .and_then(chrono::Duration::try_seconds)
-            .and_then(|d| chrono::Utc::now().checked_add_signed(d)),
+            .and_then(|d| observed_at?.checked_add_signed(d)),
     };
     UsageWindow {
-        utilization_pct: (w.used_percent.round() as i32).clamp(0, 100),
+        utilization_pct: i32::from(crate::format::clamp_pct(w.used_percent)),
         resets_at,
         window_duration: dur,
     }
@@ -607,9 +638,9 @@ mod tests {
         let body = r#"{"plan_type":"plus","rate_limit_reset_credits":{"available_count":2}}"#;
         let s: UsageResponse = serde_json::from_str(body).unwrap();
         let s = s.into_snapshot(None).unwrap();
-        assert_eq!(s.reset_credits.available, 2);
-        assert!(s.reset_credits.credits.is_empty());
-        assert!(!s.reset_credits.is_empty());
+        assert_eq!(s.reset_credits.as_ref().unwrap().available, 2);
+        assert!(s.reset_credits.as_ref().unwrap().credits.is_empty());
+        assert!(!s.reset_credits.as_ref().unwrap().is_empty());
     }
 
     /// A redeemed credit still appears in the detail list. Its expiry is not a
@@ -628,33 +659,82 @@ mod tests {
         }"#;
         let s: UsageResponse = serde_json::from_str(body).unwrap();
         let s = s.into_snapshot(None).unwrap();
-        assert_eq!(s.reset_credits.available, 1);
-        assert_eq!(s.reset_credits.credits.len(), 2);
+        assert_eq!(s.reset_credits.as_ref().unwrap().available, 1);
+        assert_eq!(s.reset_credits.as_ref().unwrap().credits.len(), 2);
         assert_eq!(
-            s.reset_credits.credits[0].title.as_deref(),
+            s.reset_credits.as_ref().unwrap().credits[0]
+                .title
+                .as_deref(),
             Some("Full reset (Weekly + 5 hr)")
         );
         assert_eq!(
-            s.reset_credits.next_expiry(),
+            s.reset_credits.as_ref().unwrap().next_expiry(),
             Some("2026-07-17T00:00:00Z".parse::<DateTime<Utc>>().unwrap())
         );
     }
 
-    /// Every other vendor's absent block means "none". This one is load-bearing
-    /// in the same way: a response from an account with no banked resets, or
-    /// from a Codex build that predates them, reports none rather than failing.
+    /// A response from a Codex build that predates banked resets omits the
+    /// block. That reports nothing rather than failing, and stays distinct
+    /// from a stated zero (below).
     #[test]
     fn an_absent_reset_block_is_no_credits_rather_than_an_error() {
         let s: UsageResponse = serde_json::from_str(r#"{"plan_type":"plus"}"#).unwrap();
-        assert!(s.into_snapshot(None).unwrap().reset_credits.is_empty());
+        assert!(s.into_snapshot(None).unwrap().reset_credits.is_none());
+    }
+
+    /// An account with no banked resets states `available_count: 0`. That is
+    /// an answer, not missing data, so it survives as an empty block that the
+    /// report renders as "None available".
+    #[test]
+    fn a_stated_zero_reset_block_stays_distinct_from_an_absent_one() {
+        let s: UsageResponse = serde_json::from_str(
+            r#"{"plan_type":"pro","rate_limit_reset_credits":{"available_count":0,"credits":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.into_snapshot(None).unwrap().reset_credits,
+            Some(ResetCredits::default())
+        );
+    }
+
+    /// Credits are a count, not money: no currency symbol, no forced decimals.
+    /// Whole counts stay bare, fractional ones keep at most two places with the
+    /// trailing zeros dropped, and the sign survives.
+    #[test]
+    fn credit_balance_reads_as_a_count_not_dollars() {
+        let balance_of = |raw: &str| {
+            let body = format!(
+                r#"{{"credits":{{"balance":{raw},"has_credits":false,"unlimited":false}}}}"#
+            );
+            let r: UsageResponse = serde_json::from_str(&body).unwrap();
+            r.into_snapshot(None).unwrap().credits.unwrap().balance
+        };
+        assert_eq!(balance_of(r#""62500""#), "62500");
+        assert_eq!(balance_of("62500"), "62500");
+        assert_eq!(balance_of(r#""62500.0""#), "62500");
+        assert_eq!(balance_of("12.5"), "12.5");
+        assert_eq!(balance_of(r#""0.25""#), "0.25");
+        assert_eq!(balance_of("1.239"), "1.24");
+        assert_eq!(balance_of("-3"), "-3");
     }
 
     #[test]
-    fn balance_as_number_formats_to_dollars() {
-        let body = r#"{"credits":{"balance":1.5,"has_credits":true,"unlimited":false}}"#;
-        let r: UsageResponse = serde_json::from_str(body).unwrap();
-        let s = r.into_snapshot(None).unwrap();
-        assert_eq!(s.credits.unwrap().balance, "$1.50");
+    fn balance_as_numeric_string_is_a_bare_count_too() {
+        let balance = |raw: &str| {
+            let body = format!(
+                r#"{{"credits":{{"balance":"{raw}","has_credits":false,"unlimited":false}}}}"#
+            );
+            let r: UsageResponse = serde_json::from_str(&body).unwrap();
+            r.into_snapshot(None).unwrap().credits.unwrap().balance
+        };
+        for (raw, want) in [("0", "0"), (" 2.5 ", "2.5"), ("-1", "-1")] {
+            assert_eq!(balance(raw), want, "balance {raw:?}");
+        }
+        // Anything that is not a finite number passes through untouched, so a
+        // cached "$2.50" (what an older build wrote) reads back the same.
+        for raw in ["$2.50", "NaN", "inf", "1,000.50", "n/a"] {
+            assert_eq!(balance(raw), raw, "balance {raw:?}");
+        }
     }
 
     #[test]
@@ -843,6 +923,32 @@ mod tests {
         let delta = reset.signed_duration_since(now).num_seconds();
         assert!((400..=600).contains(&delta), "got delta={delta}");
     }
+
+    #[test]
+    fn relative_reset_without_an_observation_time_stays_unknown() {
+        let response: UsageResponse = serde_json::from_str(
+            r#"{"rate_limit":{"primary_window":{
+                "used_percent":50,"limit_window_seconds":18000,"reset_after_seconds":500
+            }}}"#,
+        )
+        .unwrap();
+        let snapshot = response.into_snapshot_at(None, None).unwrap();
+        assert!(snapshot.session.unwrap().resets_at.is_none());
+    }
+
+    #[test]
+    fn relative_reset_past_the_datetime_range_stays_unknown() {
+        let response: UsageResponse = serde_json::from_str(
+            r#"{"rate_limit":{"primary_window":{
+                "used_percent":50,"limit_window_seconds":18000,"reset_after_seconds":500
+            }}}"#,
+        )
+        .unwrap();
+        let snapshot = response
+            .into_snapshot_at(None, Some(DateTime::<Utc>::MAX_UTC))
+            .unwrap();
+        assert!(snapshot.session.unwrap().resets_at.is_none());
+    }
     /// The shape that prompted this: a real account whose headline window read
     /// 5% while two named limits and a per-model availability flag went
     /// unparsed entirely. Field names and nesting are from a live
@@ -1030,7 +1136,7 @@ mod tests {
         assert_eq!(snap.weekly.as_ref().unwrap().utilization_pct, 64);
         assert!(snap.additional_limits.is_empty());
         assert!(snap.unavailable_models.is_empty());
-        assert_eq!(snap.reset_credits.available, 3);
-        assert!(snap.reset_credits.credits.is_empty());
+        assert_eq!(snap.reset_credits.as_ref().unwrap().available, 3);
+        assert!(snap.reset_credits.as_ref().unwrap().credits.is_empty());
     }
 }

@@ -9,7 +9,10 @@ PLASMOID_ID ?= io.github.akitaonrails.ai-usagebar
 PLASMOID_DIR = $(abspath $(DESTDIR)$(PREFIX))/share/plasma/plasmoids/$(PLASMOID_ID)
 
 .PHONY: build install uninstall install-plasmoid uninstall-plasmoid \
-	test desktop-test plugin-test qml-lint qml-test mjs-probe smoke clippy fmt clean
+	plasmoid-i18n kde-i18n-test \
+	test desktop-test plugin-test omarchy-visual-test mint-test mint-runtime-test xfce-test \
+	macos-app macos-app-dist \
+	qml-lint qml-test mjs-probe smoke clippy fmt clean
 
 build:
 	cargo build --release
@@ -38,28 +41,134 @@ uninstall:
 # A tree walk rather than the explicit `install -Dm644` lines used above: the
 # CLI's five artifacts are stable, but a plasmoid grows, and a .qml missing from
 # an explicit list fails at *runtime* in plasmashell, which no test here catches.
+#
+# Provider brand SVGs are NOT stored under kde-plasmoid/ — they are the tray
+# catalog at windows/popover/src/icons/providers/. Copy them into the install
+# tree explicitly (find would miss a working-tree symlink and we refuse to
+# duplicate the files in git).
+PROVIDER_ICONS_SRC = windows/popover/src/icons/providers
+
+# gettext catalogs for the applet's own strings, compiled into
+# kde-plasmoid/package/contents/locale (gitignored). Plasma reads them from
+# contents/locale/<lang>/LC_MESSAGES/ inside the package. The explicit build
+# target requires GNU gettext; install-plasmoid can install without it.
+plasmoid-i18n:
+	kde-plasmoid/build-translations.sh
+
 install-plasmoid:
+	@test ! -L "$(PLASMOID_DIR)" || { echo "Remove the dev symlink at $(PLASMOID_DIR) before a copy install." >&2; exit 1; }
+	@test ! -L "$(PLASMOID_DIR)/contents" || { echo "The plasmoid contents must be a directory, not a symlink." >&2; exit 1; }
+	kde-plasmoid/build-translations.sh --optional
+	rm -rf -- "$(PLASMOID_DIR)/contents/locale"
 	cd kde-plasmoid/package && find metadata.json contents -type f \
+	  ! -path 'contents/icons/providers/*' ! -path 'contents/locale/*' \
 	  -exec install -Dm644 -- {} "$(PLASMOID_DIR)/{}" \;
+	@if [ -d kde-plasmoid/package/contents/locale ]; then \
+	  cp -R -- kde-plasmoid/package/contents/locale "$(PLASMOID_DIR)/contents/"; \
+	fi
+	install -d "$(PLASMOID_DIR)/contents/icons/providers"
+	install -Dm644 -- $(PROVIDER_ICONS_SRC)/*.svg \
+	  "$(PLASMOID_DIR)/contents/icons/providers/"
 
 uninstall-plasmoid:
 	rm -rf -- "$(PLASMOID_DIR)"
+
+kde-i18n-test:
+	python3 kde-plasmoid/test_translations.py
 
 test:
 	cargo test
 	$(MAKE) desktop-test
 	$(MAKE) plugin-test
+	$(MAKE) mint-test
+	$(MAKE) xfce-test
+	$(MAKE) macos-package-test
+	$(MAKE) wsl-recipe-test
+
+.PHONY: wsl-recipe-test
+wsl-recipe-test:
+	python3 scripts/test-wsl-recipe.py
+
+# The provider status mark matches status-page components by exact name, so a
+# renamed component stops marking its provider without any error. This asks the
+# live pages (no credentials) and fails naming what is gone; a page that does
+# not answer 200 is reported and skipped, so offline it passes having checked
+# nothing. `--nocapture` is what makes that visible: without it a passing run
+# prints neither the pages it checked nor the ones it skipped. It is
+# `#[ignore]`d for plain `cargo test`, which must stay offline: the AUR
+# package runs it.
+.PHONY: status-pages-test
+status-pages-test:
+	cargo test --test live status_page_components_live -- --ignored --nocapture
+
+.PHONY: macos-package-test
+macos-package-test:
+	python3 -m unittest discover -s macos -p 'test_package_app.py'
+
+# The macOS menu-bar app: package the release binaries as "AI Usage.app",
+# keep the artifact under dist/, and install the copy into /Applications.
+# macOS-only and deliberately not part of `install`, which serves CLI users
+# on every platform. Quit the running app first: replacing a bundle whose
+# executable is open leaves the old process on a deleted file.
+VERSION := $(shell awk -F'"' '/^version = / {print $$2; exit}' Cargo.toml)
+APP_BUNDLE = AI Usage.app
+DIST_APP = dist/$(APP_BUNDLE)
+APPLICATIONS_APP = /Applications/$(APP_BUNDLE)
+
+.PHONY: macos-app macos-app-dist
+macos-app: macos-app-dist
+	rm -rf -- "$(APPLICATIONS_APP)"
+	cp -R -- "$(DIST_APP)" "$(APPLICATIONS_APP)"
+	@echo "✓ Installed $(APPLICATIONS_APP)"
+
+# Just build the bundle into dist/, without touching /Applications.
+macos-app-dist: build
+	mkdir -p dist
+	rm -rf -- "$(DIST_APP)"
+	python3 macos/package-app.py target/release "$(DIST_APP)" "$(VERSION)"
+	@echo "✓ Packaged $(DIST_APP)"
 
 changelog-check:
 	./scripts/check-changelog-immutable.sh
 
 desktop-test:
 	node gnome-extension/marker-logic.test.mjs
+	node gnome-extension/layout.test.mjs
+	node gnome-extension/report-model.test.mjs
+	node gnome-extension/prefs.test.mjs
+	node gnome-extension/terminal.test.mjs
+	node gnome-extension/widget-model.test.mjs
+	node gnome-extension-legacy/legacy-parity.test.mjs
 	node kde-plasmoid/plasmoid-logic.test.mjs
 	node windows/popover/popover.test.mjs
 
+# The popover SSR contract tests (popover.test.mjs + native-dashboard.test.mjs) run under
+# vite's ssrLoadModule, so it needs the popover's node_modules — desktop-test
+# deliberately stays bare-node because the Windows CI job has no npm install.
+popover-ssr-test:
+	cd windows/popover && npm ci --no-fund --no-audit && npm test
+
 plugin-test:
 	node omarchy/model.test.mjs
+	node omarchy/priority.test.mjs
+	node omarchy/notice.test.mjs
+
+# Renders the real SettingsView twice through Quickshell's offscreen backend.
+# This is intentionally opt-in: non-Omarchy CI runners do not have Quickshell
+# or the shell's qs.Commons/qs.Ui modules installed.
+omarchy-visual-test:
+	./scripts/omarchy-visual-test.sh
+
+mint-test:
+	PYTHONPATH=linux-mint python3 -m unittest discover -s linux-mint -p 'test_tray_model.py'
+
+xfce-test:
+	@if [ "$$(uname -s)" = Linux ]; then \
+		python3 -m unittest discover -s xfce -p 'test_genmon.py'; \
+	fi
+
+mint-runtime-test:
+	PYTHONPATH=linux-mint /usr/bin/python3 -m unittest discover -s linux-mint -p 'test_tray_runtime.py'
 
 # Prefer Qt 6-specific locations. Some distributions put Qt 5 binaries on PATH
 # under the generic names while keeping Qt 6 under /usr/lib/qt6/bin.
@@ -96,7 +205,9 @@ QMLTESTRUNNER ?= $(firstword $(foreach d,$(QT6_TOOL_DIRS),$(wildcard $(d)/qmltes
 #
 # Offscreen so it needs no display, but it still needs Qt and Kirigami, which is
 # why it stays out of desktop-test and out of CI (ubuntu-latest is 24.04 and
-# ships Plasma 5, with no Plasma 6 QML modules at all).
+# ships Plasma 5, with no Plasma 6 QML modules at all). tst_configgeneral.qml
+# additionally needs kcmutils and org.kde.plasma.plasma5support, so on a
+# Kirigami-only machine expect its Loader case to fail while the rest passes.
 qml-test:
 	@test -x "$(QMLTESTRUNNER)" || { echo "Qt 6 qmltestrunner not found" >&2; exit 1; }
 	QT_QPA_PLATFORM=offscreen "$(QMLTESTRUNNER)" -input kde-plasmoid/qmltests

@@ -10,6 +10,12 @@ pub type Result<T> = std::result::Result<T, AppError>;
 pub const AUTH_FAILURE_MESSAGE: &str =
     "authentication rejected — credentials may be missing, expired, or invalid";
 
+/// An OAuth refresh client error that calls for reauthentication, rather
+/// than retrying a timeout or respecting a rate limit.
+pub(crate) fn is_refresh_rejection(status: u16) -> bool {
+    (400..500).contains(&status) && !matches!(status, 408 | 429)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     /// Local I/O failed (cache write, credentials read, theme file, etc.).
@@ -39,6 +45,14 @@ pub enum AppError {
     /// rather than a transient failure.
     #[error("credentials error: {0}")]
     Credentials(String),
+
+    /// The credential is valid but its account may not read the resource.
+    /// Distinct from `Http { status: 403 }` because UIs render that status as
+    /// the generic authentication failure; a permission problem needs its own
+    /// actionable text (Mistral's `/billing/budget` requires the
+    /// `see_org_inference_usage` permission).
+    #[error("{0}")]
+    Permission(String),
 
     /// HTTP request failed at the transport layer (DNS, TLS, timeout, connect).
     /// Maps to claudebar's "HTTP 000" — show `Loading…`, don't write
@@ -138,10 +152,21 @@ impl AppError {
 
 /// Map a reqwest error into the right variant. Connection-class failures
 /// become `Transport` (transient); the rest become generic `Http`/`Other`.
+/// `Transport` carries the source chain — reqwest's own Display swallows it,
+/// and without it a TLS failure behind a corporate proxy is indistinguishable
+/// from an outage (the certificate cause, e.g. `UnknownIssuer`, is in the
+/// chain, not the message). The chain carries TLS internals, never
+/// credentials.
 impl From<reqwest::Error> for AppError {
     fn from(err: reqwest::Error) -> Self {
         if err.is_timeout() || err.is_connect() || err.is_request() {
-            return AppError::Transport(err.to_string());
+            let mut msg = err.to_string();
+            let mut source = std::error::Error::source(&err);
+            while let Some(cause) = source {
+                msg.push_str(&format!(": {cause}"));
+                source = cause.source();
+            }
+            return AppError::Transport(msg);
         }
         if let Some(status) = err.status() {
             return AppError::Http {
@@ -175,6 +200,24 @@ mod tests {
             "an embedded newline forges a line: {rendered:?}"
         );
         assert!(rendered.contains("disk full"), "{rendered}");
+    }
+
+    /// A closed loopback port produces a connect-class reqwest error whose
+    /// Display alone is "error sending request"; the Transport message must
+    /// carry the chain so the OS cause ("Connection refused") survives.
+    #[tokio::test]
+    async fn a_transport_error_carries_its_source_chain() {
+        let client = reqwest::Client::new();
+        let err = client
+            .get("http://127.0.0.1:1/")
+            .send()
+            .await
+            .expect_err("port 1 is closed");
+        let rendered = AppError::from(err).to_string();
+        assert!(
+            rendered.contains("Connection refused") || rendered.contains("refused"),
+            "the OS cause must survive into the message: {rendered:?}"
+        );
     }
 
     #[test]

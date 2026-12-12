@@ -17,7 +17,7 @@ toolchain and PATH.
 
 | Tool | Why | Install |
 |---|---|---|
-| **Rust 1.88+** | MSRV | [rustup.rs](https://rustup.rs/) (`winget install Rustlang.Rustup`) |
+| **Rust 1.90+** | MSRV | [rustup.rs](https://rustup.rs/) (`winget install Rustlang.Rustup`) |
 | **MSVC Build Tools 2022** | linker (`link.exe`) | `winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"` |
 | **NASM** | `ring` compiles assembly | `winget install NASM.NASM` |
 | **Git** | clone | optional |
@@ -26,7 +26,7 @@ After installing, **open a new terminal** so `cargo` and `nasm` are on `PATH`.
 NASM often lands in `%LOCALAPPDATA%\bin\NASM`; rustup in `%USERPROFILE%\.cargo\bin`.
 
 ```powershell
-rustc --version    # 1.88 or newer
+rustc --version    # 1.90 or newer
 where.exe nasm
 where.exe link
 ```
@@ -54,14 +54,40 @@ cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
-Node contract tests (optional, needs Node 18+):
+Node contract tests (optional). These are the files `make desktop-test` and
+`make plugin-test` run; they import only Node built-ins and files from this
+repository, so they need no `npm install`. `windows\popover\popover.test.mjs`
+imports a TypeScript file (`src/lib/cardImage.ts`), which Node loads without a
+flag from 22.18 (23.6 on the 23 line), so that one needs Node 22.18+. The
+other nine need Node 18+:
 
 ```powershell
 node gnome-extension\marker-logic.test.mjs
+node gnome-extension\layout.test.mjs
+node gnome-extension\report-model.test.mjs
+node gnome-extension\prefs.test.mjs
+node gnome-extension\terminal.test.mjs
 node kde-plasmoid\plasmoid-logic.test.mjs
 node windows\popover\popover.test.mjs
 node omarchy\model.test.mjs
+node omarchy\priority.test.mjs
+node omarchy\notice.test.mjs
 ```
+
+The popover's rendered-screen and translation tests (`make popover-ssr-test`)
+load Vite, React and Paraglide, so they need the popover's dependencies:
+
+```powershell
+cd windows\popover
+npm ci --no-fund --no-audit
+npm test
+cd ..\..
+```
+
+`npm test` starts with `popover.test.mjs`, so it needs Node 22.18+ too. The
+tray build alone (`vite build`) runs on the range the locked Vite declares,
+`^20.19.0 || >=22.12.0`. See
+[the tray requirements](../windows/README.md#requirements).
 
 ## Run
 
@@ -82,10 +108,10 @@ TUI keys: `Tab` / `h` `l` cycle tabs, `r` refresh, `s` Settings, `q` quit.
 
 ## Configuration
 
-Default file: `%APPDATA%\ai-usagebar\config.toml`.
+Default file: `%APPDATA%\ai-usagebar\config\config.toml`.
 
 ```powershell
-$dir = "$env:APPDATA\ai-usagebar"
+$dir = "$env:APPDATA\ai-usagebar\config"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item config.example.toml "$dir\config.toml"
 notepad "$dir\config.toml"
@@ -141,6 +167,16 @@ compare with `docs/vendor-endpoints.md`:
 
 ```powershell
 Invoke-RestMethod `
-  -Uri "https://ollama.com/api/usage" `
+  -Uri "https://ollama.com/api/balance" `
   -Headers @{ Authorization = "Bearer $env:OLLAMA_API_KEY" }
 ```
+
+### Credentials on WSL UNC paths
+
+Windows can sometimes read a WSL UNC file while the mount does not support the
+exclusive lock required to coordinate credential refresh. Such errors now report
+the original I/O failure and lock path immediately. Actual contention still waits
+for the normal deadline. This diagnostic does not add UNC locking support or bypass
+the credential lock; do not fix it by keeping independently rotating copies of a login.
+To show a WSL-side login in the Windows tray without moving it, see "Accounts
+signed in inside WSL" in [`windows/README.md`](../windows/README.md).

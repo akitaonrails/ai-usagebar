@@ -15,16 +15,17 @@
 //! Both are settled here once. A vendor supplies its snapshot type and a
 //! closure that parses its own cache format; everything else is shared.
 
-use std::time::Duration;
+use std::future::Future;
+use std::time::{Duration, SystemTime};
 
-use crate::cache::{Cache, MAX_STALE};
+use crate::cache::{Cache, MAX_STALE, rate_limit_error};
 use crate::error::{AppError, Result};
 
 /// A snapshot with its provenance.
 #[derive(Debug, Clone)]
 pub struct Outcome<T> {
     pub snapshot: T,
-    /// The payload is past its TTL — shown, but marked.
+    /// The payload could not be refreshed — shown, but marked.
     pub stale: bool,
     /// The failure recorded by the most recent unsuccessful refresh, redacted
     /// by [`Cache::write_last_error`]. `None` means the last refresh worked.
@@ -54,7 +55,10 @@ impl<T> Outcome<T> {
     pub fn cached(snapshot: T, cache: &Cache, stale: bool) -> Self {
         Self {
             snapshot,
-            stale,
+            // A 429 backoff can hand an expired payload through the normal
+            // cache fast path. Keep the failure marker visible to frontends
+            // even when the vendor passed `false` for that fast path.
+            stale: stale || cache.is_stale() || cache.backoff_remaining().is_some(),
             last_error: cache.read_last_error(),
             cache_age: cache.payload_age(),
         }
@@ -70,6 +74,71 @@ impl<T> Outcome<T> {
             cache_age: self.cache_age,
         }
     }
+
+    /// True only for an outcome built by [`Outcome::fresh`]: the payload came
+    /// off the wire in this process, not out of the cache. The signal is
+    /// `cache_age == Some(ZERO)` — a cached outcome's age is measured from
+    /// its payload's mtime and is therefore nonzero. Consumers that must not
+    /// act on replayed data (the notification check is the one today) gate
+    /// on this rather than re-deriving freshness from `stale`, which is
+    /// `false` for a within-TTL cache hit too.
+    pub fn off_the_wire(&self) -> bool {
+        !self.stale && self.cache_age == Some(Duration::ZERO)
+    }
+}
+
+/// Reuse a validated snapshot or, if the source is rate-limited, wait even
+/// when the available payload cannot be decoded for this request.
+pub(crate) fn fresh_cached<T>(
+    cache: &Cache,
+    ttl: Duration,
+    parse: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<Option<Outcome<T>>> {
+    fresh_cached_with_backoff(cache, ttl, |bytes, _| parse(bytes))
+}
+
+/// Like [`fresh_cached`], with the same cooldown decision available to the
+/// parser. It may accept a usable legacy snapshot when refresh is blocked.
+pub(crate) fn fresh_cached_with_backoff<T>(
+    cache: &Cache,
+    ttl: Duration,
+    parse: impl FnOnce(&[u8], bool) -> Result<T>,
+) -> Result<Option<Outcome<T>>> {
+    fresh_cached_at(cache, ttl, SystemTime::now(), Some(parse))
+}
+
+/// Preflight for sources that share a cache directory across key changes.
+/// A backed-off source may only show a decodable snapshot of its own, and
+/// must not fall through to the wire when that snapshot is absent or damaged.
+/// Call under the vendor fetch lock.
+pub(crate) fn fresh_scoped<T>(
+    cache: &Cache,
+    target: &str,
+    ttl: Duration,
+    parse: impl FnOnce(&[u8], bool) -> Result<T>,
+) -> Result<Option<Outcome<T>>> {
+    let now = SystemTime::now();
+    let bound = cache.bind_json_target(target, now)?;
+    fresh_cached_at(cache, ttl, now, bound.then_some(parse))
+}
+
+fn fresh_cached_at<T>(
+    cache: &Cache,
+    ttl: Duration,
+    now: SystemTime,
+    parse: Option<impl FnOnce(&[u8], bool) -> Result<T>>,
+) -> Result<Option<Outcome<T>>> {
+    let backoff = cache.backoff_remaining_at(now);
+    if let Some(parse) = parse
+        && let Some(bytes) = cache.fresh_payload_at(ttl, now)?
+        && let Ok(snapshot) = parse(&bytes, backoff.is_some())
+    {
+        return Ok(Some(Outcome::cached(snapshot, cache, backoff.is_some())));
+    }
+    if let Some(remaining) = backoff {
+        return Err(rate_limit_error(remaining));
+    }
+    Ok(None)
 }
 
 /// Serve the last good payload after a failed refresh, or give up with the
@@ -106,6 +175,59 @@ pub fn fallback<T>(
     Ok(outcome)
 }
 
+/// The one fetch wrap for every key-based vendor, in the report/TUI path and
+/// in the widget/CLI: the report's `api_key_and_cache` hands the key back
+/// attached to the cache, the widget's `api_key_target` does the same, and
+/// the vendors that resolve their key and build their own cache
+/// (`AnthropicApi`, `Kimi`, `OpenCodeGo`, `Ollama`) pass it here — one
+/// point, not one per vendor or surface. A provider's answer can quote the
+/// key in the failure it reports (Z.AI returns the reason in `msg` on an
+/// HTTP 200 with `success: false`), and when there is no figure on screen
+/// the error is the output's whole text. The cache side is already redacted
+/// at `write_last_error` (and the payload at `write_payload`); this strips
+/// the key from the error that bubbles up instead. An empty secret is a
+/// no-op for the variant whose credential value it does not hold (Kimi's
+/// OAuth login).
+pub(crate) async fn fetch_api_keyed<T, Fut>(fetch: Fut, key: &str) -> Result<T>
+where
+    Fut: Future<Output = Result<T>>,
+{
+    fetch
+        .await
+        .map_err(|error| redact_api_key_error(error, key))
+}
+
+/// Remove the key from the free text an error carries, preserving the
+/// variant: a `Transport` error must stay transient, and `Http` keeps its
+/// status. The key rides in the answer the provider sent — `Schema`, the
+/// `Http` body, `Transport`, `Credentials`, `Other`, and the source behind
+/// `WithPlan` — so only those are rewritten; local I/O and parse errors
+/// carry paths and offsets, not a provider's answer, and pass through.
+fn redact_api_key_error(error: AppError, key: &str) -> AppError {
+    match error {
+        AppError::Schema(message) => AppError::Schema(crate::display::redact_secret(&message, key)),
+        AppError::Http { status, body } => AppError::Http {
+            status,
+            body: crate::display::redact_secret(&body, key),
+        },
+        AppError::Transport(message) => {
+            AppError::Transport(crate::display::redact_secret(&message, key))
+        }
+        AppError::Credentials(message) => {
+            AppError::Credentials(crate::display::redact_secret(&message, key))
+        }
+        AppError::Permission(message) => {
+            AppError::Permission(crate::display::redact_secret(&message, key))
+        }
+        AppError::Other(message) => AppError::Other(crate::display::redact_secret(&message, key)),
+        AppError::WithPlan { plan, source } => AppError::WithPlan {
+            plan,
+            source: Box::new(redact_api_key_error(*source, key)),
+        },
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +246,97 @@ mod tests {
 
     fn parse_fails(_: &[u8]) -> Result<String> {
         Err(AppError::Schema("cached payload is not ours".into()))
+    }
+
+    #[test]
+    fn a_rejected_reading_does_not_override_backoff() {
+        let (_td, cache) = fixture();
+        cache.write_payload(b"last good").unwrap();
+        let ttl = Duration::from_secs(60);
+        assert!(fresh_cached(&cache, ttl, parse_fails).unwrap().is_none());
+
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        assert!(matches!(
+            fresh_cached(&cache, ttl, parse_fails),
+            Err(AppError::Http { status: 429, .. })
+        ));
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+        let hit = fresh_cached(&cache, ttl, parse_ok).unwrap().unwrap();
+        assert_eq!(hit.snapshot, "last good");
+        assert!(hit.stale);
+        assert_eq!(hit.last_error, Some((429, "rate limited".into())));
+    }
+
+    #[test]
+    fn legacy_rate_limit_waits_without_adopting_unidentified_payload() {
+        let (_td, cache) = fixture();
+        let target = crate::cache::scoped_target(&["test-key", "test-endpoint"]);
+        let legacy = br#"{"target":"personal","balance":28}"#;
+        cache.write_payload(legacy).unwrap();
+        cache.write_last_error(429, "old rate limit");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+
+        let result = fresh_scoped::<()>(&cache, &target, Duration::from_secs(60), |_, _| {
+            panic!("an unidentified payload must not be decoded")
+        });
+        assert!(matches!(result, Err(AppError::Http { status: 429, .. })));
+        assert_eq!(cache.maybe_payload().unwrap().unwrap(), legacy);
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+
+        std::fs::write(cache.retry_after_path(), "0").unwrap();
+        assert!(
+            fresh_scoped::<()>(&cache, &target, Duration::from_secs(60), |_, _| {
+                panic!("an ownership marker is not an existing reading")
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert!(cache.read_last_error().is_none());
+        let marker = cache.maybe_payload().unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&marker).unwrap(),
+            serde_json::json!({"target": target})
+        );
+    }
+
+    #[test]
+    fn known_scope_preserves_backoff_and_error_until_the_source_changes() {
+        let (_td, cache) = fixture();
+        let first = crate::cache::scoped_target(&["test-key", "endpoint-one"]);
+        let second = crate::cache::scoped_target(&["test-key", "endpoint-two"]);
+        cache
+            .write_payload(
+                &serde_json::to_vec(&serde_json::json!({
+                    "target": first,
+                    "balance": 42
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        cache.write_last_error(429, "rate limited");
+        let read = |bytes: &[u8], backing_off: bool| -> Result<u64> {
+            assert!(backing_off);
+            let json: serde_json::Value = serde_json::from_slice(bytes)?;
+            Ok(json["balance"].as_u64().unwrap())
+        };
+        let warm = fresh_scoped(&cache, &first, Duration::from_secs(60), read)
+            .unwrap()
+            .unwrap();
+        assert_eq!(warm.snapshot, 42);
+        assert!(warm.stale);
+        assert_eq!(warm.last_error, Some((429, "rate limited".into())));
+        assert!(matches!(
+            fresh_scoped(&cache, &first, Duration::from_secs(60), |bytes, _| {
+                parse_fails(bytes)
+            }),
+            Err(AppError::Http { status: 429, .. })
+        ));
+
+        let changed = fresh_scoped(&cache, &second, Duration::from_secs(60), read).unwrap();
+        assert!(changed.is_none());
+        assert!(cache.backoff_remaining().is_none());
+        assert!(cache.read_last_error().is_none());
     }
 
     /// The refactor that introduced this module replaced the hand-built
@@ -176,6 +389,29 @@ mod tests {
     }
 
     #[test]
+    fn a_backoff_cache_hit_is_marked_stale() {
+        let (_td, cache) = fixture();
+        cache.write_payload(b"last good").unwrap();
+        cache.write_last_error(429, "rate limited");
+
+        // Vendor fast paths call cached(..., false), including when the
+        // shared cache serves old data during a 429 backoff.
+        let out = Outcome::cached("last good", &cache, false);
+
+        assert!(out.stale);
+        assert_eq!(out.last_error.as_ref().map(|(code, _)| *code), Some(429));
+    }
+
+    #[test]
+    fn a_cached_outcome_keeps_an_existing_stale_marker() {
+        let (_td, cache) = fixture();
+        cache.write_payload(b"last good").unwrap();
+        cache.mark_stale();
+
+        assert!(Outcome::cached("last good", &cache, false).stale);
+    }
+
+    #[test]
     fn map_re_types_the_snapshot_and_keeps_the_provenance() {
         let (_td, cache) = fixture();
         cache.write_last_error(429, "slow down");
@@ -184,6 +420,40 @@ mod tests {
         assert_eq!(out.snapshot, 14u32);
         assert!(out.stale);
         assert_eq!(out.last_error, Some((429, "slow down".to_string())));
+    }
+
+    /// Freshness as the notification check needs it: only a wire-fresh
+    /// outcome counts, and a within-TTL cache hit — which is also
+    /// `stale: false` — must not.
+    #[test]
+    fn off_the_wire_is_true_only_for_wire_fresh_outcomes() {
+        let fresh = Outcome::fresh("live");
+        assert!(fresh.off_the_wire());
+
+        let hand_cached = Outcome {
+            snapshot: "cached",
+            stale: false,
+            last_error: None,
+            cache_age: Some(Duration::from_secs(1)),
+        };
+        assert!(
+            !hand_cached.off_the_wire(),
+            "a within-TTL cache hit is not wire-fresh"
+        );
+
+        let stale = Outcome {
+            stale: true,
+            ..hand_cached
+        };
+        assert!(!stale.off_the_wire());
+
+        let unknown_age = Outcome {
+            snapshot: "cached",
+            stale: false,
+            last_error: None,
+            cache_age: None,
+        };
+        assert!(!unknown_age.off_the_wire());
     }
 
     /// The regression this closes: five vendors returned
@@ -280,5 +550,90 @@ mod tests {
             out.last_error,
             Some((500, "an earlier failure".to_string()))
         );
+    }
+
+    /// The report's and the widget's whole output when a fetch fails is the
+    /// error, and a provider's answer can quote the key the fetch was sent
+    /// with (Z.AI returns the reason in `msg` on an HTTP 200). The single
+    /// wrap point both surfaces use strips the key before the error bubbles
+    /// up…
+    #[tokio::test]
+    async fn fetch_api_keyed_redacts_the_key_from_the_error_a_fetch_returns() {
+        let key = "test-key-value";
+        let err = fetch_api_keyed(
+            async {
+                Err::<crate::vendor::VendorOutcome, _>(AppError::Schema(format!(
+                    "zai: API reported failure (code 401, success false): bad key {key}"
+                )))
+            },
+            key,
+        )
+        .await
+        .unwrap_err();
+        let rendered = err.user_message();
+        assert!(!rendered.contains(key), "{rendered}");
+        assert!(rendered.contains("[key]"), "{rendered}");
+        // The variant survives the wrap: a schema mismatch stays one.
+        assert!(matches!(err, AppError::Schema(_)), "{err:?}");
+    }
+
+    /// …and an error without the key passes through unchanged, with its
+    /// variant (and its transience) intact.
+    #[tokio::test]
+    async fn fetch_api_keyed_leaves_an_error_without_the_key_alone() {
+        let key = "test-key-value";
+        let err = fetch_api_keyed(
+            async {
+                Err::<crate::vendor::VendorOutcome, _>(AppError::Transport("dns failed".into()))
+            },
+            key,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.user_message(), "network transport error: dns failed");
+        assert!(err.is_transient(), "the variant must survive the wrap");
+    }
+
+    /// The redaction rewrites only the free text a provider sent, per
+    /// variant: the `Http` status and the `WithPlan` label survive, the key
+    /// does not, and an `Io` error with no provider text passes through.
+    #[test]
+    fn redact_api_key_error_covers_the_variants_that_carry_provider_text() {
+        let key = "test-key-value";
+
+        let http = redact_api_key_error(
+            AppError::Http {
+                status: 500,
+                body: format!("boom {key}"),
+            },
+            key,
+        );
+        assert!(
+            matches!(http, AppError::Http { status: 500, .. }),
+            "{http:?}"
+        );
+        assert!(http.user_message().contains("[key]"), "{http:?}");
+        assert!(!http.user_message().contains(key), "{http:?}");
+
+        let wrapped = redact_api_key_error(
+            AppError::Schema(format!("bad {key}")).with_plan("GLM Coding Pro"),
+            key,
+        );
+        assert!(
+            matches!(wrapped, AppError::WithPlan { ref plan, .. }
+                if plan == "GLM Coding Pro"),
+            "{wrapped:?}"
+        );
+        assert!(!wrapped.user_message().contains(key), "{wrapped:?}");
+
+        let io = redact_api_key_error(
+            AppError::Io {
+                path: std::path::PathBuf::from("/tmp/ai-usagebar"),
+                source: std::io::Error::other("disk full"),
+            },
+            key,
+        );
+        assert!(matches!(io, AppError::Io { .. }), "{io:?}");
+        assert!(io.user_message().contains("disk full"), "{io:?}");
     }
 }

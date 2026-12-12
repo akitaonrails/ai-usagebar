@@ -1,26 +1,26 @@
-//! Antigravity's saved Google session, read from the OS keyring.
+//! Antigravity's saved Google session, read from the OS keyring or CLI file.
 //!
-//! Every Antigravity product (2.0, the IDE, `agy`) stores the OAuth token it
-//! obtained at sign-in through Go's `go-keyring`, under service `gemini` and
-//! account `antigravity`. On Windows that is a generic credential named
-//! `gemini:antigravity` in the Credential Manager, on macOS a generic
-//! password in the login Keychain, and on Linux a Secret Service item. The
-//! value is JSON — sometimes wrapped as `go-keyring-base64:<base64>` on
-//! backends that cannot hold raw text.
+//! Antigravity normally stores the OAuth token it obtained at sign-in through
+//! Go's `go-keyring`, under service `gemini` and account `antigravity`. On
+//! Windows that is a generic credential named `gemini:antigravity` in the
+//! Credential Manager, on macOS a generic password in the login Keychain, and
+//! on Linux a Secret Service item. The `agy` CLI can instead use the
+//! JSON file `~/.gemini/antigravity-cli/antigravity-oauth-token`. Both shapes
+//! are accepted; the keyring is tried first.
 //!
 //! This module only *reads* the blob and pulls out the tokens; the network
-//! side (refresh, quota) lives in `cloud.rs`. The keyring is never written.
+//! side (refresh, quota) lives in `cloud.rs`. The keyring and CLI file are
+//! never written.
 //!
 //! [`read`] is deliberately forgiving: any keyring hiccup — no backend, a
-//! locked store, a denied ACL — is `Ok(None)`, because the caller has a better
-//! message for "no session" than anything the backend produces, and the vendor
-//! must keep working when the keyring is simply unavailable.
+//! locked store, a denied ACL — falls through to the CLI file. If neither
+//! source is available, the caller gets `Ok(None)` and can produce its own
+//! "no session" message.
 
-use std::fmt::Write as _;
+use std::path::Path;
 
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
 
 use crate::error::{AppError, Result};
 
@@ -63,6 +63,9 @@ pub struct StoredToken {
     /// refresh to this sign-in, so a re-login never gets the old session's
     /// cached access token.
     pub fingerprint: String,
+    /// Hash of the email the official CLI saved with its ID-token identity.
+    /// Kept separate from the credential fingerprint used to scope caches.
+    pub account_hash: Option<String>,
 }
 
 /// Decode the raw keyring value into a [`StoredToken`].
@@ -112,13 +115,19 @@ pub fn parse_keyring_blob(raw: &str) -> Result<StoredToken> {
         .iter()
         .filter_map(|key| token.get(key))
         .find_map(parse_expiry);
-    let fingerprint = fingerprint_of(refresh_token.as_deref().unwrap_or(&access_token));
+    let fingerprint =
+        crate::cache::fingerprint_of(refresh_token.as_deref().unwrap_or(&access_token));
 
     Ok(StoredToken {
         access_token,
         refresh_token,
         expires_at,
         fingerprint,
+        account_hash: root
+            .get("id_token_email")
+            .and_then(serde_json::Value::as_str)
+            .filter(|email| !email.trim().is_empty())
+            .map(super::account_hash),
     })
 }
 
@@ -159,20 +168,43 @@ fn epoch_to_datetime(epoch: f64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(millis as i64)
 }
 
-fn fingerprint_of(secret: &str) -> String {
-    let digest = Sha256::digest(secret.as_bytes());
-    let mut hex = String::with_capacity(16);
-    for byte in digest.iter().take(8) {
-        let _ = write!(hex, "{byte:02x}");
-    }
-    hex
+/// The raw blob from the OS keyring or Antigravity CLI token file, or `None`
+/// when no saved session is available. Never errors on a backend failure — see
+/// the module docs.
+pub fn read() -> Result<Option<String>> {
+    let cli_path = crate::cache::home_dir().ok().map(|home| {
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token")
+    });
+    Ok(read_saved_session(read_platform(), cli_path.as_deref()))
 }
 
-/// The raw blob from the OS keyring, or `None` when there is no saved session
-/// or the keyring could not be consulted. Never errors on a backend failure —
-/// see the module docs.
-pub fn read() -> Result<Option<String>> {
-    Ok(read_platform())
+fn read_saved_session(keyring: Option<String>, cli_path: Option<&Path>) -> Option<String> {
+    keyring.or_else(|| cli_path.and_then(read_cli_token_file))
+}
+
+/// Read the read-only OAuth file used by the Antigravity CLI when it cannot
+/// use the OS keyring. The file has the same JSON credential shape as the
+/// keyring blob, including the nested `token` object.
+///
+/// Held to the keyring path's limits rather than trusted because it is a file:
+/// only a regular file is opened — checked before `open`, since opening a FIFO
+/// blocks until a writer appears and this runs inside the widget's fetch — and
+/// at most `MAX_BLOB_BYTES + 1` bytes are read, so a runaway file or a symlink
+/// to a device is rejected by `decode_blob_bytes` instead of filling memory.
+fn read_cli_token_file(path: &Path) -> Option<String> {
+    use std::io::Read;
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_BLOB_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    decode_blob_bytes(&bytes)
 }
 
 /// A keyring value as bytes → text. `go-keyring` writes UTF-8; a credential
@@ -246,7 +278,19 @@ fn read_platform() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn read_platform() -> Option<String> {
-    let out = std::process::Command::new("/usr/bin/security")
+    let out = keyring_lookup_command().output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    decode_blob_bytes(&out.stdout)
+}
+
+/// `security find-generic-password -s <service> -a <account> -w`, read-only;
+/// the secret arrives on stdout, never in argv.
+#[cfg(target_os = "macos")]
+fn keyring_lookup_command() -> std::process::Command {
+    let mut command = std::process::Command::new("/usr/bin/security");
+    command
         .args([
             "find-generic-password",
             "-s",
@@ -256,36 +300,92 @@ fn read_platform() -> Option<String> {
             "-w",
         ])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+        .stderr(std::process::Stdio::null());
+    // A credential lookup must not inherit this process's provider keys.
+    for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
+        command.env_remove(var);
     }
-    decode_blob_bytes(&out.stdout)
+    command
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
 fn read_platform() -> Option<String> {
+    secret_tool_value(
+        || keyring_lookup_command().output().ok(),
+        || keyring_search_command().output().ok(),
+    )
+}
+
+/// The saved session as `secret-tool` reports it, given the two ways of
+/// asking. Split from the spawns so a test can feed it canned output.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn secret_tool_value(
+    lookup: impl FnOnce() -> Option<std::process::Output>,
+    search: impl FnOnce() -> Option<std::process::Output>,
+) -> Option<String> {
     // `secret-tool` (libsecret) speaks to whichever Secret Service is running.
     // A missing binary or no running daemon both exit non-zero / fail to
     // spawn, and both mean "no session available here".
-    let out = std::process::Command::new("secret-tool")
+    let out = lookup()?;
+    if out.status.success() {
+        return decode_blob_bytes(&out.stdout);
+    }
+    // `lookup` prints only a value whose content type is exactly `text/plain`.
+    // go-keyring stores `text/plain; charset=utf8`, so on a Secret Service
+    // that keeps the type as written (KDE's ksecretd) `lookup` exits 1 with
+    // "secret does not contain a textual password" although the item is
+    // there. `search` prints the value whatever its content type.
+    let out = search()?;
+    if !out.status.success() {
+        return None;
+    }
+    decode_blob_bytes(secret_from_search_output(&out.stdout)?)
+}
+
+/// `secret-tool lookup service <service> username <account>`, read-only; the
+/// secret arrives on stdout, never in argv.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn keyring_lookup_command() -> std::process::Command {
+    secret_tool_command("lookup")
+}
+
+/// `secret-tool search service <service> username <account>`, read-only. It
+/// reports the first matching item as `key = value` lines, the secret among
+/// them, on stdout. Without `--unlock` a locked item prints no `secret` line.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn keyring_search_command() -> std::process::Command {
+    secret_tool_command("search")
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn secret_tool_command(action: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("secret-tool");
+    command
         .args([
-            "lookup",
+            action,
             "service",
             KEYRING_SERVICE,
             "username",
             KEYRING_ACCOUNT,
         ])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+        .stderr(std::process::Stdio::null());
+    // A credential lookup must not inherit this process's provider keys.
+    for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
+        command.env_remove(var);
     }
-    decode_blob_bytes(&out.stdout)
+    command
+}
+
+/// The value of the `secret = ` line in `secret-tool search` output.
+/// secret-tool writes the value's raw bytes up to the end of that line, so a
+/// value holding a newline is cut there; the token blobs this module reads are
+/// single-line JSON or base64, and a cut blob fails to parse instead.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn secret_from_search_output(stdout: &[u8]) -> Option<&[u8]> {
+    stdout
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| line.strip_prefix(b"secret = "))
 }
 
 #[cfg(test)]
@@ -330,6 +430,35 @@ mod tests {
         .unwrap();
         assert_eq!(token.access_token, "nested-at");
         assert_eq!(token.refresh_token.as_deref(), Some("nested-rt"));
+    }
+
+    #[test]
+    fn cli_identity_is_hashed_without_changing_the_credential_fingerprint() {
+        let raw = r#"{"id_token_email":" Someone@Example.COM ","token":{"access_token":"at","refresh_token":"rt"}}"#;
+        let token = parse_keyring_blob(raw).unwrap();
+        assert_eq!(
+            token.account_hash,
+            Some(super::super::account_hash("someone@example.com"))
+        );
+        assert_eq!(parse_keyring_blob(&encode(raw)).unwrap(), token);
+        let without_identity =
+            parse_keyring_blob(r#"{"access_token":"at","refresh_token":"rt"}"#).unwrap();
+        assert_eq!(token.fingerprint, without_identity.fingerprint);
+        assert_eq!(without_identity.account_hash, None);
+        for metadata in [
+            serde_json::json!(null),
+            serde_json::json!(false),
+            serde_json::json!(" "),
+        ] {
+            let raw = serde_json::json!({"id_token_email":metadata,"access_token":"at"});
+            assert_eq!(
+                parse_keyring_blob(&raw.to_string()).unwrap().account_hash,
+                None
+            );
+        }
+        let arbitrary_email =
+            parse_keyring_blob(r#"{"email":"someone@example.com","access_token":"at"}"#).unwrap();
+        assert_eq!(arbitrary_email.account_hash, None);
     }
 
     #[test]
@@ -404,7 +533,7 @@ mod tests {
         let a = parse_keyring_blob(r#"{"access_token":"at-1"}"#).unwrap();
         let b = parse_keyring_blob(r#"{"access_token":"at-2"}"#).unwrap();
         assert_ne!(a.fingerprint, b.fingerprint);
-        assert_eq!(a.fingerprint, fingerprint_of("at-1"));
+        assert_eq!(a.fingerprint, crate::cache::fingerprint_of("at-1"));
     }
 
     #[test]
@@ -463,6 +592,47 @@ mod tests {
         assert_eq!(decode_blob_bytes(&vec![b'a'; MAX_BLOB_BYTES + 1]), None);
     }
 
+    #[test]
+    fn cli_oauth_token_file_rejects_oversized_and_non_regular_paths() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let big = dir.path().join("big");
+        std::fs::write(&big, vec![b'a'; MAX_BLOB_BYTES + 1]).unwrap();
+        assert_eq!(read_cli_token_file(&big), None, "over the blob cap");
+
+        let not_a_file = dir.path().join("a-directory");
+        std::fs::create_dir(&not_a_file).unwrap();
+        assert_eq!(read_cli_token_file(&not_a_file), None, "not a regular file");
+
+        assert_eq!(read_cli_token_file(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    fn cli_oauth_token_file_is_read_from_the_nested_token_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("antigravity-oauth-token");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"token":{"access_token":"file-at","refresh_token":"file-rt","expiry":"2030-01-02T03:04:05Z"}}"#,
+        )
+        .unwrap();
+
+        let raw = read_saved_session(None, Some(&path)).expect("CLI OAuth file should be readable");
+        let token = parse_keyring_blob(&raw).unwrap();
+        assert_eq!(token.access_token, "file-at");
+        assert_eq!(token.refresh_token.as_deref(), Some("file-rt"));
+
+        assert_eq!(
+            read_saved_session(Some("keyring".into()), Some(&path)).as_deref(),
+            Some("keyring")
+        );
+    }
+
     /// Touches the real Credential Manager; asserts only that the read does
     /// not error, and never inspects or prints the value.
     #[cfg(windows)]
@@ -470,5 +640,127 @@ mod tests {
     #[ignore = "reads the real Windows credential store"]
     fn reading_the_real_windows_credential_never_errors() {
         assert!(read().is_ok());
+    }
+
+    /// The keyring lookup is a spawn on the user's PATH (Linux) or an Apple
+    /// binary (macOS); either way it must not inherit this process's provider
+    /// keys, the rule the Grok Bot lookups already follow.
+    #[cfg(not(windows))]
+    #[test]
+    fn keyring_lookup_scrubs_vendor_secret_env_vars() {
+        let command = keyring_lookup_command();
+        let expected = if cfg!(target_os = "macos") {
+            "/usr/bin/security"
+        } else {
+            "secret-tool"
+        };
+        assert_eq!(command.get_program(), expected);
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
+            assert!(
+                removed.iter().any(|key| key == var),
+                "expected {var} to be scrubbed from the keyring lookup"
+            );
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn keyring_search_queries_the_same_item_and_scrubs_env() {
+        let command = keyring_search_command();
+        assert_eq!(command.get_program(), "secret-tool");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "search",
+                "service",
+                KEYRING_SERVICE,
+                "username",
+                KEYRING_ACCOUNT
+            ]
+        );
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
+            assert!(removed.iter().any(|key| key == var));
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn secret_tool_output(code: i32, stdout: &str) -> std::process::Output {
+        use std::os::unix::process::ExitStatusExt as _;
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    /// The layout secret-tool 0.21 prints for the item go-keyring writes,
+    /// after `lookup` refused it over its `text/plain; charset=utf8` type.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn a_lookup_refused_over_content_type_reads_the_search_value() {
+        let search = concat!(
+            "[/4]\n",
+            "label = Password for 'antigravity' on 'gemini'\n",
+            "secret = {\"auth_method\":\"oauth\",\"token\":{\"access_token\":\"search-at\",",
+            "\"refresh_token\":\"search-rt\",\"expiry\":\"2030-01-02T03:04:05Z\"}}\n",
+            "created = 2026-10-14 14:11:14\n",
+            "attribute.service = gemini\n",
+            "attribute.username = antigravity\n",
+        );
+        let blob = secret_tool_value(
+            || Some(secret_tool_output(1, "")),
+            || Some(secret_tool_output(0, search)),
+        )
+        .unwrap();
+        let token = parse_keyring_blob(&blob).unwrap();
+        assert_eq!(token.access_token, "search-at");
+        assert_eq!(token.refresh_token.as_deref(), Some("search-rt"));
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn a_successful_lookup_is_used_without_a_search() {
+        let blob = secret_tool_value(
+            || Some(secret_tool_output(0, "{\"access_token\":\"lookup-at\"}\n")),
+            || panic!("search must not run after a successful lookup"),
+        );
+        assert_eq!(blob.as_deref(), Some("{\"access_token\":\"lookup-at\"}"));
+    }
+
+    /// No item, a locked item, or no secret-tool at all: still "no session".
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn no_session_when_neither_lookup_nor_search_yields_a_value() {
+        let no_item = secret_tool_value(
+            || Some(secret_tool_output(1, "")),
+            || Some(secret_tool_output(1, "")),
+        );
+        let locked = secret_tool_value(
+            || Some(secret_tool_output(1, "")),
+            || Some(secret_tool_output(0, "[/4]\nlabel = x\n")),
+        );
+        let no_binary = secret_tool_value(|| None, || panic!("search must not run"));
+        assert_eq!((no_item, locked, no_binary), (None, None, None));
+    }
+
+    /// A locked item, searched without `--unlock`, has no `secret` line; an
+    /// attribute whose value merely contains "secret = " is not one either.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn search_output_without_a_secret_line_is_none() {
+        let stdout = b"[/4]\nlabel = secret = not this\nattribute.service = gemini\n";
+        assert_eq!(secret_from_search_output(stdout), None);
+        assert_eq!(secret_from_search_output(b""), None);
     }
 }

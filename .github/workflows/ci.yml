@@ -45,7 +45,7 @@ jobs:
         with:
           components: clippy, rustfmt
 
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -59,28 +59,70 @@ jobs:
       - name: Test desktop integration models
         run: make desktop-test
 
+      - name: Test the documented WSL report recipe
+        run: make wsl-recipe-test
+
+      # The NativeDashboard SSR contract test needs vite, so it runs here (npm is
+      # guaranteed on ubuntu) rather than in the bare-node desktop-test gate.
+      - name: Test the popover SSR screens
+        run: make popover-ssr-test
+
       # The Omarchy model contract was only ever run by `make test` locally,
       # so changes to omarchy/Model.js reached main unverified. Node-only,
       # like desktop-test.
       - name: Test Omarchy plugin model
         run: make plugin-test
 
-      - name: Unused dependencies
-        uses: bnjbvr/cargo-machete@ac30a525c0a8d163a92d727b3ff079ee3f6ecb08 # v0.9.2
+      - name: Test Linux Mint tray model
+        run: make mint-test
 
+      - name: Test XFCE Generic Monitor adapter
+        run: make xfce-test
+
+      - name: Test Linux Mint GTK and IPC regressions
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y python3-gi gir1.2-gtk-3.0 gir1.2-gdkx11-3.0 gir1.2-xapp-1.0
+          make mint-runtime-test
+
+      - name: Test KDE plasmoid translation packaging
+        run: |
+          sudo apt-get install -y gettext
+          make kde-i18n-test
+
+      - name: Verify the opt-in Linux tray and WebKit bridge
+        run: |
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libxdo-dev xvfb xauth dbus-x11
+          cargo clippy --all-targets --locked --features linux-tray -- -D warnings
+          cargo test --locked --features linux-tray --lib tray::
+          export XDG_RUNTIME_DIR
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          dbus-run-session -- xvfb-run -a cargo test --locked --features linux-tray --lib \
+            webkit_loads_the_bundled_popover_and_blocks_frames -- --ignored
+
+      - name: Unused dependencies
+        uses: bnjbvr/cargo-machete@431e75731b681a69a4cfdeb1315b505778bb5c70 # v0.10.1
+
+  # The declared minimum is set by the macOS/Windows tray dependencies
+  # (tray-icon, muda), which a Linux build never compiles, so it is checked
+  # on every platform that builds them.
   msrv:
-    name: test (rust 1.88)
-    runs-on: ubuntu-latest
+    name: test (rust 1.90, ${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # 1.88.0
+      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # 1.90.0
         with:
-          toolchain: 1.88.0
+          toolchain: 1.90.0
 
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
-          key: msrv-1.88.0
+          key: msrv-1.90.0-${{ matrix.runner }}
 
       - name: Check declared minimum Rust version
         run: cargo check --all-targets --locked
@@ -95,15 +137,24 @@ jobs:
             runner: ubuntu-24.04
           - system: aarch64-linux
             runner: ubuntu-24.04-arm
-          - system: x86_64-darwin
-            runner: macos-15-intel
           - system: aarch64-darwin
             runner: macos-15
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Check the Linux development shell links with mold
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          smoke_dir="$(mktemp -d)"
+          nix develop --command bash -euc '
+            cargo new --offline --vcs none --name mold_smoke "$1/crate"
+            cargo build --offline --manifest-path "$1/crate/Cargo.toml" --target-dir "$1/target"
+          ' _ "$smoke_dir"
+          readelf --string-dump=.comment "$smoke_dir/target/debug/mold_smoke" | grep -F mold
 
       - name: Build and test the flake
         run: nix flake check --print-build-logs
@@ -121,12 +172,20 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      # Same gate as Linux, under BSD sed: maintainers run it locally on macOS
+      # before tagging, and a GNU-only expression would otherwise pass CI.
+      - name: Published changelog sections and versions are intact (BSD sed)
+        run: make changelog-check
 
       - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # stable
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
 
       # Ships with `-D warnings` like Linux. Each platform compiles a different
       # slice of this crate — the macOS Keychain fallback, the Windows process
@@ -138,14 +197,16 @@ jobs:
       - name: Test
         run: cargo test --all-targets --locked
 
-      # The menu bar app is a single Swift file with no Xcode project. Build it
-      # to prove it still compiles, then run the pure-logic test harness
-      # (arc geometry, TOML enabled parsing, vendor balance dispatch).
+      # Legacy Swift menu (NSMenu). The product UI is `ai-usagebar-tray`
+      # (WKWebView popover), compiled by clippy --all-targets above.
       - name: Build the menu bar app
         run: swiftc -O -parse-as-library -o /tmp/ai-usagebar-menubar macos/ai-usagebar-menubar.swift
 
       - name: Run the menu bar test harness
         run: ./macos/run-tests.sh
+
+      - name: Package the tray app bundle
+        run: python3 -m unittest discover -s macos -p 'test_package_app.py'
 
   windows:
     name: test (windows-latest)
@@ -157,7 +218,7 @@ jobs:
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
 
       # ring assembles its primitives on x86_64 and needs nasm; the runner does
       # not ship it on PATH. No-op if a future image already provides it.
@@ -169,8 +230,16 @@ jobs:
       - name: Test
         run: cargo test --all-targets --locked
 
-      - name: Test GNOME marker logic
-        run: node gnome-extension/marker-logic.test.mjs
+      # Same guard as the release workflow: a debug tray embedding the
+      # no-npm stub here means the npm probe or the Vite build broke (#229).
+      - name: "Guard: tray must embed the dashboard, not the stub"
+        shell: pwsh
+        run: |
+          $exe = 'target/debug/ai-usagebar-tray.exe'
+          if (Select-String -Path $exe -Pattern 'popover dist missing' -Quiet) {
+            Write-Host "::error::$exe embeds the placeholder popover — build.rs took the no-npm stub path (#229)"
+            exit 1
+          }
 
       - name: Test KDE plasmoid logic
         run: node kde-plasmoid/plasmoid-logic.test.mjs

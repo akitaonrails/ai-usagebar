@@ -133,17 +133,18 @@ async fn fetch_snapshot_at(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)? {
-        // Releases before the profile lookup cached `/usages`' internal enum
-        // verbatim. Do not let a still-fresh legacy entry postpone `/me` until
-        // the normal TTL expires: refresh it once and replace it with Kimi's
-        // own tier name. If the network is down, the fallback path below still
-        // serves the quota after humanizing the enum.
-        if !cache_has_legacy_plan(&bytes)
-            && let Ok(outcome) = reuse_cache(bytes, cache, false)
-        {
-            return Ok(outcome);
-        }
+    if let Some(outcome) =
+        crate::outcome::fresh_cached_with_backoff(cache, cache_ttl, |bytes, backed_off| {
+            let value: serde_json::Value = serde_json::from_slice(bytes)?;
+            // Upgrade legacy tier labels via /me when a refresh is permitted,
+            // otherwise keep the humanized cached reading during the cooldown.
+            if !backed_off && value["plan"].as_str().is_some_and(is_legacy_plan) {
+                return Err(AppError::Schema("kimi cache: legacy plan label".into()));
+            }
+            parse_cached_snapshot(&value)
+        })?
+    {
+        return Ok(outcome);
     }
     // Corrupt fresh cache: fall through to live fetch rather than return a
     // fabricated zero snapshot.
@@ -183,25 +184,45 @@ fn error_to_pair(e: &AppError) -> Option<(u16, String)> {
     }
 }
 
-fn reuse_cache(bytes: Vec<u8>, cache: &Cache, stale: bool) -> Result<FetchOutcome> {
-    let snap = parse_cache(&bytes)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
-}
-
 fn parse_cache(bytes: &[u8]) -> Result<KimiSnapshot> {
     let v: serde_json::Value = serde_json::from_slice(bytes)?;
+    parse_cached_snapshot(&v)
+}
+
+fn parse_cached_snapshot(v: &serde_json::Value) -> Result<KimiSnapshot> {
+    let weekly_limit = parse_cache_u64(&v["weekly_limit"], "weekly_limit")?;
+    let weekly_used = parse_cache_u64(&v["weekly_used"], "weekly_used")?;
+    let weekly_remaining = parse_cache_u64(&v["weekly_remaining"], "weekly_remaining")?;
+    // Caches written before the monthly shape have no `has_weekly` key; they
+    // all carried weekly counters, so absence means the legacy shape.
+    let has_weekly = match &v["has_weekly"] {
+        serde_json::Value::Null => true,
+        serde_json::Value::Bool(b) => *b,
+        _ => return Err(AppError::Schema("kimi cache: invalid has_weekly".into())),
+    };
+    if !has_weekly && (weekly_limit > 0 || weekly_used > 0 || weekly_remaining > 0) {
+        // A combination the fetch path can never produce: the newer shape has
+        // no weekly counters, so nonzero ones here are a corrupt cache.
+        return Err(AppError::Schema(
+            "kimi cache: weekly counters on a monthly-shape snapshot".into(),
+        ));
+    }
+    let monthly_pct = parse_cache_monthly_pct(&v["monthly_pct"])?;
     Ok(KimiSnapshot {
         plan: v["plan"].as_str().map(|plan| {
-            if plan.starts_with("LEVEL_") {
+            if is_legacy_plan(plan) {
                 humanize_membership_level(plan)
             } else {
                 plan.to_string()
             }
         }),
-        weekly_limit: parse_cache_u64(&v["weekly_limit"], "weekly_limit")?,
-        weekly_used: parse_cache_u64(&v["weekly_used"], "weekly_used")?,
-        weekly_remaining: parse_cache_u64(&v["weekly_remaining"], "weekly_remaining")?,
+        weekly_limit,
+        weekly_used,
+        weekly_remaining,
         weekly_reset_at: parse_cache_datetime(&v["weekly_reset_at"])?,
+        has_weekly,
+        monthly_pct,
+        monthly_reset_at: parse_cache_datetime(&v["monthly_reset_at"])?,
         window_limit: parse_cache_u64(&v["window_limit"], "window_limit")?,
         window_used: parse_cache_u64(&v["window_used"], "window_used")?,
         window_remaining: parse_cache_u64(&v["window_remaining"], "window_remaining")?,
@@ -209,11 +230,8 @@ fn parse_cache(bytes: &[u8]) -> Result<KimiSnapshot> {
     })
 }
 
-fn cache_has_legacy_plan(bytes: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(bytes)
-        .ok()
-        .and_then(|value| value["plan"].as_str().map(str::to_owned))
-        .is_some_and(|plan| plan.starts_with("LEVEL_"))
+fn is_legacy_plan(plan: &str) -> bool {
+    plan.starts_with("LEVEL_")
 }
 
 fn parse_cache_u64(v: &serde_json::Value, name: &str) -> Result<u64> {
@@ -233,6 +251,26 @@ fn parse_cache_datetime(v: &serde_json::Value) -> Result<Option<DateTime<Utc>>> 
     }
 }
 
+/// A percentage the fetch path already clamped to 0..=100; anything else in
+/// the cache is corruption, not a quota.
+fn parse_cache_monthly_pct(v: &serde_json::Value) -> Result<Option<i32>> {
+    match v {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::Number(n) => {
+            let pct = n
+                .as_i64()
+                .ok_or_else(|| AppError::Schema("kimi cache: invalid monthly_pct".into()))?;
+            if !(0..=100).contains(&pct) {
+                return Err(AppError::Schema(
+                    "kimi cache: monthly_pct out of range".into(),
+                ));
+            }
+            Ok(Some(pct as i32))
+        }
+        _ => Err(AppError::Schema("kimi cache: invalid monthly_pct".into())),
+    }
+}
+
 fn snap_to_json(snap: &KimiSnapshot) -> serde_json::Value {
     serde_json::json!({
         "plan": snap.plan,
@@ -240,6 +278,9 @@ fn snap_to_json(snap: &KimiSnapshot) -> serde_json::Value {
         "weekly_used": snap.weekly_used,
         "weekly_remaining": snap.weekly_remaining,
         "weekly_reset_at": snap.weekly_reset_at.map(|dt| dt.to_rfc3339()),
+        "has_weekly": snap.has_weekly,
+        "monthly_pct": snap.monthly_pct,
+        "monthly_reset_at": snap.monthly_reset_at.map(|dt| dt.to_rfc3339()),
         "window_limit": snap.window_limit,
         "window_used": snap.window_used,
         "window_remaining": snap.window_remaining,
@@ -249,6 +290,26 @@ fn snap_to_json(snap: &KimiSnapshot) -> serde_json::Value {
 
 /// Resolve the bearer for this fetch. The API key is already one; a Kimi Code
 /// login may first need a refresh, which rotates the CLI's stored token pair
+/// The access token to send, or `None` when one has to be fetched.
+///
+/// A future `expires_at` normally means the token is good. A *blank*
+/// `access_token` next to it is an internally inconsistent file — the CLI
+/// never writes one — but trusting the timestamp there sends
+/// `Authorization: Bearer ` and turns a logged-out state into an opaque 401
+/// instead of the re-login the user actually needs. So a blank token counts as
+/// expired and the refresh token gets its chance; `read_from` has already
+/// refused a blank refresh token, so the fallthrough ends in a credentials
+/// error either way. Mirrors the Claude (#370) and Codex (#373) guards (#382).
+fn usable_access_token(creds: &oauth::Credentials, now: DateTime<Utc>) -> Option<String> {
+    if oauth::needs_refresh(creds.expires_at, now.timestamp()) {
+        return None;
+    }
+    if creds.access_token.trim().is_empty() {
+        return None;
+    }
+    Some(creds.access_token.clone())
+}
+
 /// and is therefore serialized against the CLI itself.
 async fn bearer_token(
     client: &reqwest::Client,
@@ -262,8 +323,8 @@ async fn bearer_token(
     };
 
     let creds = oauth::read_from(&kimi_code.credentials_path)?;
-    if !oauth::needs_refresh(creds.expires_at, now.timestamp()) {
-        return Ok(creds.access_token);
+    if let Some(token) = usable_access_token(&creds, now) {
+        return Ok(token);
     }
 
     let _lock = super::lock::acquire(&kimi_code.lock_target).await?;
@@ -271,8 +332,8 @@ async fn bearer_token(
     // have refreshed while we waited, and reusing our pre-lock copy would burn
     // an already-rotated refresh token.
     let creds = oauth::read_from(&kimi_code.credentials_path)?;
-    if !oauth::needs_refresh(creds.expires_at, now.timestamp()) {
-        return Ok(creds.access_token);
+    if let Some(token) = usable_access_token(&creds, now) {
+        return Ok(token);
     }
 
     let refreshed = tokio::time::timeout(
@@ -287,10 +348,21 @@ async fn bearer_token(
     .await
     .map_err(|_| AppError::Transport(format!("kimi token refresh timeout: {}", endpoints.token)))?
     .map_err(|e| match e {
-        AppError::Transport(msg) => AppError::Transport(msg),
-        e => AppError::Credentials(format!(
-            "Kimi Code CLI token refresh failed ({e}). Run `kimi` and log in again."
+        // A timeout, a rate limit or an outage at the token endpoint says
+        // nothing about the login. Keep the status, so a 429 arms the backoff
+        // like one from the usage call. The body names only the status,
+        // because "token refresh failed" reads as a lost login; a definitive
+        // 4xx is one.
+        AppError::Http { status, .. } if !crate::error::is_refresh_rejection(status) => {
+            AppError::Http {
+                status,
+                body: format!("Kimi Code CLI token endpoint returned HTTP {status}"),
+            }
+        }
+        AppError::Http { status, .. } => AppError::Credentials(format!(
+            "Kimi Code CLI token refresh was rejected (HTTP {status}). Run `kimi` and log in again."
         )),
+        e => e,
     })?;
 
     let next = oauth::apply_refresh(&creds, refreshed, now.timestamp());
@@ -389,6 +461,37 @@ async fn fetch_live(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A blank access token beside a future `expires_at` is a file the CLI
+    /// never writes, but trusting the timestamp sent `Authorization: Bearer `
+    /// and turned a logged-out state into an opaque 401 (#382).
+    #[test]
+    fn a_blank_access_token_is_refreshed_rather_than_sent() {
+        let now = chrono::Utc::now();
+        let creds = |access: &str, expires_at: i64| crate::kimi::oauth::Credentials {
+            access_token: access.to_string(),
+            refresh_token: "rt".to_string(),
+            expires_at,
+            expires_in: 900,
+            scope: String::new(),
+            token_type: "Bearer".to_string(),
+            extra: serde_json::Map::new(),
+        };
+        let live = now.timestamp() + 3_600;
+        let expired = now.timestamp() - 3_600;
+
+        // The normal case is untouched: a live token is returned as-is.
+        assert_eq!(
+            usable_access_token(&creds("at", live), now).as_deref(),
+            Some("at")
+        );
+        // Blank, or whitespace-only, with a future expiry: refresh instead.
+        assert_eq!(usable_access_token(&creds("", live), now), None);
+        assert_eq!(usable_access_token(&creds("   ", live), now), None);
+        // And an expired token still refreshes, blank or not.
+        assert_eq!(usable_access_token(&creds("at", expired), now), None);
+        assert_eq!(usable_access_token(&creds("", expired), now), None);
+    }
     use tempfile::TempDir;
 
     fn cache_fixture() -> (TempDir, Cache) {
@@ -1001,6 +1104,92 @@ mod tests {
         assert!(message.contains("log in again"), "{message}");
     }
 
+    /// A rate limit or an outage at the token endpoint is not a rejected login:
+    /// it keeps its HTTP status, never asks to log in again, and a 429 arms the
+    /// backoff like one from the usage call.
+    #[tokio::test]
+    async fn a_rate_limited_or_failing_refresh_keeps_its_http_status() {
+        for status in [408u16, 429, 503] {
+            let mut server = mockito::Server::new_async().await;
+            let token = server
+                .mock("POST", "/api/oauth/token")
+                .with_status(status.into())
+                .with_body(if status == 429 {
+                    "x".repeat(crate::vendor::MAX_BODY_BYTES + 1)
+                } else {
+                    "private upstream text".into()
+                })
+                .expect(1)
+                .create_async()
+                .await;
+
+            let (td, cache) = cache_fixture();
+            let (_home, auth) = kimi_code_home(&td, -60);
+            let err = fetch_snapshot_at(
+                &reqwest::Client::new(),
+                &Auth::KimiCode(auth),
+                &cache,
+                &test_endpoints(&server.url()),
+                Duration::ZERO,
+                now(),
+            )
+            .await
+            .unwrap_err();
+
+            let expected = format!("Kimi Code CLI token endpoint returned HTTP {status}");
+            match &err {
+                AppError::Http { status: got, body } => {
+                    assert_eq!(*got, status);
+                    assert_eq!(*body, expected);
+                }
+                other => panic!("expected Http, got {other:?}"),
+            }
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(status));
+            assert_eq!(cache.backoff_remaining().is_some(), status == 429);
+            token.assert_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_legacy_label_cannot_bypass_the_token_cooldown() {
+        let mut server = mockito::Server::new_async().await;
+        let token = server
+            .mock("POST", "/api/oauth/token")
+            .with_status(429)
+            .expect(1)
+            .create_async()
+            .await;
+        let (td, cache) = cache_fixture();
+        let (_home, auth) = kimi_code_home(&td, -60);
+        let auth = Auth::KimiCode(auth);
+        let client = reqwest::Client::new();
+        let endpoints = test_endpoints(&server.url());
+        let ttl = Duration::from_secs(60);
+        cache
+            .write_payload(sample_seed().to_string().as_bytes())
+            .unwrap();
+
+        for _ in 0..2 {
+            let out = fetch_snapshot_at(&client, &auth, &cache, &endpoints, ttl, now())
+                .await
+                .unwrap();
+            assert!(out.stale);
+            assert_eq!(out.snapshot.weekly_used, 30);
+            assert_eq!(out.last_error.as_ref().map(|(code, _)| *code), Some(429));
+        }
+        // A damaged reading is not served, but it must not trigger another call.
+        std::fs::write(cache.payload_path(), b"not JSON").unwrap();
+        let error = fetch_snapshot_at(&client, &auth, &cache, &endpoints, ttl, now())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppError::Http { status: 429, ref body }
+            if body.starts_with("rate limited; next attempt in ")),
+            "{error}"
+        );
+        token.assert_async().await;
+    }
+
     #[tokio::test]
     async fn a_logged_out_cli_falls_back_to_cache_with_a_credential_warning() {
         let (td, cache) = cache_fixture();
@@ -1194,5 +1383,77 @@ mod tests {
             PathBuf::from("/elsewhere/kimi-code.json")
         );
         assert_eq!(auth.lock_target, oauth::lock_target_in(home));
+    }
+
+    fn monthly_shape_snap() -> KimiSnapshot {
+        KimiSnapshot {
+            plan: Some("Allegretto".into()),
+            weekly_limit: 0,
+            weekly_used: 0,
+            weekly_remaining: 0,
+            weekly_reset_at: None,
+            has_weekly: false,
+            monthly_pct: Some(42),
+            monthly_reset_at: Some(
+                DateTime::parse_from_rfc3339("2026-10-16T00:00:00Z")
+                    .unwrap()
+                    .into(),
+            ),
+            window_limit: 100,
+            window_used: 15,
+            window_remaining: 85,
+            window_reset_at: Some(
+                DateTime::parse_from_rfc3339("2026-09-16T20:11:32Z")
+                    .unwrap()
+                    .into(),
+            ),
+        }
+    }
+
+    #[test]
+    fn a_monthly_shape_snapshot_survives_the_cache_round_trip() {
+        let bytes = serde_json::to_vec(&snap_to_json(&monthly_shape_snap())).unwrap();
+        let snap = parse_cache(&bytes).unwrap();
+        assert!(!snap.has_weekly);
+        assert_eq!(snap.monthly_pct, Some(42));
+        assert_eq!(
+            snap.monthly_reset_at.map(|dt| dt.to_rfc3339()),
+            Some("2026-10-16T00:00:00+00:00".to_string())
+        );
+        assert_eq!(snap.weekly_used, 0);
+        assert_eq!(snap.window_used, 15);
+        assert_eq!(snap, monthly_shape_snap());
+    }
+
+    #[test]
+    fn a_legacy_cache_without_the_new_keys_still_parses() {
+        // sample_seed predates the monthly shape: no has_weekly/monthly keys.
+        let bytes = sample_seed().to_string();
+        let snap = parse_cache(bytes.as_bytes()).unwrap();
+        assert!(snap.has_weekly);
+        assert_eq!(snap.monthly_pct, None);
+        assert_eq!(snap.monthly_reset_at, None);
+        assert_eq!(snap.weekly_used, 30);
+    }
+
+    #[test]
+    fn a_cache_with_weekly_counters_on_a_monthly_shape_is_rejected() {
+        let mut v = sample_seed();
+        v["has_weekly"] = serde_json::json!(false);
+        let err = parse_cache(v.to_string().as_bytes()).unwrap_err();
+        assert!(err.to_string().contains("monthly-shape"), "{err}");
+    }
+
+    #[test]
+    fn a_cache_with_an_out_of_range_monthly_pct_is_rejected() {
+        for bad in [150, -1] {
+            let mut v: serde_json::Value = serde_json::from_slice(
+                &serde_json::to_vec(&snap_to_json(&monthly_shape_snap())).unwrap(),
+            )
+            .unwrap();
+            v["monthly_pct"] = serde_json::json!(bad);
+            let err = parse_cache(v.to_string().as_bytes()).unwrap_err();
+            assert!(err.to_string().contains("monthly_pct"), "{bad}: {err}");
+        }
     }
 }

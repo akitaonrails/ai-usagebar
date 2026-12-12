@@ -12,6 +12,7 @@ switch the active login used by Claude Desktop and the `claude` CLI.
 | Accounts already organized by `CLAUDE_CONFIG_DIR` | Set `[anthropic] accounts_dir`. |
 | Separate Waybar modules backed by files you already manage | Use `--creds-path` and `--cache-dir`. |
 | Switch Claude Desktop or the CLI on macOS | Use `ai-usagebar account switch`. |
+| Several Claude Desktop apps side by side on macOS | Use `ai-usagebar account merge-history`. |
 
 ## Add a named account
 
@@ -206,12 +207,177 @@ that behavior.
 
 The CLI has one default credential slot. A switch first saves the outgoing
 credential under its account, then moves the target credential into the
-default slot. ai-usagebar reads an active account from that default slot, so a
-rotating refresh token is never live in two places.
+default slot and empties the target's own slot. ai-usagebar reads an active
+account from that default slot while its own slot is empty, which is exactly
+what the switch leaves behind, so a rotating refresh token is never live in
+two places.
+
+The active login is matched by its account and its organization. One person
+signed into two organizations, such as a personal plan and a team seat, has
+two logins, so each can be its own label and a switch moves each credential to
+its own slot.
+
+A `CLAUDE_CONFIG_DIR` layout is the other case. There every directory keeps its
+own live login, and two of them can hold the *same* account, which is what the
+active-account marker records. An account whose own slot still holds a
+credential (its credentials file, or on macOS its
+`Claude Code-credentials-<hash>` Keychain item) is therefore read from there,
+not from the default slot. Otherwise a perfectly good account reports a re-auth
+prompt, or another account's quota, from a slot its owner never signs into. If
+macOS cannot read that Keychain item because it is locked or access is denied,
+the account reports the Keychain error instead of falling back. A failed switch
+normally rolls itself back. If that rollback is itself incomplete (the error
+ends with `automatic rollback was incomplete: ...`), the account's own Keychain
+item can be left next to its copy in the default slot. While the active-account
+marker still names that account, ai-usagebar reads its own item, not the
+default slot, until a later switch completes.
 
 If the current CLI login is not managed by ai-usagebar, the switch stops before
 discarding it. `--force` overrides that safeguard and removes the unmanaged
 login.
+
+### Adopt the login you already use
+
+The account you signed into first usually lives only in the default slot. Rather
+than signing it in again (which mints a second, independent grant for the same
+account), register it as it is:
+
+```bash
+ai-usagebar account add main --adopt-current
+```
+
+This writes only the identity marker in the new account's directory. The
+credential stays in the default slot, and the first switch away from `main`
+saves it into `main`'s own slot like any other outgoing login. With every
+account named, `[anthropic] show_default_account = false` drops the extra
+unnamed tab. To keep it and name it instead, set `[anthropic] default_label =
+"home"`: the unnamed account then reads `Claude · home` in the TUI and in
+`usage --json` (`display_name`, read by GNOME, KDE, Omarchy and the tray
+popovers). Plain `ai-usagebar usage` keeps the machine `name` (`anthropic`),
+and the macOS menu bar does not apply it yet. It is display only, a single
+line, and must not equal an `[[anthropic.accounts]]` label.
+
+### Switch Codex
+
+Codex works the same way. The Codex CLI, the Codex desktop app and the IDE
+extension all read `~/.codex/auth.json`, so one switch moves all three:
+
+```bash
+ai-usagebar account add main --codex --adopt-current  # the login ~/.codex already has
+ai-usagebar account add work --codex                  # CODEX_HOME=~/.codex-work codex login
+ai-usagebar account switch work --codex
+```
+
+The switch saves the outgoing login back into its account's `auth.json`, moves
+the target's file into `~/.codex/auth.json`, and records each account's ChatGPT
+account id in a marker next to its file (`.auth.json.ai-usagebar-account.json`,
+no token), so an account whose file was moved away is still recognized. Reads
+for the active account follow it into `~/.codex/auth.json`.
+
+Before writing anything it checks the layout, and refuses when two accounts
+share a credential file, an account points at `~/.codex/auth.json` itself, a
+credential path is a symlink, two accounts are the same ChatGPT account, the
+active account also kept its own copy, or `[openai] codex_auth_path` points
+somewhere the Codex CLI does not read. The directories involved stay locked for
+the whole move, and ai-usagebar's own token refresh takes the same lock, so the
+two never interleave. If a step fails, every file it can put back is restored,
+and any it could not is named in the error.
+
+Codex itself is outside that lock. An open session keeps its account in memory
+until it restarts; before refreshing it reloads `auth.json` and skips the
+refresh when the account changed, but a refresh already in flight at the moment
+of the switch could still write the old account's tokens back. Restart open
+Codex sessions after switching.
+
+### Switch from the macOS menu bar
+
+With named accounts configured, each account's card in the `ai-usagebar-tray`
+popover shows a switch control beside Customize and Reset. The active login has
+a filled star; any other account has an outline star that runs the same
+`ai-usagebar account switch` (with `--codex` for a Codex card). A Claude switch
+quits and reopens Claude Desktop when that account also has a Desktop profile.
+The star spins while the switch runs, and a failed switch turns it red with
+the reason in its tooltip.
+
+A card for an account that exists **only** in the Desktop app (saved with
+`ai-usagebar account add <label> --desktop`) carries the star too; it runs
+`account switch --desktop`, which quits Claude.app, moves the local history
+to that account, and reopens the app. Because the app restarts, arming the
+switch takes a second click.
+
+### Side-by-side profiles
+
+Claude Desktop can be launched against an alternative profile with
+`--user-data-dir`, which is how several accounts can run at once as separate
+apps. Each such profile has its own history, so by default those windows do not
+see each other's conversations.
+
+```bash
+ai-usagebar account merge-history --data-dir <DIR>
+ai-usagebar account merge-history --data-dir <DIR> --dry-run
+ai-usagebar account merge-history --data-dir <DIR> --from <DIR> --from <DIR>
+```
+
+`--from` names the profiles to read history from, defaulting to every other
+profile on the machine: the default one, plus any sibling directory of
+`--data-dir`. Sources are opened read-only and need not be idle. Run it just
+before the app starts.
+
+`account switch` is not usable here: it requires a saved profile per label and
+installs that label's stored token over the profile's live login, and it quits
+and relaunches Claude Desktop by *application name*, which is ambiguous once
+several app bundles answer to the same name. `merge-history` swaps no
+credential and never controls the app.
+
+The merge is additive. No deletion sweep runs, so a run with nobody at the
+keyboard cannot remove anything — conflicting items are reported and kept. The
+target profile must not be running, detected from the process's own
+`--user-data-dir` argument rather than the app name, and the default profile is
+refused as a target (`account switch` owns it). Re-running is a no-op: an index
+is copied only when the destination is absent or older.
+
+Each relocated profile keeps its own sync ledger, in a
+`<profile>-ai-usagebar/` directory beside it. That is deliberate rather than
+incidental: the ledger records what each account held after the last merge, and
+deletion candidates are the difference against it, so two profiles sharing one
+ledger would each overwrite it with their own narrower view and items merely
+absent from one profile would later read as intentional deletions.
+
+**This deliberately crosses accounts.** Afterwards the window signed into one
+account lists conversations and routines started under the others, because the
+point is that every profile opens on the union. Do not use it across accounts
+that must stay visually separate.
+
+### Preparing an inactive Desktop account (macOS)
+
+Optionally configure the absolute path to your official Claude Code executable
+or trusted proxy/firewall wrapper:
+
+```toml
+[anthropic]
+desktop_prepare_binary = "~/.local/bin/claude"
+```
+
+An inactive Desktop card then shows **Prepare**. A click checks live usage
+first. A running window is **Ready** without another message; an exhausted
+session or weekly limit blocks preparation, and so does an account with no
+five-hour limit (a verified Ultra account), which has no window to start.
+Otherwise, it runs one short
+Haiku turn with that profile's OAuth access token in an isolated temporary
+home. Tools, MCP, customizations and history persistence are disabled. The
+temporary directory is deleted afterward. No project context or existing
+conversation is loaded, and the Desktop app is neither switched nor restarted.
+The server's returned reset time confirms readiness; a successful CLI exit
+alone does not. This consumes a little session/weekly allowance and does not
+increase either limit. There are no automatic preparation requests.
+
+The action is disabled by default and never searches `PATH` for a binary.
+It needs a recent official CLI supporting `--safe-mode` and
+`--no-session-persistence`. Transport environment variables are preserved;
+use a trusted wrapper when the CLI must stay on a particular protected proxy.
+API keys and alternate API endpoints are not inherited. A timeout or uncertain
+result asks you to refresh usage before retrying, since the turn may have
+completed. Preparation and switching are mutually exclusive while running.
 
 ### Storage and history conflicts
 

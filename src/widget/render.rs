@@ -15,12 +15,26 @@ use crate::pacing;
 use crate::pango::{self, color_span, escape, severity_for};
 use crate::theme::Theme;
 use crate::tooltip::{self, Line};
-use crate::usage::{ExtraUsage, anthropic_severity};
+use crate::usage::{AnthropicSnapshot, ExtraUsage, anthropic_severity};
 use crate::vendor::VendorId;
 use crate::waybar::{Class, WaybarOutput};
 
 /// Default format string when `--format` is omitted (claudebar:55).
 pub const DEFAULT_FORMAT: &str = "{session_pct}% · {session_reset}";
+/// Default format for an account with no five-hour window: the weekly window
+/// takes the bar, as it does for a Codex account without one.
+pub const WEEKLY_ONLY_FORMAT: &str = "{weekly_pct}% · {weekly_reset}";
+
+/// The bar text used when `--format` is omitted. [`DEFAULT_FORMAT`] reads the
+/// session placeholders, which are empty when the account has no five-hour
+/// window, so such an account gets [`WEEKLY_ONLY_FORMAT`] instead of `% · `.
+pub fn default_format(snap: &AnthropicSnapshot) -> &'static str {
+    if snap.session.is_some() {
+        DEFAULT_FORMAT
+    } else {
+        WEEKLY_ONLY_FORMAT
+    }
+}
 
 /// All inputs needed to render the widget — packaged so tests can construct
 /// it without any I/O.
@@ -34,6 +48,9 @@ pub struct RenderInput<'a> {
     pub format_pace_color: bool,
     pub tooltip_pace_pts: bool,
     pub now: DateTime<Utc>,
+    /// What this account's live Claude Code sessions are doing, for the
+    /// tooltip (#356). `None`, or nothing working or waiting, = no line.
+    pub claude_sessions: Option<&'a crate::context::activity::SessionActivity>,
 }
 
 /// Compose the full Waybar output for an Anthropic snapshot.
@@ -99,13 +116,16 @@ fn build_placeholders(input: &RenderInput) -> HashMap<&'static str, String> {
     let snap = &input.outcome.snapshot;
     let theme = input.theme;
 
-    let session = pacing::calc(
-        snap.session.utilization_pct,
-        snap.session.resets_at,
-        input.now,
-        snap.session.window_duration,
-        input.pace_tolerance,
-    );
+    let session_window = snap.session.as_ref();
+    let session = session_window.map(|w| {
+        pacing::calc(
+            w.utilization_pct,
+            w.resets_at,
+            input.now,
+            w.window_duration,
+            input.pace_tolerance,
+        )
+    });
     let weekly = pacing::calc(
         snap.weekly.utilization_pct,
         snap.weekly.resets_at,
@@ -124,7 +144,8 @@ fn build_placeholders(input: &RenderInput) -> HashMap<&'static str, String> {
         )
     });
 
-    let session_color = pango::severity_color(severity_for(snap.session.utilization_pct), theme);
+    let session_color =
+        session_window.map(|w| pango::severity_color(severity_for(w.utilization_pct), theme));
     let weekly_color = pango::severity_color(severity_for(snap.weekly.utilization_pct), theme);
     let sonnet_color =
         sonnet_window.map(|w| pango::severity_color(severity_for(w.utilization_pct), theme));
@@ -133,7 +154,11 @@ fn build_placeholders(input: &RenderInput) -> HashMap<&'static str, String> {
         .as_ref()
         .map(|e| pango::severity_color(severity_for(e.percent()), theme));
 
-    let session_bar = pango::progress_bar(snap.session.utilization_pct, session_color, theme, None);
+    let session_bar = if let (Some(w), Some(c)) = (session_window, session_color) {
+        pango::progress_bar(w.utilization_pct, c, theme, None)
+    } else {
+        String::new()
+    };
     let weekly_bar = pango::progress_bar(snap.weekly.utilization_pct, weekly_color, theme, None);
     let sonnet_bar = if let (Some(w), Some(c)) = (sonnet_window, sonnet_color) {
         pango::progress_bar(w.utilization_pct, c, theme, None)
@@ -173,12 +198,27 @@ fn build_placeholders(input: &RenderInput) -> HashMap<&'static str, String> {
         ("icon", "󰚩".to_string()),
         ("vendor_short", VendorId::Anthropic.short_name().to_string()),
         ("plan", snap.plan.clone()),
-        ("session_pct", snap.session.utilization_pct.to_string()),
+        // No five-hour window: the whole session family is empty, the
+        // missing-placeholder convention the native frontends hide a row on.
+        (
+            "session_pct",
+            session_window
+                .map(|w| w.utilization_pct.to_string())
+                .unwrap_or_default(),
+        ),
         (
             "session_reset",
-            countdown::format(snap.session.resets_at, input.now),
+            session_window
+                .map(|w| countdown::format(w.resets_at, input.now))
+                .unwrap_or_default(),
         ),
-        ("session_elapsed", session.elapsed_pct.to_string()),
+        (
+            "session_elapsed",
+            session
+                .as_ref()
+                .map(|s| s.elapsed_pct.to_string())
+                .unwrap_or_default(),
+        ),
         ("session_bar", session_bar.clone()),
         ("weekly_pct", snap.weekly.utilization_pct.to_string()),
         (
@@ -257,33 +297,62 @@ fn build_placeholders(input: &RenderInput) -> HashMap<&'static str, String> {
                 .unwrap_or_else(|| "0".into()),
         ),
         ("extra_bar", extra_bar),
+        ("resets_available", snap.reset_credits.available.to_string()),
+        ("resets", crate::format::reset_credits(&snap.reset_credits)),
     ]);
 
-    insert_pace(&mut v, "session", &session, input.format_pace_color, theme);
-    insert_pace(&mut v, "weekly", &weekly, input.format_pace_color, theme);
+    insert_pace(
+        &mut v,
+        "session",
+        session.as_ref(),
+        input.format_pace_color,
+        theme,
+    );
+    insert_pace(
+        &mut v,
+        "weekly",
+        Some(&weekly),
+        input.format_pace_color,
+        theme,
+    );
     if let Some(sp) = sonnet.as_ref() {
-        insert_pace(&mut v, "sonnet", sp, input.format_pace_color, theme);
+        insert_pace(&mut v, "sonnet", Some(sp), input.format_pace_color, theme);
     } else {
         // Empty placeholders so `{sonnet_pace}` etc. don't render the literal
         // brace text when sonnet is absent.
         insert_pace(
             &mut v,
             "sonnet",
-            &pacing::Pacing::neutral(),
+            Some(&pacing::Pacing::neutral()),
             input.format_pace_color,
             theme,
         );
     }
+    // Both sinks fed by this map (bar text and --tooltip-format) are Pango
+    // markup. The plan label comes from the credentials file and the scoped
+    // model name from the API, so escape them at the projection boundary.
+    // The default tooltip escapes the raw snapshot.
+    for key in ["plan", "scoped_model"] {
+        if let Some(value) = v.get_mut(key) {
+            *value = escape(value);
+        }
+    }
     v
 }
 
+/// `None` is a window the account does not have: its whole pace family
+/// expands to empty strings, like the rest of its placeholders. "On track"
+/// would describe a window that is not there.
 fn insert_pace(
     map: &mut HashMap<&'static str, String>,
     prefix: &'static str,
-    p: &pacing::Pacing,
+    p: Option<&pacing::Pacing>,
     pace_color: bool,
     theme: &Theme,
 ) {
+    let neutral = pacing::Pacing::neutral();
+    let present = p.is_some();
+    let p = p.unwrap_or(&neutral);
     let pace_glyph = p.ratio_pace.glyph();
     let indicator_glyph = p.point_pace.glyph();
     let delta = p.delta.to_string();
@@ -292,7 +361,9 @@ fn insert_pace(
     let pts = &p.point_label;
 
     let wrap = |s: &str| -> String {
-        if pace_color {
+        if !present {
+            String::new()
+        } else if pace_color {
             let sev = pacing::pace_severity(p.delta);
             let color = pango::severity_color(sev, theme);
             color_span(color, s)
@@ -341,16 +412,8 @@ fn render_default_tooltip(input: &RenderInput) -> String {
     let dim = &theme.dim;
     let fg = &theme.fg;
 
-    let session_color = pango::severity_color(severity_for(snap.session.utilization_pct), theme);
     let weekly_color = pango::severity_color(severity_for(snap.weekly.utilization_pct), theme);
 
-    let session_pacing = pacing::calc(
-        snap.session.utilization_pct,
-        snap.session.resets_at,
-        input.now,
-        snap.session.window_duration,
-        input.pace_tolerance,
-    );
     let weekly_pacing = pacing::calc(
         snap.weekly.utilization_pct,
         snap.weekly.resets_at,
@@ -359,16 +422,6 @@ fn render_default_tooltip(input: &RenderInput) -> String {
         input.pace_tolerance,
     );
 
-    let session_bar = if input.tooltip_pace_pts {
-        pango::progress_bar(
-            snap.session.utilization_pct,
-            session_color,
-            theme,
-            Some(session_pacing.elapsed_pct),
-        )
-    } else {
-        pango::progress_bar(snap.session.utilization_pct, session_color, theme, None)
-    };
     let weekly_bar = if input.tooltip_pace_pts {
         pango::progress_bar(
             snap.weekly.utilization_pct,
@@ -380,7 +433,6 @@ fn render_default_tooltip(input: &RenderInput) -> String {
         pango::progress_bar(snap.weekly.utilization_pct, weekly_color, theme, None)
     };
 
-    let session_pace_glyph = pick_pace_glyph(input.tooltip_pace_pts, &session_pacing);
     let weekly_pace_glyph = pick_pace_glyph(input.tooltip_pace_pts, &weekly_pacing);
 
     let mut lines: Vec<Line> = Vec::new();
@@ -392,21 +444,45 @@ fn render_default_tooltip(input: &RenderInput) -> String {
     lines.push(Line::Sep);
     lines.push(Line::Body("".into()));
 
-    lines.push(Line::Body(format!(
-        " <span foreground='{fg}'>  󰔟  Session</span>"
-    )));
-    lines.push(Line::Body(format!(
-        "   {bar}  <span font_weight='bold' foreground='{color}'>{pct}% {glyph}</span>",
-        bar = session_bar,
-        color = session_color,
-        pct = snap.session.utilization_pct,
-        glyph = session_pace_glyph
-    )));
-    lines.push(Line::Body(format!(
-        " <span foreground='{dim}'>  ⏱  Resets in {cd}</span>",
-        cd = escape(&countdown::format(snap.session.resets_at, input.now))
-    )));
-    lines.push(Line::Body("".into()));
+    // An account with no five-hour limit has no Session block at all: an
+    // empty bar would claim a window that does not exist.
+    if let Some(session) = snap.session.as_ref() {
+        let session_color = pango::severity_color(severity_for(session.utilization_pct), theme);
+        let session_pacing = pacing::calc(
+            session.utilization_pct,
+            session.resets_at,
+            input.now,
+            session.window_duration,
+            input.pace_tolerance,
+        );
+        let session_bar = if input.tooltip_pace_pts {
+            pango::progress_bar(
+                session.utilization_pct,
+                session_color,
+                theme,
+                Some(session_pacing.elapsed_pct),
+            )
+        } else {
+            pango::progress_bar(session.utilization_pct, session_color, theme, None)
+        };
+        let session_pace_glyph = pick_pace_glyph(input.tooltip_pace_pts, &session_pacing);
+
+        lines.push(Line::Body(format!(
+            " <span foreground='{fg}'>  󰔟  Session</span>"
+        )));
+        lines.push(Line::Body(format!(
+            "   {bar}  <span font_weight='bold' foreground='{color}'>{pct}% {glyph}</span>",
+            bar = session_bar,
+            color = session_color,
+            pct = session.utilization_pct,
+            glyph = session_pace_glyph
+        )));
+        lines.push(Line::Body(format!(
+            " <span foreground='{dim}'>  ⏱  Resets in {cd}</span>",
+            cd = escape(&countdown::format(session.resets_at, input.now))
+        )));
+        lines.push(Line::Body("".into()));
+    }
 
     lines.push(Line::Body(format!(
         " <span foreground='{fg}'>  󰃰  Weekly</span>"
@@ -520,6 +596,81 @@ fn render_default_tooltip(input: &RenderInput) -> String {
             " <span foreground='{dim}'>  󰀓  Limit: {lim}</span>",
             lim = escape(&lim)
         )));
+        if let Some(note) = extra.status_note() {
+            lines.push(Line::Body(format!(
+                " <span foreground='{dim}'>  Status: {note}</span>",
+                note = escape(note)
+            )));
+        }
+    }
+
+    if let Some(cloud) = snap.cloud_credits.as_ref() {
+        // The same figures as the panel's "Cloud session credits" metric,
+        // in the tooltip's one-line style: what is left of what, when it
+        // expires, and whether the grant is locked. Everything here came
+        // off the wire (or is a constant), and the whole line still goes
+        // through `escape` at the sink.
+        let mut detail = format!(
+            "{} left of {}",
+            crate::format::usd(cloud.remaining.0 as f64 / 100.0),
+            crate::format::usd(cloud.limit.0 as f64 / 100.0)
+        );
+        if let Some(when) = cloud.expires_at {
+            detail.push_str(" · expires ");
+            detail.push_str(&crate::format::local_date_hm(when));
+        }
+        if cloud.locked {
+            detail.push_str(" · locked");
+        }
+        lines.push(Line::Body("".into()));
+        lines.push(Line::Sep);
+        lines.push(Line::Body(format!(
+            " <span foreground='{fg}'>  󰀓  Cloud session credits</span>"
+        )));
+        lines.push(Line::Body(format!(
+            " <span foreground='{dim}'>  {detail}</span>",
+            detail = escape(&detail)
+        )));
+    }
+
+    if let Some(usage) = snap.usage_credits.as_ref() {
+        lines.push(Line::Body("".into()));
+        lines.push(Line::Sep);
+        lines.push(Line::Body(format!(
+            " <span foreground='{fg}'>  󰀓  Usage credits</span>"
+        )));
+        // The currency code is response text, so the line is escaped at the
+        // sink like every other line here.
+        lines.push(Line::Body(format!(
+            " <span foreground='{dim}'>  balance: {balance}</span>",
+            balance = escape(&crate::usage::fmt_minor(
+                usage.balance.0,
+                usage.decimal_places,
+                usage.currency.as_deref(),
+            ))
+        )));
+        // `None` means "not reported": the row is absent, never an invented
+        // "off".
+        if let Some(auto_reload) = usage.auto_reload {
+            lines.push(Line::Body(format!(
+                " <span foreground='{dim}'>  auto-reload: {state}</span>",
+                state = if auto_reload { "on" } else { "off" }
+            )));
+        }
+    }
+
+    if snap.reset_credits.available > 0 {
+        lines.push(Line::Body("".into()));
+        lines.push(Line::Sep);
+        lines.push(Line::Body(format!(
+            " <span foreground='{fg}'>  󰁯  Reset credits</span>"
+        )));
+        for line in crate::format::reset_credit_lines(&snap.reset_credits, input.now) {
+            lines.push(Line::Body(format!(
+                " <span foreground='{dim}'>     {}</span>",
+                escape(&line)
+            )));
+        }
     }
 
     if let Some((code, msg)) = input.outcome.last_error.as_ref()
@@ -540,6 +691,13 @@ fn render_default_tooltip(input: &RenderInput) -> String {
                 "     <span foreground='{dim}'>{wrapped}</span>"
             )));
         }
+    }
+
+    if let Some(text) = input.claude_sessions.and_then(|s| s.summary()) {
+        lines.push(Line::Body("".into()));
+        lines.push(Line::Body(format!(
+            " <span foreground='{dim}'>  {text}</span>"
+        )));
     }
 
     let updated = updated_at_hm(input.now, input.outcome.cache_age);
@@ -586,7 +744,9 @@ fn wrap_words(s: &str, width: usize) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::anthropic::fetch::FetchOutcome;
-    use crate::usage::{AnthropicSnapshot, Cents, ExtraUsage, UsageWindow};
+    use crate::usage::{
+        AnthropicSnapshot, Cents, CloudCredits, ExtraUsage, UsageCredits, UsageWindow,
+    };
     use chrono::TimeZone;
 
     fn now() -> DateTime<Utc> {
@@ -611,7 +771,7 @@ mod tests {
         };
         let snap = AnthropicSnapshot {
             plan: "Max 5x".into(),
-            session,
+            session: Some(session),
             weekly,
             sonnet: Some(sonnet),
             scoped: vec![],
@@ -620,7 +780,11 @@ mod tests {
                 spent: Cents(250),
                 currency: None,
                 decimal_places: Some(2),
+                status: crate::usage::ExtraUsageStatus::Active,
             }),
+            reset_credits: Default::default(),
+            cloud_credits: None,
+            usage_credits: None,
         };
         FetchOutcome {
             snapshot: snap,
@@ -632,6 +796,7 @@ mod tests {
 
     fn input<'a>(outcome: &'a FetchOutcome, theme: &'a Theme) -> RenderInput<'a> {
         RenderInput {
+            claude_sessions: None,
             outcome,
             theme,
             format: DEFAULT_FORMAT,
@@ -673,7 +838,7 @@ mod tests {
     #[test]
     fn extra_usage_placeholders_and_tooltip_use_the_blocks_currency() {
         // Non-vacuous currency pin: with BRL in the snapshot, formatting
-        // through fmt_dollars again ("$141.57") must fail this test — that is
+        // with a bare `$` again ("$141.57") must fail this test — that is
         // the wrong-currency claim the wiring exists to prevent.
         let mut oc = sample_outcome();
         if let Some(e) = oc.snapshot.extra.as_mut() {
@@ -694,6 +859,20 @@ mod tests {
             out2.tooltip.contains("R$141.57"),
             "tooltip must carry the block's currency"
         );
+    }
+
+    #[test]
+    fn provider_disabled_extra_usage_explains_why_it_stopped() {
+        let mut oc = sample_outcome();
+        oc.snapshot.extra.as_mut().unwrap().status = crate::usage::ExtraUsageStatus::OutOfCredits;
+        let theme = Theme::default();
+        let out = render_anthropic(&input(&oc, &theme));
+        assert!(
+            out.tooltip.contains("Status: out of credits"),
+            "{}",
+            out.tooltip
+        );
+        assert!(out.tooltip.contains("$2.50"), "{}", out.tooltip);
     }
 
     #[test]
@@ -779,6 +958,111 @@ mod tests {
     }
 
     #[test]
+    fn plan_and_scoped_model_are_pango_escaped_in_custom_formats() {
+        // The plan label comes from the credentials file and the scoped model
+        // name from the API's `limits[].scope.model.display_name`; both feed
+        // the bar text and a custom --tooltip-format, which are Pango markup.
+        let mut oc = sample_outcome();
+        oc.snapshot.plan = "Max <5x> & Team".into();
+        oc.snapshot.scoped = vec![crate::usage::ScopedWindow {
+            label: "Fable & <Opus>".into(),
+            window: UsageWindow {
+                utilization_pct: 84,
+                resets_at: Some(now() + chrono::Duration::days(5)),
+                window_duration: chrono::Duration::days(7),
+            },
+        }];
+        let theme = Theme::default();
+        let mut inp = input(&oc, &theme);
+        inp.format = "{plan} · {scoped_model}";
+        inp.tooltip_format = Some("{plan} · {scoped_model}");
+        let out = render_anthropic(&inp);
+        let escaped = "Max &lt;5x&gt; &amp; Team · Fable &amp; &lt;Opus&gt;";
+        assert!(out.text.contains(escaped), "{}", out.text);
+        assert!(!out.text.contains("<5x>"), "{}", out.text);
+        assert_eq!(out.tooltip, escaped);
+    }
+
+    #[test]
+    fn tooltip_lists_cloud_session_and_usage_credits() {
+        let mut oc = sample_outcome();
+        oc.snapshot.cloud_credits = Some(CloudCredits {
+            limit: Cents(25000),
+            remaining: Cents(25000),
+            expires_at: Some(now() + chrono::Duration::days(10)),
+            locked: false,
+        });
+        oc.snapshot.usage_credits = Some(UsageCredits {
+            balance: Cents(1500),
+            decimal_places: 2,
+            currency: Some("USD".into()),
+            auto_reload: Some(true),
+        });
+        let theme = Theme::default();
+        let out = render_anthropic(&input(&oc, &theme));
+        let t = &out.tooltip;
+        assert!(t.contains("Cloud session credits"), "{}", t);
+        assert!(
+            t.contains("$250.00 left of $250.00 · expires "),
+            "cloud line: {}",
+            t
+        );
+        assert!(t.contains("Usage credits"), "{}", t);
+        assert!(t.contains("balance: $15.00"), "{}", t);
+        assert!(t.contains("auto-reload: on"), "{}", t);
+        // The blocks sit after the Extra usage section and before the
+        // footer — the tooltip lists them under the account, in order.
+        let extra_at = t.find("Extra usage").unwrap();
+        let cloud_at = t.find("Cloud session credits").unwrap();
+        let usage_at = t.find("Usage credits").unwrap();
+        let updated_at = t.find("Updated").unwrap();
+        assert!(
+            extra_at < cloud_at && cloud_at < usage_at && usage_at < updated_at,
+            "{}",
+            t
+        );
+
+        // And a balance the response does not report stays out of the
+        // tooltip: no row, never a $0.00.
+        let quiet = sample_outcome();
+        let out = render_anthropic(&input(&quiet, &theme));
+        assert!(
+            !out.tooltip.contains("Cloud session credits"),
+            "{}",
+            out.tooltip
+        );
+        assert!(!out.tooltip.contains("Usage credits"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("balance: $0.00"), "{}", out.tooltip);
+    }
+
+    #[test]
+    fn tooltip_lock_line_escapes_a_hostile_locked_reason() {
+        // The `locked_reason` text is untrusted: it never leaves the parser
+        // as text — only the boolean lock does — so the tooltip shows the
+        // lock and not a single raw `<` from the reason.
+        let raw = r#"{
+            "five_hour": {"utilization": 12},
+            "seven_day": {"utilization": 34},
+            "iguana_necktie": {"resets_at": "2026-11-05T07:59:00Z",
+                               "limit_dollars": 250, "remaining_dollars": 250,
+                               "locked_reason": "<b>org_migrating</b>"}
+        }"#;
+        let resp: crate::anthropic::types::UsageResponse = serde_json::from_str(raw).unwrap();
+        let mut oc = sample_outcome();
+        oc.snapshot = resp.into_snapshot("Max 5x".into());
+        let theme = Theme::default();
+        let out = render_anthropic(&input(&oc, &theme));
+        assert!(
+            out.tooltip.contains("Cloud session credits"),
+            "{}",
+            out.tooltip
+        );
+        assert!(out.tooltip.contains("locked"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("<b>"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("org_migrating"), "{}", out.tooltip);
+    }
+
+    #[test]
     fn default_tooltip_contains_all_sections() {
         let oc = sample_outcome();
         let theme = Theme::default();
@@ -807,6 +1091,41 @@ mod tests {
         // Still contains the basics.
         assert!(out.tooltip.contains("Session"));
         assert!(out.tooltip.contains("Weekly"));
+    }
+
+    #[test]
+    fn tooltip_reports_banked_resets_and_stays_silent_without_them() {
+        let theme = Theme::default();
+        let mut oc = sample_outcome();
+
+        // The overwhelmingly common case: no grant, and therefore no row.
+        let out = render_anthropic(&input(&oc, &theme));
+        assert!(!out.tooltip.contains("Reset credits"), "{}", out.tooltip);
+
+        oc.snapshot.reset_credits = crate::usage::ResetCredits {
+            available: 1,
+            credits: vec![crate::usage::ResetCredit {
+                title: Some("Opus 5.5 launch reset".into()),
+                expires_at: Some(now() + chrono::Duration::days(28)),
+            }],
+        };
+        let out = render_anthropic(&input(&oc, &theme));
+        assert!(out.tooltip.contains("Reset credits"), "{}", out.tooltip);
+        assert!(
+            out.tooltip.contains("Opus 5.5 launch reset"),
+            "{}",
+            out.tooltip
+        );
+        // The deadline is what the user acts on, so it travels with the row.
+        // Asserted through the countdown rather than the rendered date: the
+        // date is formatted in local time and this suite must not depend on
+        // the machine's zone.
+        assert!(out.tooltip.contains("expires"), "{}", out.tooltip);
+        assert!(out.tooltip.contains("28d"), "{}", out.tooltip);
+
+        let values = build_placeholders(&input(&oc, &theme));
+        assert_eq!(values["resets_available"], "1");
+        assert_eq!(values["resets"], "1 reset available");
     }
 
     #[test]
@@ -851,10 +1170,102 @@ mod tests {
         assert!(out.text.contains(&theme.fg));
     }
 
+    /// A verified Ultra account: no five-hour limit, so no session window.
+    fn without_session(mut oc: FetchOutcome) -> FetchOutcome {
+        oc.snapshot.plan = "Ultra".into();
+        oc.snapshot.session = None;
+        oc
+    }
+
+    #[test]
+    fn without_a_session_window_the_default_bar_shows_the_weekly_window() {
+        let oc = without_session(sample_outcome());
+        let theme = Theme::default();
+        let mut inp = input(&oc, &theme);
+        inp.format = default_format(&oc.snapshot);
+        let out = render_anthropic(&inp);
+        assert!(out.text.contains(">27% · 4d 1h<"), "{}", out.text);
+        // An account that has the window keeps the session default.
+        assert_eq!(default_format(&sample_outcome().snapshot), DEFAULT_FORMAT);
+    }
+
+    #[test]
+    fn without_a_session_window_the_tooltip_has_no_session_block() {
+        let oc = without_session(sample_outcome());
+        let theme = Theme::default();
+        let out = render_anthropic(&input(&oc, &theme));
+        assert!(out.tooltip.contains("Claude Ultra"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("Session"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("Resets in 1h 30m"), "{}", out.tooltip);
+        assert!(out.tooltip.contains("󰃰  Weekly"), "{}", out.tooltip);
+        assert!(out.tooltip.contains("Resets in 4d 1h"), "{}", out.tooltip);
+    }
+
+    /// The session family is empty, never a confident 0%: the macOS and
+    /// GNOME bars hide the five-hour row exactly when `{session_pct}` is not
+    /// a number.
+    #[test]
+    fn without_a_session_window_its_placeholders_are_empty() {
+        let oc = without_session(sample_outcome());
+        let theme = Theme::default();
+        let values = build_placeholders(&input(&oc, &theme));
+        for key in [
+            "session_pct",
+            "session_reset",
+            "session_elapsed",
+            "session_bar",
+            "session_pace",
+            "session_pace_indicator",
+            "session_pace_pct",
+            "session_pace_pts",
+            "session_pace_delta",
+            "session_pace_abs_delta",
+        ] {
+            assert_eq!(values[key], "", "{key}");
+        }
+        assert_eq!(values["weekly_pct"], "27");
+        assert_eq!(values["plan"], "Ultra");
+
+        let mut inp = input(&oc, &theme);
+        inp.format = "[{session_pct}{session_pace}] {weekly_pct}%";
+        inp.format_pace_color = true;
+        let out = render_anthropic(&inp);
+        assert!(out.text.contains(">[] 27%<"), "{}", out.text);
+    }
+
     #[test]
     fn wrap_words_breaks_on_width_boundary() {
         let lines = wrap_words("aaa bbb ccc ddd eee fff", 8);
         // "aaa bbb" (7) fits; "ccc ddd" (7) fits next; "eee fff" (7) next.
         assert_eq!(lines, vec!["aaa bbb", "ccc ddd", "eee fff"]);
+    }
+
+    /// #356: the tooltip says what the account's live sessions are doing, and
+    /// says nothing when none are working or waiting.
+    #[test]
+    fn tooltip_names_working_and_waiting_sessions_only_when_there_are_some() {
+        use crate::context::activity::SessionActivity;
+        let oc = sample_outcome();
+        let theme = Theme::default();
+
+        let active = SessionActivity {
+            working: 2,
+            waiting: 1,
+        };
+        let mut inp = input(&oc, &theme);
+        inp.claude_sessions = Some(&active);
+        let out = render_anthropic(&inp);
+        assert!(
+            out.tooltip.contains("2 working · 1 waiting"),
+            "{}",
+            out.tooltip
+        );
+
+        let idle = SessionActivity::default();
+        let mut inp = input(&oc, &theme);
+        inp.claude_sessions = Some(&idle);
+        let quiet = render_anthropic(&inp);
+        assert!(!quiet.tooltip.contains("working"), "{}", quiet.tooltip);
+        assert!(!quiet.tooltip.contains("waiting"), "{}", quiet.tooltip);
     }
 }

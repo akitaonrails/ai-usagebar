@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {barMarkup, colorForDelta, disambiguateTags, field, FIELD, FORMAT, hasUsageWindows, integer,
-    isGrouped, markerElapsed, pickPool, plainTextFromPango, poolAvailable, poolTag,
+    isGrouped, markerElapsed, paceGlyph, pickPool, plainTextFromPango, poolAvailable, poolTag,
     selectPools, splitFormatOutput} from './marker-logic.js';
 
 const colors = {low: 'low', mid: 'mid', high: 'high', critical: 'critical', empty: 'empty'};
@@ -56,7 +56,7 @@ assert.equal(isGrouped(undefined), false);
 
 // Panel pool tags.
 assert.equal(poolTag('Gemini'), 'G');
-assert.equal(poolTag('Claude & GPT OSS'), 'C');
+assert.equal(poolTag('Third-party models'), 'T');
 assert.equal(poolTag(''), '');
 assert.equal(poolTag('{session_model}'), ''); // older binary echoes it back
 assert.equal(poolTag(undefined), '');
@@ -65,7 +65,7 @@ assert.equal(poolTag('  &claude'), 'C');
 const astralTag = poolTag('𐐨elta');
 assert.equal(Array.from(astralTag).length, 1); // never split a non-BMP letter
 
-assert.deepEqual(disambiguateTags('Gemini', 'Claude & GPT OSS'), ['G', 'C']);
+assert.deepEqual(disambiguateTags('Gemini', 'Third-party models'), ['G', 'T']);
 // Shared initial widens both tags until they differ.
 assert.deepEqual(disambiguateTags('Gemini', 'GPT OSS'), ['GE', 'GP']);
 assert.deepEqual(disambiguateTags('Gemini Pro', 'Gemini Flash'), ['GEMINIP', 'GEMINIF']);
@@ -122,6 +122,11 @@ assert.equal(colorForDelta(0, colors), 'mid');
 assert.equal(colorForDelta(1, colors), 'high');
 assert.equal(colorForDelta(9, colors), 'high');
 assert.equal(colorForDelta(10, colors), 'critical');
+
+assert.equal(paceGlyph(-11), '↓');
+assert.equal(paceGlyph(-10), '→');
+assert.equal(paceGlyph(0), '→');
+assert.equal(paceGlyph(1), '↑');
 
 for (const [pct, elapsed, expected] of [[25, 50, 'low'], [50, 50, 'mid'], [75, 50, 'critical']]) {
     const markup = barMarkup(pct, 8, colors, elapsed);

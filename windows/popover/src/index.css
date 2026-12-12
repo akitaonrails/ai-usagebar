@@ -14,9 +14,16 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces: textBackgroundColor + .fill.quaternary composited on top. */
+  /* Surfaces. Cards are filled groups without an outline; give --card-border a color
+     to draw one. */
   --surface: #ffffff;
   --card: #f2f2f2;
+  --card-border: transparent;
+  /* Card image export ("copy as image"): the PNG is opaque even where the app is not. The
+     classic surfaces above already are; these are the theme's opaque stand-ins for the
+     Native materials (glass/acrylic). cardImage.ts reads them off the root element. */
+  --export-surface: #ffffff;
+  --export-card: #f2f2f2;
   --fill-quaternary: rgba(0, 0, 0, 0.05);
   --fill-tertiary: rgba(0, 0, 0, 0.09);
   --separator: rgba(0, 0, 0, 0.1);
@@ -33,59 +40,159 @@
   --red: #ff3b30;
   --orange: #ff9500;
   --green: #34c759;
+  --incident-yellow: #8a5a00;
+  --incident-orange: #b84a00;
   --accent: var(--blue);
 
-  /* Chrome: back/reset circles, Options capsule, glass bars. */
+  /* Chrome: back/reset circles, Options capsule, translucent bars. */
   --control-fill: rgba(0, 0, 0, 0.06);
   --control-fill-hover: rgba(0, 0, 0, 0.1);
   --bar-glass: rgba(255, 255, 255, 0.82);
+  /* Highlighted row in a menu, select list or popover list (shadcn `accent`). */
+  --menu-hover: rgba(0, 0, 0, 0.06);
+  /* What every other clickable thing shows under the pointer: the same highlight. */
+  --hover-fill: var(--menu-hover);
+  /* Scrim behind a modal dialog. */
+  --overlay: rgba(0, 0, 0, 0.25);
   --lift-shadow: 0 8px 24px rgba(0, 0, 0, 0.18), 0 1px 2px rgba(0, 0, 0, 0.12);
+  --menu-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
+  --hint-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  /* Hover hints: dark gray with white text on the light theme, softer than black. */
+  --hint-bg: #4a4a4a;
+  --hint-fg: #ffffff;
+  --knob-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 
-  /* Regular density (DensitySetting.regular). */
-  --sz-header: 14px;
-  --sz-icon: 16px;
-  --sz-badge: 11px;
-  --sz-label: 13px;
-  --sz-support: 12px;
-  --meter-h: 5px;
-  --pad-bar-row: 10px;
-  --pad-text-row: 6px;
-  --pad-text-row-condensed: 2px;
-  --row-inner: 4px;
-  --section-gap: 14px;
-  --header-card-gap: 4px;
-  --card-gutter: 5px;
-  --pad-control: 9px;
-  --content-top: 14px;
-
-  /* Fixed geometry. */
-  --panel-pad: 14px;
-  --card-radius: 12px;
-  --topbar-h: 44px;
-}
-
-:root[data-density="compact"] {
-  --sz-header: 13px;
-  --sz-icon: 14px;
+  /* Type scale. `body` is the window default: menu items, the Options capsule, titles. */
   --sz-badge: 10px;
-  --sz-label: 12px;
   --sz-support: 11px;
-  --meter-h: 4px;
-  --pad-bar-row: 5px;
-  --pad-text-row: 4px;
+  --sz-demand: 11px;
+  --sz-label: 12px;
+  --sz-header: 13px;
+  --sz-body: 13px;
+  --sz-icon: 14px;
+  /* Every button, chip and picker label: one size so controls read as a set. */
+  --sz-control: 12px;
+  /* Line height of wrapped secondary notes (hints, card messages, the footer). */
+  --leading-note: 1.35;
+
+  /* Icon glyphs, by role. */
+  --icon-mark: 10px; /* inline status mark after a title, link arrows */
+  --icon-note: 11px; /* glyph inside an 11px note ("Limit reached") */
+  --icon-dismiss: 12px; /* ✕ on a notice card, warning-strip mark */
+  --icon-inline: 13px; /* disclosure chevrons (Options capsule, pickers), open-in-new */
+  --icon-row: 14px; /* row chevrons, stars, grips, header actions */
+  --icon-menu: 15px; /* menu items, cross-link rows, top-bar Reset */
+  --icon-card: 16px; /* notice-card lead icon, top-bar Back */
+
+  /* Spacing scale. Components reach for the role tokens below; the scale is what they are
+     made of, and what a one-off spacing uses. */
+  --space-px: 1px;
+  --space-2xs: 2px;
+  --space-xs: 4px;
+  --space-sm: 6px;
+  --space-md: 8px;
+  --space-lg: 10px;
+  --space-xl: 12px;
+  --space-2xl: 16px;
+  --space-3xl: 24px;
+
+  /* Gaps by role. */
+  --gap-tight: var(--space-2xs); /* lines that belong together: a value and its note */
+  --gap-inline: var(--space-xs); /* an icon and its text, a label and its hint */
+  --gap-stack: var(--space-xs); /* a title over its message, a message over its action */
+  --gap-item: var(--space-sm); /* items sharing a line: a label and its note */
+  --gap-controls: var(--space-md); /* neighboring buttons; a row's left and right text */
+  /* Icon column to text column in list rows and notice cards. */
+  --row-gap: var(--space-lg);
+
+  /* One inset for the popover: sides, top/bottom, and the gap between cards. */
+  --panel-pad: var(--space-md);
+  /* Inset of a card's rows; section titles take the same inset so they line up. */
+  --card-pad: var(--panel-pad);
+  --section-gap: var(--panel-pad);
+  --pad-bar-row: var(--panel-pad);
+  --pad-text-row: var(--space-sm);
+  --pad-control: var(--space-sm);
+  /* OpenUsage density values that sit between the scale's steps. */
   --pad-text-row-condensed: 1px;
   --row-inner: 3px;
-  --section-gap: 8px;
   --header-card-gap: 2px;
   --card-gutter: 3px;
-  --pad-control: 6px;
-  --content-top: 10px;
+  /* Floating menus and popover lists (Options, row menu, banked resets). */
+  --menu-pad: 5px;
+  --menu-item-px: var(--space-md);
+  --menu-item-py: 5px;
+  --menu-min-w: 184px;
+  --popover-w: 232px;
+  /* Widest picker: about "Countdown", the longest everyday value, so a long one ("Highest
+     consumption", a provider name) is cut to match the column instead of standing out. */
+  --picker-max: 110px;
+  /* Inset of the hover fill around a text button; cancelled by a negative margin. */
+  --hover-pad-x: var(--space-xs);
+  --hover-pad-y: var(--space-2xs);
+  /* How far a clickable row's fill reaches past the card's edge: none while cards have
+     padding (the fill runs edge to edge), the hover inset when they have none. */
+  --hover-bleed: max(0px, calc(var(--hover-pad-x) - var(--card-pad)));
+  --hover-row-radius: 0px;
+  /* Small filled action buttons (.action-btn), chips and pickers. */
+  --control-px: var(--space-lg);
+  /* A control set inside a text row, in the row's value size (compact chip). */
+  --control-h-sm: 18px;
+  --control-px-sm: var(--space-sm);
+  /* Options capsule: the same height as every control. */
+  --chrome-btn: var(--control-h);
+  /* Hover hints (ui/tooltip). */
+  --hint-pad: var(--space-sm) var(--space-md);
+  --hint-max-w: 200px;
+  --hint-radius: var(--radius-sm);
+
+  /* Named sizes. */
+  --meter-h: 4px;
+  --tick-w: 2px; /* pace tick on a meter */
+  --tick-overhang: 2px; /* how far it sticks out above and below the meter */
+  --dot: 8px; /* radio mark in a menu */
+  --dot-sm: 6px; /* status dot beside small text: footer version, banked-resets chip */
+  --row-icon-box: 18px; /* lead icon slot in a list row (cross-links, stars, notice cards) */
+  --dismiss-box: 16px; /* the ✕ on a notice card */
+  /* Icon buttons (.icon-btn): the one box every icon button of the popover takes, with its
+     glyph, hover fill and radius. --icon-btn-radius is a literal on purpose: in the
+     .native-panel, --radius-sm would turn into a capsule. */
+  --icon-btn: var(--control-h);
+  --icon-btn-glyph: 16px;
+  --icon-btn-radius: 6px;
+  --icon-btn-hover: var(--control-fill-hover);
+  --icon-help: 12px; /* help icon beside the "Providers" title (the former hint line) */
+  --grip-w: 16px;
+  --grip-h: 22px;
+  --recorder-min-w: 64px;
+  --drop-zone-h: 30px;
+  --app-mark: 44px; /* About's app tile */
+  --app-mark-icon: 28px;
+  /* macOS `.switch` in `.controlSize(.small)`: 28×16 track, 12 px knob. */
+  --switch-w: 28px;
+  --switch-h: 16px;
+  --switch-knob: 12px;
+  --switch-knob-w: var(--switch-knob);
+  --switch-knob-inset: var(--space-px);
+  --hairline: 1px;
+  --focus-ring: 2px;
+  --native-blur: 20px;
+  --screen-slide: 24px; /* how far a screen slides in */
+
+  /* Fixed geometry. */
+  --card-radius: 10px;
+  --menu-radius: var(--card-radius);
+  /* Same continuous-style clip as the Windows DWM / macOS NSWindow host. */
+  --window-radius: 13px;
+  --radius-full: 999px;
 }
 
 .dark {
   color-scheme: dark;
   --surface: #1e1e1e;
   --card: #292929;
+  --export-surface: #1e1e1e;
+  --export-card: #292929;
   --fill-quaternary: rgba(255, 255, 255, 0.05);
   --fill-tertiary: rgba(255, 255, 255, 0.1);
   --separator: rgba(255, 255, 255, 0.1);
@@ -98,10 +205,19 @@
   --red: #ff453a;
   --orange: #ff9f0a;
   --green: #30d158;
+  --incident-yellow: var(--yellow);
+  --incident-orange: var(--orange);
   --control-fill: rgba(255, 255, 255, 0.08);
   --control-fill-hover: rgba(255, 255, 255, 0.14);
   --bar-glass: rgba(30, 30, 30, 0.82);
+  --menu-hover: rgba(255, 255, 255, 0.1);
+  --overlay: rgba(0, 0, 0, 0.5);
   --lift-shadow: 0 8px 24px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --menu-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.4), 0 4px 6px -4px rgba(0, 0, 0, 0.3);
+  --hint-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  /* A card's tone, one step lighter: the hint lifts off the panel and still reads over a card. */
+  --hint-bg: #383838;
+  --hint-fg: var(--label-1);
 }
 
 /* Map the shadcn utility names the ui/ components rely on. */
@@ -118,7 +234,7 @@
   --color-secondary-foreground: var(--label-1);
   --color-muted: var(--fill-quaternary);
   --color-muted-foreground: var(--label-2);
-  --color-accent: var(--fill-quaternary);
+  --color-accent: var(--menu-hover);
   --color-accent-foreground: var(--label-1);
   --color-destructive: var(--red);
   --color-border: var(--separator);
@@ -131,16 +247,22 @@
   --color-meter-yellow: var(--yellow);
   --color-meter-red: var(--red);
   --color-notice: var(--orange);
+  --color-incident-yellow: var(--incident-yellow);
+  --color-incident-orange: var(--incident-orange);
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: var(--card-radius);
   --radius-xl: 16px;
+  --control-h: 24px;
 }
 
 html,
 body,
 #root {
   height: 100%;
+  overflow: hidden;
+  border-radius: var(--window-radius);
 }
 
 body {
@@ -149,10 +271,640 @@ body {
   background: var(--surface);
   color: var(--label-1);
   font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  font-size: 13px;
+  font-size: var(--sz-body);
   line-height: 1.25;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+}
+
+/* Native: the host's own look over its native material (NSGlassEffectView on macOS, DWM Acrylic
+   on Windows 11) behind a transparent WebView. This base is the shared glass look; each host
+   refines it further down, macOS after the macOS 26 UI kit and Windows after Fluent. Shapes follow the shadcn base-luma
+   preset (b5Kc86HqK): capsule controls and menu rows, rounded cards and menus, a 40×20 switch
+   with a 24×16 capsule knob. Surfaces stay thin so the material, not a wash, sets the tone.
+   Tokens sit on `body` so the Radix portals (menus, pickers, tooltips) inherit them too. */
+body:has(.native-panel) {
+  --native-page-inset: calc(var(--panel-pad) + 12px);
+  --surface: transparent;
+  --card: rgba(255, 255, 255, 0.34);
+  --card-border: rgba(255, 255, 255, 0.55);
+  --separator: rgba(0, 0, 0, 0.08);
+  --control-fill: rgba(255, 255, 255, 0.5);
+  --control-fill-hover: rgba(255, 255, 255, 0.72);
+  /* Icon-button hover re-aliased on body: an inherited custom property keeps the value
+     resolved where it was declared, so the :root alias would freeze the Classic fill; on
+     body it re-resolves to the final --control-fill-hover of each OS style (macOS .09/.15,
+     Windows keeps its explicit overrides). */
+  --icon-btn-hover: var(--control-fill-hover);
+  --switch-off: rgba(0, 0, 0, 0.1);
+  --menu: rgba(250, 250, 250, 0.94);
+  --menu-hover: rgba(0, 0, 0, 0.07);
+  --bar-glass: transparent;
+  --card-radius: 18px;
+  --card-pad: 14px;
+  --menu-radius: 16px;
+  --radius-sm: var(--radius-full);
+  /* Hints are text blocks, not controls: rounder than Classic, never a capsule at one line. */
+  --hint-radius: 10px;
+  --switch-w: 40px;
+  --switch-h: 20px;
+  --switch-knob: 16px;
+  --switch-knob-w: 24px;
+  --knob-shadow: 0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  background: transparent;
+}
+
+.dark body:has(.native-panel) {
+  --card: rgba(255, 255, 255, 0.07);
+  --card-border: rgba(255, 255, 255, 0.1);
+  --separator: rgba(255, 255, 255, 0.1);
+  --control-fill: rgba(255, 255, 255, 0.12);
+  --control-fill-hover: rgba(255, 255, 255, 0.2);
+  --switch-off: rgba(255, 255, 255, 0.2);
+  --menu: rgba(38, 38, 40, 0.94);
+  --menu-hover: rgba(255, 255, 255, 0.12);
+  --menu-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+}
+
+.native-panel {
+  background: transparent;
+  /* The native edge: a thin light rim, as on system menus. */
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.5);
+}
+
+.native-panel [data-scroll-content]:not(:has(.native-dashboard)) {
+  padding-inline: var(--native-page-inset);
+}
+
+.dark .native-panel {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.native-panel[data-os="macos"] {
+  font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+}
+
+/* Menus, picker lists, popovers and dialogs float as their own frosted layer over the panel;
+   near-opaque so a row under them never reads through where WebKit skips the blur. */
+body:has(.native-panel) [data-slot="dropdown-menu-content"],
+body:has(.native-panel) [data-slot="select-content"],
+body:has(.native-panel) [data-slot="popover-content"],
+body:has(.native-panel) [data-slot="dialog-content"] {
+  -webkit-backdrop-filter: blur(24px) saturate(1.6);
+  backdrop-filter: blur(24px) saturate(1.6);
+}
+
+.native-panel .card-surface {
+  padding-block: var(--space-xs);
+}
+
+body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
+  background: var(--switch-off);
+}
+
+/* Footer: no band of its own, only a hairline above it. Its sides and bottom take the page inset,
+   so the panel keeps one margin on every edge (the dashboard's top is already that inset). */
+.native-panel .bar-glass {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-color: var(--separator);
+  padding-inline: var(--native-page-inset);
+}
+
+/* Only the footer takes the page inset on its bottom edge; the top bar keeps its own. */
+.native-panel footer.bar-glass {
+  padding-bottom: var(--native-page-inset);
+}
+
+.native-panel .native-tabs {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-full);
+  background: var(--control-fill);
+}
+
+.native-panel .settings-tabs,
+.native-panel .native-provider-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.native-panel .settings-tabs::-webkit-scrollbar,
+.native-panel .native-provider-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* Settings tabs take their label's width plus a real inset and share whatever width is left. */
+.native-panel .settings-tabs .native-tab {
+  flex: 1 0 auto;
+  padding-inline: 10px;
+}
+
+.native-panel .native-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 30px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-full);
+  padding: 5px 10px;
+  background: transparent;
+  color: var(--label-2);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.native-panel .native-provider-tabs .native-tab {
+  flex: 0 0 auto;
+  width: max-content;
+}
+
+/* Hover: a lighter pane of the same translucent surface as the active tab, so it previews the selection
+   without competing with it. */
+.native-panel .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover {
+  background: rgba(255, 255, 255, 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.dark .native-panel .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover {
+  background: rgba(255, 255, 255, 0.07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.native-panel .native-tab[aria-selected="true"],
+.native-panel .native-tab[data-active="true"] {
+  background: rgba(255, 255, 255, 0.55);
+  color: var(--label-1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 2px 8px rgba(0, 0, 0, 0.12);
+  -webkit-backdrop-filter: blur(12px) saturate(1.6);
+  backdrop-filter: blur(12px) saturate(1.6);
+}
+
+.dark .native-panel .native-tab[aria-selected="true"],
+.dark .native-panel .native-tab[data-active="true"] {
+  background: rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.native-panel .native-tab:focus-visible,
+.account-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.native-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 12px 12px 6px;
+}
+
+.native-dashboard-header,
+.native-dashboard-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.native-dashboard-header h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.035em;
+}
+
+.native-dashboard-header p {
+  margin: 3px 0 0;
+  color: var(--label-2);
+  font-size: 11px;
+}
+
+.native-dashboard-actions {
+  display: flex;
+  gap: 5px;
+}
+
+.native-tab-value {
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.native-empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 14px;
+  color: var(--label-2);
+  font-size: 12px;
+}
+
+.native-empty-state strong {
+  color: var(--label-1);
+}
+
+.native-empty-state p {
+  margin: 0;
+}
+
+.native-retry-button {
+  align-self: flex-start;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--blue);
+  color: white;
+  cursor: pointer;
+}
+
+.native-dashboard-status {
+  gap: 6px;
+  padding: 0;
+  color: var(--label-2);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+/* Native on macOS: macOS 26 (Tahoe) controls over the AppKit glass, after Apple's macOS 26 UI kit.
+   Controls are 24pt with a 6pt radius and a 5% fill, 13pt medium text; the segmented control fills
+   the selected segment with the controls tint and separates idle ones with a 14pt hairline; the
+   small switch is 44×20 with a 26×16 capsule knob; menus are 13pt-radius glass with 24pt rows and
+   an accent-filled highlight; group boxes (cards) are a 3% fill at 12pt; tooltips are nearly square
+   Thick material with 11pt medium text. The kit ships light values only: dark ones are macOS's own
+   dark equivalents. The window's glass and corners stay the host's (NSGlassEffectView). */
+body:has(.native-panel[data-os="macos"]) {
+  --accent: #0d6fff;
+  --label-1: rgba(0, 0, 0, 0.85);
+  --label-2: rgba(0, 0, 0, 0.5);
+  --label-3: rgba(0, 0, 0, 0.25);
+  --card: rgba(0, 0, 0, 0.03);
+  --card-border: transparent;
+  --separator: rgba(0, 0, 0, 0.1);
+  --control-fill: rgba(0, 0, 0, 0.05);
+  --control-fill-hover: rgba(0, 0, 0, 0.09);
+  --segment-separator: rgba(0, 0, 0, 0.15);
+  --field-fill: #ffffff;
+  --field-ring: rgba(0, 0, 0, 0.08);
+  --menu: rgba(245, 245, 245, 0.94);
+  --menu-highlight: #0088ff;
+  --menu-shadow: 0 0 2px rgba(0, 0, 0, 0.1), 0 0 25px rgba(0, 0, 0, 0.16);
+  --menu-radius: 13px;
+  --card-radius: 12px;
+  --radius-sm: 6px;
+  --sz-control: 13px;
+  --hint-radius: 1px;
+  --hint-pad: 3px 6px 2px;
+  --hint-bg: rgba(246, 246, 246, 0.72);
+  --hint-fg: #4d4d4d;
+  --hint-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  --switch-w: 44px;
+  --switch-h: 20px;
+  --switch-knob: 16px;
+  --switch-knob-w: 26px;
+  --switch-knob-inset: 1px;
+  --switch-off: rgba(0, 0, 0, 0.05);
+  --knob-shadow: 0 0 1px rgba(0, 0, 0, 0.05), 0 0 4px rgba(0, 0, 0, 0.05), 0 0 44px rgba(0, 0, 0, 0.1);
+}
+
+.dark body:has(.native-panel[data-os="macos"]) {
+  --label-1: rgba(255, 255, 255, 0.85);
+  --label-2: rgba(255, 255, 255, 0.55);
+  --label-3: rgba(255, 255, 255, 0.25);
+  --card: rgba(255, 255, 255, 0.04);
+  --separator: rgba(255, 255, 255, 0.1);
+  --control-fill: rgba(255, 255, 255, 0.1);
+  --control-fill-hover: rgba(255, 255, 255, 0.15);
+  --segment-separator: rgba(255, 255, 255, 0.15);
+  --field-fill: rgba(255, 255, 255, 0.06);
+  --field-ring: rgba(255, 255, 255, 0.12);
+  --menu: rgba(40, 40, 40, 0.94);
+  --menu-shadow: 0 0 2px rgba(0, 0, 0, 0.3), 0 0 25px rgba(0, 0, 0, 0.4);
+  --hint-bg: rgba(40, 40, 40, 0.72);
+  --hint-fg: rgba(255, 255, 255, 0.75);
+  --hint-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --switch-off: rgba(255, 255, 255, 0.1);
+}
+
+/* Controls: medium weight, as every macOS 26 control label. */
+body:has(.native-panel[data-os="macos"]) :is([data-slot="chip"], [data-slot="select-trigger"], .capsule-btn, .action-btn) {
+  font-weight: 500;
+}
+
+/* Text fields: an opaque field inside a hairline ring. */
+body:has(.native-panel[data-os="macos"]) :is(.recorder, .threshold-input, .key-field) {
+  background: var(--field-fill);
+  box-shadow: 0 0 0 1px var(--field-ring);
+}
+
+/* The key field keeps its focus and refusal rings over the hairline. */
+body:has(.native-panel[data-os="macos"]) .key-field:focus-within {
+  box-shadow: 0 0 0 var(--focus-ring) var(--accent);
+}
+
+body:has(.native-panel[data-os="macos"]) .key-field[data-invalid] {
+  box-shadow: 0 0 0 1.5px var(--color-meter-red);
+}
+
+/* Menus and pickers: rows inset in the glass, the highlighted one filled with the menu tint. */
+body:has(.native-panel[data-os="macos"]) :is([data-slot="dropdown-menu-content"], [data-slot="select-content"]) {
+  padding: 5px;
+}
+
+body:has(.native-panel[data-os="macos"]) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="select-item"]) {
+  border-radius: 8px;
+  font-weight: 500;
+}
+
+body:has(.native-panel[data-os="macos"]) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="select-item"])[data-highlighted],
+body:has(.native-panel[data-os="macos"]) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="select-item"])[data-highlighted] * {
+  background-color: var(--menu-highlight);
+  color: #ffffff;
+}
+
+body:has(.native-panel[data-os="macos"]) :is([data-slot="dropdown-menu-item"], [data-slot="dropdown-menu-checkbox-item"], [data-slot="dropdown-menu-radio-item"], [data-slot="dropdown-menu-sub-trigger"], [data-slot="select-item"])[data-highlighted] * {
+  background-color: transparent;
+}
+
+body:has(.native-panel[data-os="macos"]) [data-slot="tooltip-content"] {
+  font-weight: 500;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+/* Tabs as a segmented control: one 24pt track, the selected segment filled with the controls tint
+   and white text, idle segments split by a hairline that disappears beside the selection. */
+.native-panel[data-os="macos"] .native-tabs {
+  gap: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+}
+
+.native-panel[data-os="macos"] .native-tab {
+  position: relative;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  color: var(--label-1);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* Settings has five segments in 350pt: 12pt labels and 8pt margins fit them, and a segment that
+   still does not fit shrinks with an ellipsis, as NSSegmentedControl does. */
+.native-panel[data-os="macos"] .settings-tabs .native-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.native-panel[data-os="macos"] .native-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.native-panel[data-os="macos"] .native-tab + .native-tab::before {
+  content: "";
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  left: 0;
+  width: 1px;
+  background: var(--segment-separator);
+}
+
+.native-panel[data-os="macos"] :is(.native-tab[aria-selected="true"], .native-tab[data-active="true"])::before,
+.native-panel[data-os="macos"] :is(.native-tab[aria-selected="true"], .native-tab[data-active="true"]) + .native-tab::before {
+  display: none;
+}
+
+.native-panel[data-os="macos"] .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover,
+.dark .native-panel[data-os="macos"] .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover {
+  background: var(--control-fill);
+  box-shadow: none;
+}
+
+.native-panel[data-os="macos"] .native-tab[aria-selected="true"],
+.native-panel[data-os="macos"] .native-tab[data-active="true"],
+.dark .native-panel[data-os="macos"] .native-tab[aria-selected="true"],
+.dark .native-panel[data-os="macos"] .native-tab[data-active="true"] {
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.native-panel[data-os="macos"] .native-tab[data-active="true"] :is(svg, .native-tab-value) {
+  color: #ffffff;
+}
+
+/* Native on Windows: Windows 11 Fluent over DWM Acrylic, the transient-window material of the
+   system flyouts (volume, quick settings). Values are WinUI 3 theme resources: 4px controls and
+   8px layers, layer and control fills with a hairline stroke (plus a darker bottom edge on
+   controls), secondary text for the idle tab, a 40×20 toggle with a 12px knob inset 3px, and an
+   accent pill under the selected tab instead of a frosted capsule. The DWM draws the window's own
+   border and 8px corners, so the panel drops the macOS rim. The accent is Windows' default blue;
+   following the user's accent needs the host to pass it. */
+body:has(.native-panel[data-os="windows"]) {
+  --native-accent: var(--system-accent-light, #005fb8);
+  --accent: var(--native-accent);
+  --label-1: rgba(0, 0, 0, 0.894);
+  --label-2: rgba(0, 0, 0, 0.62);
+  --label-3: rgba(0, 0, 0, 0.447);
+  --card: rgba(255, 255, 255, 0.5);
+  --card-border: rgba(0, 0, 0, 0.059);
+  --separator: rgba(0, 0, 0, 0.059);
+  --control-fill: rgba(255, 255, 255, 0.7);
+  --control-fill-hover: rgba(249, 249, 249, 0.5);
+  /* Icon buttons hover with the Fluent subtle fill: the control fill above is nearly
+     invisible over the white card. */
+  --icon-btn-hover: rgba(0, 0, 0, 0.037);
+  --control-stroke: rgba(0, 0, 0, 0.059);
+  --control-stroke-bottom: rgba(0, 0, 0, 0.16);
+  --subtle-hover: rgba(0, 0, 0, 0.037);
+  --menu: rgba(252, 252, 252, 0.96);
+  --menu-hover: rgba(0, 0, 0, 0.037);
+  --menu-shadow: 0 8px 16px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.059);
+  --hint-bg: rgba(252, 252, 252, 0.98);
+  --hint-fg: var(--label-1);
+  --hint-shadow: 0 4px 8px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.059);
+  --card-radius: 8px;
+  --menu-radius: 8px;
+  --radius-sm: 4px;
+  --icon-btn-radius: 4px;
+  --hint-radius: 4px;
+  --window-radius: 8px;
+  --switch-w: 40px;
+  --switch-h: 20px;
+  --switch-knob: 12px;
+  --switch-knob-w: 12px;
+  --switch-knob-inset: 3px;
+  --switch-off: rgba(0, 0, 0, 0.024);
+  --switch-off-stroke: rgba(0, 0, 0, 0.62);
+  --switch-off-knob: rgba(0, 0, 0, 0.62);
+  --switch-on-knob: #ffffff;
+  --knob-shadow: none;
+}
+
+.dark body:has(.native-panel[data-os="windows"]) {
+  --native-accent: var(--system-accent-dark, #60cdff);
+  --label-1: #ffffff;
+  --label-2: rgba(255, 255, 255, 0.773);
+  --label-3: rgba(255, 255, 255, 0.53);
+  --card: rgba(58, 58, 58, 0.3);
+  --card-border: rgba(0, 0, 0, 0.1);
+  --separator: rgba(255, 255, 255, 0.084);
+  --control-fill: rgba(255, 255, 255, 0.061);
+  --control-fill-hover: rgba(255, 255, 255, 0.084);
+  --icon-btn-hover: rgba(255, 255, 255, 0.061);
+  --control-stroke: rgba(255, 255, 255, 0.07);
+  --control-stroke-bottom: rgba(255, 255, 255, 0.07);
+  --subtle-hover: rgba(255, 255, 255, 0.061);
+  --menu: rgba(44, 44, 44, 0.96);
+  --menu-hover: rgba(255, 255, 255, 0.061);
+  --menu-shadow: 0 8px 16px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(0, 0, 0, 0.2);
+  --hint-bg: rgba(44, 44, 44, 0.98);
+  --hint-shadow: 0 4px 8px rgba(0, 0, 0, 0.26), 0 0 0 1px rgba(0, 0, 0, 0.2);
+  --switch-off: rgba(0, 0, 0, 0.1);
+  --switch-off-stroke: rgba(255, 255, 255, 0.545);
+  --switch-off-knob: rgba(255, 255, 255, 0.773);
+  --switch-on-knob: #000000;
+}
+
+.native-panel[data-os="windows"],
+.dark .native-panel[data-os="windows"] {
+  box-shadow: none;
+}
+
+/* Controls: the Fluent elevation border, a hairline with a darker bottom edge. */
+body:has(.native-panel[data-os="windows"]) :is([data-slot="chip"], [data-slot="select-trigger"], .capsule-btn, .action-btn, .recorder) {
+  border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 0 1px var(--control-stroke), inset 0 -1px 0 var(--control-stroke-bottom);
+}
+
+body:has(.native-panel[data-os="windows"]) [data-slot="switch"][data-state="unchecked"] {
+  border-color: var(--switch-off-stroke);
+}
+
+body:has(.native-panel[data-os="windows"]) [data-slot="switch-thumb"][data-state="unchecked"] {
+  background: var(--switch-off-knob);
+}
+
+body:has(.native-panel[data-os="windows"]) [data-slot="switch-thumb"][data-state="checked"] {
+  background: var(--switch-on-knob);
+}
+
+.native-panel[data-os="windows"] .native-dashboard-header h1 {
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+/* Tabs as Fluent 2's transparent Tab: content-sized, regular weight at rest; the selected tab
+   turns semibold with its icon in the accent, over a 3px capsule indicator as wide as its content
+   (the padding insets it). Hovering an idle tab shows the same indicator in a neutral stroke. The
+   bold label's width is reserved by a hidden copy (`data-text`), so selecting never shifts the row. */
+body:has(.native-panel[data-os="windows"]) {
+  --tab-pad-x: 8px;
+  --tab-hover-indicator: rgba(0, 0, 0, 0.22);
+}
+
+.dark body:has(.native-panel[data-os="windows"]) {
+  --tab-hover-indicator: rgba(255, 255, 255, 0.4);
+}
+
+.native-panel[data-os="windows"] .native-tabs {
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.native-panel[data-os="windows"] .native-tab,
+.native-panel[data-os="windows"] .settings-tabs .native-tab {
+  position: relative;
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 6px var(--tab-pad-x) 9px;
+  border-radius: var(--radius-sm);
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 400;
+  overflow: visible;
+}
+
+.native-panel[data-os="windows"] :is(.native-tab-label, .native-tab-value) {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.native-panel[data-os="windows"] :is(.native-tab-label, .native-tab-value)::after {
+  content: attr(data-text);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 600;
+}
+
+.native-panel[data-os="windows"] .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover,
+.dark .native-panel[data-os="windows"] .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover {
+  background: transparent;
+  box-shadow: none;
+  color: var(--label-1);
+}
+
+.native-panel[data-os="windows"] .native-tab[aria-selected="true"],
+.native-panel[data-os="windows"] .native-tab[data-active="true"],
+.dark .native-panel[data-os="windows"] .native-tab[aria-selected="true"],
+.dark .native-panel[data-os="windows"] .native-tab[data-active="true"] {
+  background: transparent;
+  color: var(--label-1);
+  font-weight: 600;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.native-panel[data-os="windows"] .native-tab[data-active="true"] svg {
+  color: var(--accent);
+}
+
+.native-panel[data-os="windows"] .native-tab[data-active="true"] .native-tab-value {
+  color: var(--label-1);
+}
+
+.native-panel[data-os="windows"] .native-tab::after {
+  content: "";
+  position: absolute;
+  right: var(--tab-pad-x);
+  bottom: 0;
+  left: var(--tab-pad-x);
+  height: 3px;
+  border-radius: var(--radius-full);
+  background: transparent;
+}
+
+.native-panel[data-os="windows"] .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover::after {
+  background: var(--tab-hover-indicator);
+}
+
+.native-panel[data-os="windows"] .native-tab[aria-selected="true"]::after,
+.native-panel[data-os="windows"] .native-tab[data-active="true"]::after {
+  background: var(--accent);
 }
 
 ::-webkit-scrollbar {
@@ -160,23 +912,27 @@ body {
   height: 0;
 }
 
-/* Grouped card surface (Theme.cardSurface): borderless, 12pt continuous corners. */
+/* Grouped card: the window color with a hairline, so light is white and dark is dark. */
 .card-surface {
   background: var(--card);
   border-radius: var(--card-radius);
+  box-shadow: inset 0 0 0 var(--hairline) var(--card-border);
 }
 
-/* Lifted drag preview: same surface + hairline + shadow (liftedRowSurface). */
+/* Lifted drag preview: the card on a shadow. With no card inset the preview borrows the
+   hover bleed and cancels it with a negative margin, so the rows do not move when lifted. */
 .lifted-surface {
   background: var(--card);
   border-radius: var(--card-radius);
-  box-shadow: inset 0 0 0 0.5px var(--separator), var(--lift-shadow);
+  box-shadow: inset 0 0 0 var(--hairline) var(--card-border), var(--lift-shadow);
+  padding-inline: var(--hover-bleed);
+  margin-inline: calc(var(--hover-bleed) * -1);
 }
 
 /* Section header text (.caption.weight(.semibold), secondary). */
 .section-title {
-  padding: 0 8px;
-  font-size: 10px;
+  padding: 0 var(--card-pad);
+  font-size: var(--sz-badge);
   font-weight: 600;
   color: var(--label-2);
 }
@@ -185,7 +941,7 @@ body {
 .meter {
   position: relative;
   height: var(--meter-h);
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   background: var(--fill-quaternary);
   overflow: hidden;
 }
@@ -212,6 +968,20 @@ body {
   width: 0 !important;
 }
 
+.usage-goal-meter {
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--fill-tertiary);
+}
+
+.usage-goal-meter-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--label-2);
+}
+
 /* Pace tick: where the fill would sit on an even burn (WidgetRowView's marker). */
 .meter-wrap {
   position: relative;
@@ -219,10 +989,10 @@ body {
 
 .meter-tick {
   position: absolute;
-  top: -2px;
-  bottom: -2px;
-  width: 2px;
-  border-radius: 1px;
+  top: calc(var(--tick-overhang) * -1);
+  bottom: calc(var(--tick-overhang) * -1);
+  width: var(--tick-w);
+  border-radius: calc(var(--tick-w) / 2);
   background: var(--label-1);
   opacity: 0.55;
   transform: translateX(-50%);
@@ -232,8 +1002,8 @@ body {
 /* Reorder grip (line.3.horizontal, 12pt semibold, tertiary, 16×22). */
 .grip {
   display: inline-flex;
-  width: 16px;
-  height: 22px;
+  width: var(--grip-w);
+  height: var(--grip-h);
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
@@ -249,42 +1019,19 @@ body {
   cursor: grabbing;
 }
 
-/* Circular chrome buttons (glass, .circle, .large → 28pt). */
-.circle-btn {
-  display: inline-grid;
-  width: 28px;
-  height: 28px;
-  place-items: center;
-  border: 0;
-  border-radius: 999px;
-  background: var(--control-fill);
-  color: var(--label-1);
-  cursor: default;
-  padding: 0;
-}
-
-.circle-btn:hover {
-  background: var(--control-fill-hover);
-}
-
-.circle-btn:active {
-  opacity: 0.7;
-}
-
-/* Options capsule (HeaderView.optionsButton in interactiveGlass Capsule). */
+/* Options control — same radius as Chip link / other buttons. */
 .capsule-btn {
   display: inline-flex;
-  height: 28px;
+  height: var(--chrome-btn);
   align-items: center;
-  gap: 5px;
-  padding: 0 12px 0 14px;
+  gap: var(--gap-inline);
+  padding: 0 var(--control-px);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--control-fill);
   color: var(--label-1);
   font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  font-size: var(--sz-control);
   cursor: default;
 }
 
@@ -294,20 +1041,20 @@ body {
 }
 
 /* Global-shortcut recorder: a 24 px capsule; while recording it wears the accent ring and
-   reads "Press keys…". Plain CSS for the same hover reason as .header-action. */
+   reads "Press keys…". Plain CSS for the same hover reason as .icon-btn. */
 .recorder {
   display: inline-flex;
-  height: 24px;
-  min-width: 64px;
+  height: var(--control-h);
+  min-width: var(--recorder-min-w);
   align-items: center;
   justify-content: center;
-  padding: 0 10px;
+  padding: 0 var(--control-px);
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-sm);
   background: var(--control-fill);
   color: var(--label-1);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--sz-control);
   font-variant-numeric: tabular-nums;
   cursor: default;
   white-space: nowrap;
@@ -323,54 +1070,351 @@ body {
 
 .recorder[data-recording] {
   color: var(--label-2);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: var(--space-px);
 }
 
 .recorder[aria-invalid] {
-  box-shadow: inset 0 0 0 1px var(--red);
+  box-shadow: inset 0 0 0 var(--hairline) var(--red);
 }
 
-/* Pinned top bar / footer: content scrolls underneath (barGlass). */
-.bar-glass {
-  background: var(--bar-glass);
-  -webkit-backdrop-filter: blur(20px) saturate(1.4);
-  backdrop-filter: blur(20px) saturate(1.4);
+.threshold-input {
+  appearance: textfield;
+  width: 3.5rem;
+  height: var(--control-h);
+  padding: 0 var(--control-px);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+  color: var(--label-1);
+  font: inherit;
+  font-size: var(--sz-control);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
 }
 
-/* Provider-header shortcuts (Customize / Reset). Plain CSS on purpose: Tailwind
-   gates `hover:` behind `@media (hover: hover)`, which WebView2 does not always
-   report, so the variants never applied here. */
-.header-action {
-  display: inline-grid;
-  width: 20px;
-  height: 20px;
+.threshold-input:hover {
+  background: var(--control-fill-hover);
+}
+
+.threshold-input:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Popover width: a reset arrow, the width in points and two half-height step arrows, in one
+   capsule the height of the other Settings controls. */
+.popover-width-control {
+  display: grid;
+  width: 6rem;
+  height: var(--control-h);
+  flex-shrink: 0;
+  grid-template-columns: 22px minmax(0, 1fr) 18px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+  color: var(--label-1);
+  font-size: var(--sz-control);
+}
+
+.popover-width-control:focus-within {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: 2px;
+}
+
+.popover-width-control[aria-invalid] {
+  box-shadow: inset 0 0 0 var(--hairline) var(--red);
+}
+
+.popover-width-control input {
+  width: 100%;
+  min-width: 0;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  outline: none;
+}
+
+.popover-width-control button {
+  display: grid;
+  min-width: 0;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--label-2);
+}
+
+.popover-width-control button:hover:not(:disabled) {
+  background: var(--control-fill-hover);
+  color: var(--label-1);
+}
+
+.popover-width-control button:disabled {
+  opacity: 0.35;
+}
+
+.popover-width-control svg {
+  width: 13px;
+  height: 13px;
+}
+
+.popover-width-reset {
+  border-right: var(--hairline) solid var(--separator);
+}
+
+.popover-width-steps {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  border-left: var(--hairline) solid var(--separator);
+}
+
+.popover-width-steps button + button {
+  border-top: var(--hairline) solid var(--separator);
+}
+
+.popover-width-steps svg {
+  height: 9px;
+}
+
+/* The key dialog: the provider's mark in a tile beside the title, and the key
+   field — the input and its reveal toggle inside one ring, red when the
+   provider refused the key. */
+.key-dialog-mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+}
+
+.key-field {
+  display: flex;
+  height: calc(var(--control-h) + 6px);
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 0 var(--control-px);
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+  box-shadow: 0 0 0 1px var(--separator);
+}
+
+.key-field:focus-within {
+  box-shadow: 0 0 0 var(--focus-ring) var(--accent);
+}
+
+.key-field[data-invalid] {
+  box-shadow: 0 0 0 1.5px var(--color-meter-red);
+}
+
+.key-field input {
+  min-width: 0;
+  height: 100%;
+  flex: 1;
   border: 0;
-  border-radius: 5px;
+  background: transparent;
+  color: var(--label-1);
+  font: inherit;
+  font-size: var(--sz-control);
+  outline: none;
+}
+
+.key-field input::placeholder,
+.key-field input:disabled {
+  color: var(--label-3);
+}
+
+/* The sign-in sheet's one-time code: a filled box, the code large enough to
+   read across the room, Copy at its end. Dimmed once the code expired. */
+.sign-in-code {
+  display: flex;
+  min-height: calc(var(--control-h) + 22px);
+  align-items: center;
+  gap: var(--gap-item);
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+}
+
+.sign-in-code-text {
+  min-width: 0;
+  flex: 1;
+  color: var(--label-1);
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+
+.sign-in-code[data-dimmed] .sign-in-code-text {
+  color: var(--label-3);
+}
+
+.sign-in-done {
+  width: 36px;
+  height: 36px;
+  color: var(--green);
+}
+
+.threshold-input::-webkit-inner-spin-button,
+.threshold-input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+/* Pinned top bar / footer: content scrolls underneath (bar-glass). */
+.bar-glass {
+  background: var(--bar-glass);
+  -webkit-backdrop-filter: blur(var(--native-blur)) saturate(1.4);
+  backdrop-filter: blur(var(--native-blur)) saturate(1.4);
+}
+
+/* Icon buttons (IconButton.tsx): every icon button of the popover is this one component — the
+   uniform box, glyph, label and states below (the card-header shortcuts keep the class
+   header-action as an export/action hook; their look is this one). Plain CSS on purpose:
+   Tailwind gates `hover:` behind `@media (hover: hover)`, which WebView2 does not always
+   report, so the variants never applied here. */
+.icon-btn {
+  display: inline-grid;
+  width: var(--icon-btn);
+  height: var(--icon-btn);
+  flex-shrink: 0;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--icon-btn-radius);
   background: transparent;
   color: var(--label-2);
   cursor: default;
-  padding: 0;
   transition:
     background-color 120ms ease-out,
     color 120ms ease-out,
     transform 80ms ease-out;
 }
 
-.header-action:hover,
-.header-action:focus-visible {
-  background: var(--control-fill-hover);
-  color: var(--label-1);
-  outline: none;
+.icon-btn svg {
+  width: var(--icon-btn-glyph);
+  height: var(--icon-btn-glyph);
 }
 
-.header-action:active {
+.icon-btn:hover {
+  background: var(--icon-btn-hover);
+  color: var(--label-1);
+}
+
+/* Keyboard focus keeps a visible ring: a background tint alone disappears on
+   the armed (red) state and is too weak for WCAG 2.4.7 on the native panel. */
+.icon-btn:focus-visible {
+  background: var(--icon-btn-hover);
+  color: var(--label-1);
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The native panel's header actions were 29px before the icon buttons were
+   unified; keep that surface at its old size rather than shrinking the two
+   controls a macOS user hits most. Everything else stays at 24px. */
+.native-panel .native-header-action {
+  --icon-btn: 29px;
+}
+
+.icon-btn:active {
   background: var(--fill-tertiary);
   color: var(--label-1);
   transform: scale(0.88);
 }
+
+/* Reset armed: the next click confirms. Plain CSS like the rule above, which a Tailwind
+   utility on the element could never beat. */
+.icon-btn[data-armed],
+.icon-btn[data-armed]:hover {
+  background: var(--red);
+  color: #ffffff;
+}
+
+/* Favorited metrics use the same accent as the app's other selected controls. */
+.icon-btn[aria-pressed="true"],
+.icon-btn[aria-pressed="true"]:hover {
+  color: var(--accent);
+}
+
+/* Account switch: the login in use is a static yellow star, and a switch that failed keeps
+   its mark tinted red until the next attempt. */
+.icon-btn.is-active,
+.icon-btn.is-active:hover {
+  background: transparent;
+  color: var(--yellow);
+  transform: none;
+}
+
+.icon-btn.is-failed {
+  color: var(--red);
+}
+
+/* Inert (a provider's chevron with no card): the same box, the icon dimmed, out of the
+   interaction — a span with aria-hidden, so no hover fill and no tooltip either. */
+.icon-btn[data-inert] {
+  pointer-events: none;
+}
+
+.icon-btn[data-inert] svg {
+  opacity: 0.4;
+}
+
+/* Card image export: cardImage.ts rasterizes a detached clone marked data-exporting. This
+   scope states the export policy — the PNG shows the card, not the screen: no header
+   shortcuts (one of them is the copy trigger itself), no reorder grip, no focus ring, and
+   the card's fill is opaque even for the translucent Native materials. The clone is out of
+   the document, so the module applies the same decisions inline; these rules are where the
+   policy lives. */
+[data-exporting] .header-action,
+[data-exporting] .grip {
+  display: none;
+}
+
+[data-exporting]:focus-visible,
+[data-exporting] *:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+[data-exporting] .card-surface,
+[data-exporting] .lifted-surface {
+  background-color: var(--export-card) !important;
+}
+
+.desktop-account-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  min-height: 22px;
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--control-fill);
+  color: var(--label-2);
+  font: inherit;
+  font-size: var(--sz-support);
+  white-space: nowrap;
+  transition: background-color 120ms ease-out, color 120ms ease-out;
+}
+.desktop-account-control svg { width: 13px; height: 13px; }
+button.desktop-account-control:hover:not(:disabled),
+button.desktop-account-control:focus-visible {
+  background: var(--control-fill-hover);
+  color: var(--label-1);
+}
+.desktop-account-control.is-failed { color: var(--red); }
+.desktop-account-control:disabled { opacity: 0.5; }
 
 /* Plain text buttons (headline / reset toggles): no chrome at all. */
 .plain-btn {
@@ -384,6 +1428,52 @@ body {
   text-align: inherit;
 }
 
+/* Small filled action (Check Now, Install Update, a card's Retry). Plain CSS for the same
+   hover reason as .icon-btn. */
+.action-btn {
+  display: inline-flex;
+  height: var(--control-h);
+  flex-shrink: 0;
+  align-items: center;
+  padding: 0 var(--control-px);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+  color: var(--label-1);
+  font: inherit;
+  font-size: var(--sz-control);
+  cursor: default;
+}
+
+.action-btn:hover {
+  background: var(--control-fill-hover);
+}
+
+.action-btn:disabled {
+  opacity: 0.6;
+}
+
+/* The one default action of a dialog (macOS alert's blue button). */
+.action-btn[data-variant="primary"] {
+  background: var(--accent);
+  color: #ffffff;
+}
+
+.action-btn[data-variant="primary"]:hover {
+  background: var(--accent);
+  filter: brightness(1.08);
+}
+
+/* Nav row between Customize and Settings: same card as the grouped list above it.
+   Do not use .plain-btn here — that reset zeroes padding and fights the row inset. */
+.cross-link {
+  appearance: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: default;
+}
+
 /* Screen switch: 180ms ease-in-out slide (Motion.modeSwitch). */
 .screen-enter {
   animation: screen-slide 180ms ease-in-out;
@@ -395,7 +1485,7 @@ body {
 
 @keyframes screen-slide {
   from {
-    transform: translateX(24px);
+    transform: translateX(var(--screen-slide));
     opacity: 0;
   }
   to {
@@ -406,7 +1496,7 @@ body {
 
 @keyframes screen-slide-back {
   from {
-    transform: translateX(-24px);
+    transform: translateX(calc(var(--screen-slide) * -1));
     opacity: 0;
   }
   to {
@@ -425,12 +1515,305 @@ body {
 
 /* Dashed empty drop target ("Drag metrics here"). */
 .drop-zone {
-  height: 30px;
-  margin: 8px;
-  border: 1px dashed var(--label-3);
-  border-radius: 8px;
+  height: var(--drop-zone-h);
+  margin: var(--panel-pad);
+  border: var(--hairline) dashed var(--label-3);
+  border-radius: var(--radius-md);
   display: grid;
   place-items: center;
-  font-size: 10px;
+  font-size: var(--sz-badge);
   color: var(--label-3);
+}
+
+/* Hover feedback for clickable things without chrome of their own. Last in the file on purpose:
+   these are states layered on components and must win over the resets above (.plain-btn)
+   that zero margins and padding.
+   - hover-fill: auto-sized text buttons. The fill gets a small inset that a negative margin
+     cancels, so nothing moves.
+   - hover-row: rows and cards clickable end to end. */
+.hover-fill {
+  border-radius: var(--radius-xs);
+  padding: var(--hover-pad-y) var(--hover-pad-x);
+  margin: calc(var(--hover-pad-y) * -1) calc(var(--hover-pad-x) * -1);
+}
+
+/* Full-width clickable rows: the fill runs the card edge to edge (past it only by the bleed,
+   cancelled by a negative margin) while the text keeps the card inset like every other row.
+   A card holding such rows clips them, so the first and last take its rounded corners. */
+.hover-row {
+  width: calc(100% + 2 * var(--hover-bleed));
+  margin-inline: calc(var(--hover-bleed) * -1);
+  padding-inline: calc(var(--card-pad) + var(--hover-bleed));
+  border-radius: var(--hover-row-radius);
+}
+
+.card-surface:has(> .hover-row) {
+  overflow: hidden;
+}
+
+.hover-fill:hover,
+.hover-row:hover {
+  background: var(--hover-fill);
+}
+
+/* A whole card that is one button: the fill lays over the card color instead of replacing it. */
+.hover-card:hover {
+  background-image: linear-gradient(var(--hover-fill), var(--hover-fill));
+}
+
+/* Native on Linux with Omarchy: the shell's Agents type scale, section dividers
+   and inline meters. Hyprland paints the window border. */
+html:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
+  --window-radius: var(--om-rounding, 0px);
+}
+
+.native-panel[data-os="linux"][data-desktop="omarchy"] {
+  box-shadow: none;
+}
+
+body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
+  --surface: var(--om-background, var(--export-surface));
+  --card: var(--om-lighter-background, var(--om-background, var(--export-card)));
+  --card-border: transparent;
+  --menu: var(--om-background, var(--export-surface));
+  --om-control-ink: var(--om-foreground, #000000);
+  --separator: color-mix(in srgb, var(--om-control-ink, #000000) 12%, transparent);
+  --label-1: var(--om-foreground, rgba(0, 0, 0, 0.85));
+  --label-2: color-mix(in srgb, var(--om-foreground, rgba(0, 0, 0, 0.85)) 82%, var(--surface, #ffffff));
+  --label-3: color-mix(in srgb, var(--label-1, currentColor) 80%, var(--card, #f2f2f2));
+  /* Translucent ink lets each control tint its own panel or card underneath. */
+  --control-fill: color-mix(in srgb, var(--om-control-ink, #000000) 4%, transparent);
+  --control-fill-hover: color-mix(in srgb, var(--om-control-ink, #000000) 8%, transparent);
+  --hover-fill: var(--control-fill-hover, transparent);
+  --menu-hover: var(--control-fill-hover, transparent);
+  --fill-quaternary: var(--control-fill, transparent);
+  --fill-tertiary: var(--control-fill-hover, transparent);
+  --bar-glass: var(--surface, var(--export-surface));
+  --accent: var(--om-accent, #007aff);
+  --blue: var(--om-blue, var(--om-accent, #007aff));
+  --yellow: var(--om-yellow, #ffcc00);
+  --red: var(--om-red, var(--om-accent, #ff3b30));
+  --orange: var(--om-orange, var(--om-yellow, #ff9500));
+  --green: var(--om-green, var(--om-accent, #34c759));
+  --incident-yellow: var(--om-yellow, #8a5a00);
+  --incident-orange: var(--om-orange, #b84a00);
+  --switch-off: var(--om-muted, var(--om-selection, rgba(0, 0, 0, 0.1)));
+  --knob-shadow: none;
+  --native-blur: 0px;
+
+  --sz-badge: 12px;
+  --sz-support: 12px;
+  --sz-demand: 12px;
+  --sz-label: 14px;
+  --sz-header: 15px;
+  --sz-body: 14px;
+  --sz-control: 14px;
+  --panel-pad: 16px;
+  --native-page-inset: var(--panel-pad, 16px);
+  --card-pad: 0px;
+  --card-gutter: 0px;
+  --header-card-gap: 10px;
+  --section-gap: 20px;
+  --pad-bar-row: 6px;
+  --pad-control: 6px;
+  --pad-text-row: 8px;
+  --row-inner: 5px;
+  --gap-stack: 6px;
+  --row-gap: 10px;
+  --hover-bleed: 0px;
+  --control-h: 28px;
+  --picker-max: 134px;
+  --meter-h: 4px;
+
+  --card-radius: var(--om-rounding, 0px);
+  --menu-radius: var(--om-rounding, 0px);
+  --radius-full: var(--om-rounding, 0px);
+  --radius-sm: var(--om-rounding, 0px);
+  --radius-md: var(--om-rounding, 0px);
+  --radius-lg: var(--om-rounding, 0px);
+  --radius-xl: var(--om-rounding, 0px);
+  --radius-xs: var(--om-rounding, 0px);
+  --icon-btn-radius: var(--om-rounding, 0px);
+  --hint-radius: var(--om-rounding, 0px);
+  --hover-row-radius: var(--om-rounding, 0px);
+  --switch-radius: var(--om-rounding, 0px);
+  --switch-knob-radius: var(--om-rounding, 0px);
+  /* A square knob under half the track, not Native's 24px capsule. */
+  --switch-w: 34px;
+  --switch-knob: 14px;
+  --switch-knob-w: 14px;
+  --switch-knob-inset: 2px;
+
+  font-family: monospace;
+  background: var(--surface, var(--export-surface));
+
+  .dark & {
+    --om-control-ink: var(--om-foreground, #ffffff);
+    --menu: var(--om-background, #2b2b2b);
+    --label-1: var(--om-foreground, rgba(255, 255, 255, 0.85));
+    --label-2: color-mix(in srgb, var(--om-foreground, rgba(255, 255, 255, 0.85)) 82%, var(--surface, #1e1e1e));
+    --accent: var(--om-accent, #0a84ff);
+    --blue: var(--om-blue, var(--om-accent, #0a84ff));
+    --yellow: var(--om-yellow, #ffd60a);
+    --red: var(--om-red, var(--om-accent, #ff453a));
+    --orange: var(--om-orange, var(--om-yellow, #ff9f0a));
+    --green: var(--om-green, var(--om-accent, #30d158));
+    --incident-yellow: var(--om-yellow, #ffd60a);
+    --incident-orange: var(--om-orange, #ff9f0a);
+    --switch-off: var(--om-muted, var(--om-selection, rgba(255, 255, 255, 0.2)));
+  }
+
+  & .card-surface {
+    box-shadow: none;
+  }
+
+  & .card-surface:not(button) {
+    background: transparent;
+    padding-block: 0;
+  }
+
+  & .native-dashboard {
+    gap: var(--section-gap, 16px);
+    padding: 0;
+  }
+
+  & .native-dashboard-header {
+    gap: 8px;
+  }
+
+  & .native-dashboard-header h1 {
+    font-size: 16px;
+    letter-spacing: normal;
+  }
+
+  /* The base Native sets these in fixed pixels (10-12px), below this look's scale. */
+  & .native-dashboard-status {
+    font-size: var(--sz-support, 12px);
+    padding-bottom: 10px;
+  }
+
+  & .native-empty-state {
+    font-size: var(--sz-body, 14px);
+  }
+
+  & .native-dashboard-header p,
+  & .section-title {
+    font-size: var(--sz-badge, 11px);
+    font-weight: 700;
+    letter-spacing: 1.2px;
+    text-transform: uppercase;
+  }
+
+  & :is(.native-dashboard [data-card-id], .section-title:not(.flex), footer.bar-glass) {
+    border-top: var(--hairline, 1px) solid var(--separator, transparent);
+    padding-top: 6px;
+  }
+
+  & .native-dashboard [data-card-id] > :first-child > .min-w-0 > :first-child {
+    font-weight: 700;
+  }
+
+  & .native-dashboard-actions {
+    gap: 6px;
+  }
+
+  & .native-panel .native-header-action {
+    --icon-btn: 34px;
+    background: var(--card, var(--export-card));
+  }
+
+  & .native-panel .native-header-action:hover {
+    background: color-mix(in srgb, var(--om-control-ink, currentColor) 8%, var(--card, var(--export-card)));
+  }
+
+  & footer.bar-glass {
+    padding-bottom: 8px;
+  }
+
+  & .native-tabs {
+    background: transparent;
+  }
+
+  & .native-tab {
+    min-height: var(--control-h, 28px);
+    padding-block: 4px;
+    font-size: var(--sz-control, 13px);
+  }
+
+  & .settings-tabs .native-tab {
+    flex: 1 1 0;
+    padding-inline: 4px;
+  }
+
+  & .settings-tabs .native-tab-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  & .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover,
+  & .account-tab[aria-selected="false"]:hover {
+    background: var(--control-fill-hover, transparent);
+    box-shadow: none;
+  }
+
+  & :is(.native-tab[aria-selected="true"], .native-tab[data-active="true"], .account-tab[aria-selected="true"]) {
+    background: var(--control-fill-hover, transparent);
+    color: var(--label-1, currentColor);
+    box-shadow: none;
+  }
+
+  & .native-tab[data-active="true"] .native-tab-value,
+  & .native-tab[data-active="true"] .text-label-2,
+  & .account-tab[aria-selected="true"] {
+    color: var(--om-accent, var(--label-1, currentColor));
+    font-weight: 700;
+  }
+
+  & [data-slot="switch"][data-state="checked"] {
+    background: var(--blue, #007aff);
+  }
+
+  & [data-slot="switch-thumb"] {
+    background: var(--om-dark-background, var(--om-background, #ffffff));
+  }
+
+  & .meter {
+    background: color-mix(in srgb, var(--om-accent, var(--om-control-ink, currentColor)) 18%, transparent);
+  }
+
+  & .meter-fill[data-color="blue"] {
+    background: var(--om-foreground, var(--blue, #007aff));
+  }
+
+  & .drop-zone {
+    border: 0;
+    background: var(--control-fill, transparent);
+  }
+
+  & :is(.native-retry-button, .desktop-account-control) {
+    border-radius: var(--om-rounding, 0px);
+  }
+
+  & :is(.native-retry-button, .action-btn[data-variant="primary"], .icon-btn[data-armed]) {
+    color: var(--om-dark-background, var(--om-background, #ffffff));
+  }
+
+  & [data-slot="tooltip-content"] {
+    background-color: var(--om-hint-bg, var(--hint-bg, #4a4a4a));
+    color: var(--om-hint-fg, var(--hint-fg, #ffffff));
+  }
+
+  & :is(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="select-content"],
+    [data-slot="popover-content"],
+    [data-slot="dialog-content"],
+    [data-slot="tooltip-content"],
+    .bar-glass,
+    .native-tab
+  ) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }

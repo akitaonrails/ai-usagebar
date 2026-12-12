@@ -358,7 +358,7 @@ mod tests {
     #[tokio::test]
     async fn sends_an_empty_grpc_web_request_with_bearer_auth() {
         let mut auth = tempfile::NamedTempFile::new().unwrap();
-        auth.write_all(br#"{"issuer::client":{"key":"secret-key"}}"#)
+        auth.write_all(br#"{"https://auth.x.ai::client":{"key":"secret-key"}}"#)
             .unwrap();
         let mut server = mockito::Server::new_async().await;
         let mock = server
@@ -384,7 +384,7 @@ mod tests {
     #[tokio::test]
     async fn an_http_error_reports_no_credentials_and_no_body() {
         let mut auth = tempfile::NamedTempFile::new().unwrap();
-        auth.write_all(br#"{"issuer::client":{"key":"secret-key"}}"#)
+        auth.write_all(br#"{"https://auth.x.ai::client":{"key":"secret-key"}}"#)
             .unwrap();
         let mut server = mockito::Server::new_async().await;
         let mock = server

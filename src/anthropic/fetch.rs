@@ -14,12 +14,27 @@ use super::creds::{self, OauthCreds};
 use super::oauth;
 use super::types::UsageResponse;
 
-pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
+/// `cedar_ember=1` asks the endpoint to also compute the banked-reset block.
+/// It is additive — `five_hour`, `seven_day`, `limits[]`, `extra_usage` and
+/// `spend` all come back unchanged — so there is no second request and no
+/// separate failure mode: an account with no grant simply gets a null block.
+pub const USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1";
 pub const USAGE_BETA_HEADER: &str = "oauth-2025-04-20";
 /// The usage endpoint rate-limits hard unless the request carries a Claude Code
-/// `User-Agent`. The exact patch version isn't validated, so a stable recent
-/// `claude-code/<version>` (what the official client sends) is fine.
-pub const USAGE_USER_AGENT: &str = "claude-code/2.1.183";
+/// `User-Agent`, and the banked-reset block is gated on it twice over: the
+/// server reads the *surface* from the `claude-cli/<version> (external, cli)`
+/// shape (the older `claude-code/<version>` form answers
+/// `ineligible_reason: "surface"`), then the version itself against a floor —
+/// 2.1.279 is refused as `"cli_version"` where 2.1.280 is accepted; later the
+/// floor moved again and 2.1.281 answers `429` while the published 2.1.319 is
+/// accepted.
+///
+/// So this pins a real published release (`latest` on npm at the time of
+/// writing), not a synthesized one: identifying as a client version that was
+/// never cut would be a lie to the server *and* to the next reader. If
+/// Anthropic raises the floor again this reverts to `ineligible`, the block
+/// arrives empty, and nothing but the resets row disappears.
+pub const USAGE_USER_AGENT: &str = "claude-cli/2.1.319 (external, cli)";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(25);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(45);
@@ -70,11 +85,10 @@ pub async fn fetch_snapshot(
     let (mut creds, creds_source) = creds::resolve(creds_target)?;
     let plan_label = creds.claude_ai_oauth.plan_label();
 
-    // Corrupt fresh cache falls through to a live fetch rather than returning
-    // an all-zero snapshot labelled "Unknown".
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(bytes, plan_label.clone(), cache, false)
-    {
+    // A corrupt reading can be fetched again once the cooldown has expired.
+    if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {
+        parse_payload(bytes, plan_label.clone())
+    })? {
         return Ok(outcome);
     }
 
@@ -131,6 +145,20 @@ pub async fn fetch_snapshot(
                     );
                 }
             }
+            Ok(Err(AppError::Http { status, .. }))
+                if (400..500).contains(&status) && status != 429 =>
+            {
+                // A present refresh token the token endpoint has already
+                // retired (400 "Refresh token expired") used to abort here
+                // and serve the last cached weekly figure. An empty refresh
+                // token already continues with the current access token; this
+                // 4xx is the same situation. 429 and 5xx still abort, so a
+                // rate limit or an outage does not add a usage request.
+                // Clear the token-endpoint error the way the empty-refresh
+                // path does: only the usage request decides whether a
+                // diagnostic is shown.
+                cache.clear_last_error();
+            }
             Ok(Err(AppError::Http { status, body })) => {
                 cache.write_last_error(status, &body);
                 return with_oauth_plan(
@@ -163,6 +191,20 @@ pub async fn fetch_snapshot(
     // Usage fetches do not mutate credentials and should not make an account
     // switch wait on the network once refresh/write-back is complete.
     drop(credential_lock);
+
+    // A blank access token is a signed-out credentials file, never a rate
+    // limit: sending `Authorization: Bearer ` would earn a 401/429, and the
+    // 429 variant would arm the backoff so the card stays wrong after
+    // re-login. Checked after any refresh so a blank-access/live-refresh
+    // shape self-repairs first.
+    if creds.claude_ai_oauth.access_token.trim().is_empty() {
+        return crate::outcome::fallback(
+            cache,
+            None,
+            AppError::Credentials("no access token; run `claude` to log in".into()),
+            |bytes| parse_payload(bytes, plan_label),
+        );
+    }
 
     // Fetch usage.
     match tokio::time::timeout(
@@ -229,16 +271,6 @@ async fn acquire_credential_lock(
         return Ok(None);
     };
     acquire_lock_async(path, timeout).await.map(Some)
-}
-
-fn reuse_cache(
-    bytes: Vec<u8>,
-    plan_label: String,
-    cache: &Cache,
-    stale: bool,
-) -> Result<FetchOutcome> {
-    let snap = parse_payload(&bytes, plan_label)?;
-    Ok(crate::outcome::Outcome::cached(snap, cache, stale))
 }
 
 fn fallback_to_cache(
@@ -367,6 +399,23 @@ mod tests {
         f
     }
 
+    /// Expired access token with a refresh token still stored. The token
+    /// endpoint can reject that token while the access token is still usable.
+    fn expired_creds_with_refresh() -> NamedTempFile {
+        let mut f = NamedTempFile::new().unwrap();
+        let expires_ms = (Utc::now().timestamp_millis()) - 3_600_000; // 1h ago
+        let s = format!(
+            r#"{{"claudeAiOauth":{{
+                "accessToken":"AT","refreshToken":"RT",
+                "expiresAt": {expires_ms},
+                "subscriptionType":"max","rateLimitTier":"default_claude_max_5x"
+            }}}}"#
+        );
+        f.write_all(s.as_bytes()).unwrap();
+        f.flush().unwrap();
+        f
+    }
+
     fn cache_fixture() -> (TempDir, Cache) {
         let td = TempDir::new().unwrap();
         let cache = Cache::at(td.path().join("anthropic"));
@@ -433,9 +482,50 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(outcome.snapshot.session.utilization_pct, 42);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            42
+        );
         assert_ne!(outcome.snapshot.plan, "Unknown");
         assert!(!outcome.stale);
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_reading_does_not_bypass_an_active_backoff() {
+        let mut server = mockito::Server::new_async().await;
+        let usage = server
+            .mock("GET", "/api/oauth/usage")
+            .with_status(200)
+            .with_body(r#"{"five_hour":{"utilization":42}}"#)
+            .expect(0)
+            .create_async()
+            .await;
+        let token = server.mock("POST", "/token").expect(0).create_async().await;
+        let (_td, cache) = cache_fixture();
+        cache.write_payload(b"{ truncated").unwrap();
+        let diagnostic = cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        let creds = future_creds();
+        let error = fetch_snapshot(
+            &reqwest::Client::new(),
+            &creds::CredsTarget::Explicit(creds.path().to_path_buf()),
+            &cache,
+            &Endpoints {
+                usage: format!("{}/api/oauth/usage", server.url()),
+                token: format!("{}/token", server.url()),
+            },
+            Duration::from_secs(3600),
+        )
+        .await
+        .expect_err("a corrupt cached reading cannot bypass the cooldown");
+        assert!(
+            matches!(error, AppError::Http { status: 429, .. }),
+            "{error}"
+        );
+        usage.assert_async().await;
+        token.assert_async().await;
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
+        assert_eq!(cache.read_last_error(), Some(diagnostic));
     }
 
     #[tokio::test]
@@ -463,7 +553,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(outcome.snapshot.session.utilization_pct, 42);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            42
+        );
         assert!(!outcome.stale);
     }
 
@@ -496,7 +589,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(outcome.snapshot.session.utilization_pct, 50);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            50
+        );
         assert!(!outcome.stale);
         m.assert_async().await;
         // Cache should now exist.
@@ -537,7 +633,10 @@ mod tests {
         .await
         .unwrap();
         assert!(outcome.stale);
-        assert_eq!(outcome.snapshot.session.utilization_pct, 12);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            12
+        );
         assert_eq!(outcome.last_error.as_ref().map(|(c, _)| *c), Some(429));
         assert_eq!(
             outcome.last_error.as_ref().map(|(_, m)| m.as_str()),
@@ -597,7 +696,10 @@ mod tests {
         .unwrap();
 
         assert!(!outcome.stale);
-        assert_eq!(outcome.snapshot.session.utilization_pct, 61);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            61
+        );
         assert!(
             outcome.last_error.is_none(),
             "empty-refresh path must not poison .last_error, got {:?}",
@@ -605,6 +707,237 @@ mod tests {
         );
         refresh.assert_async().await; // refresh endpoint was never called
         usage.assert_async().await; // usage endpoint was still called
+    }
+
+    /// Token endpoint 400 "Refresh token expired", cache still holding weekly
+    /// 77. Empty refresh already continues to GET usage; a present token the
+    /// endpoint has retired must do the same and keep the live weekly percent.
+    #[tokio::test]
+    async fn retired_refresh_token_still_fetches_live_usage() {
+        let mut server = mockito::Server::new_async().await;
+        let refresh = server
+            .mock("POST", "/v1/oauth/token")
+            .with_status(400)
+            .with_body(r#"{"error":"invalid_grant","error_description":"Refresh token expired"}"#)
+            .create_async()
+            .await;
+        let usage = server
+            .mock("GET", "/api/oauth/usage")
+            .match_header("authorization", "Bearer AT")
+            .match_header("user-agent", USAGE_USER_AGENT)
+            .match_header("anthropic-beta", USAGE_BETA_HEADER)
+            .with_status(200)
+            .with_body(
+                r#"{"five_hour":{"utilization":61,"resets_at":"2026-06-25T17:30:00Z"},
+                    "seven_day":{"utilization":99,"resets_at":"2026-06-26T12:00:00Z"}}"#,
+            )
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        cache
+            .write_payload(
+                br#"{"five_hour":{"utilization":17,"resets_at":"2026-06-25T17:30:00Z"},
+                     "seven_day":{"utilization":77,"resets_at":"2026-06-26T12:00:00Z"}}"#,
+            )
+            .unwrap();
+
+        let creds = expired_creds_with_refresh();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            usage: format!("{}/api/oauth/usage", server.url()),
+            token: format!("{}/v1/oauth/token", server.url()),
+        };
+        let outcome = fetch_snapshot(
+            &client,
+            &creds::CredsTarget::Explicit(creds.path().to_path_buf()),
+            &cache,
+            &endpoints,
+            Duration::from_secs(0),
+        )
+        .await
+        .unwrap();
+
+        assert!(!outcome.stale);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            61
+        );
+        assert_eq!(outcome.snapshot.weekly.utilization_pct, 99);
+        assert!(
+            outcome.last_error.is_none(),
+            "a successful usage fetch must clear the token-endpoint error, got {:?}",
+            outcome.last_error
+        );
+        assert!(cache.read_last_error().is_none());
+        refresh.assert_async().await;
+        usage.assert_async().await;
+    }
+
+    /// A 429 from the token endpoint still stops before GET usage and keeps
+    /// the backoff. Continuing would spend a usage request during a rate limit.
+    #[tokio::test]
+    async fn token_endpoint_429_does_not_fetch_usage() {
+        let mut server = mockito::Server::new_async().await;
+        let refresh = server
+            .mock("POST", "/v1/oauth/token")
+            .with_status(429)
+            .with_body(r#"{"error":"rate_limited","error_description":"slow down"}"#)
+            .create_async()
+            .await;
+        let usage = server
+            .mock("GET", "/api/oauth/usage")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        cache
+            .write_payload(
+                br#"{"five_hour":{"utilization":17,"resets_at":"2026-06-25T17:30:00Z"},
+                     "seven_day":{"utilization":77,"resets_at":"2026-06-26T12:00:00Z"}}"#,
+            )
+            .unwrap();
+
+        let creds = expired_creds_with_refresh();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            usage: format!("{}/api/oauth/usage", server.url()),
+            token: format!("{}/v1/oauth/token", server.url()),
+        };
+        let outcome = fetch_snapshot(
+            &client,
+            &creds::CredsTarget::Explicit(creds.path().to_path_buf()),
+            &cache,
+            &endpoints,
+            Duration::from_secs(0),
+        )
+        .await
+        .unwrap();
+
+        assert!(outcome.stale);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            17
+        );
+        assert_eq!(outcome.snapshot.weekly.utilization_pct, 77);
+        assert_eq!(outcome.last_error.as_ref().map(|(c, _)| *c), Some(429));
+        assert_eq!(
+            outcome.last_error.as_ref().map(|(_, m)| m.as_str()),
+            Some("slow down")
+        );
+        assert!(
+            cache.backoff_remaining().is_some(),
+            "a 429 from the token endpoint must still arm the backoff"
+        );
+        refresh.assert_async().await;
+        usage.assert_async().await;
+    }
+
+    /// The 400 is not itself the diagnostic once usage cannot be reached.
+    /// Only the usage request decides, matching the empty-refresh path.
+    #[tokio::test]
+    async fn retired_refresh_clears_token_error_when_usage_is_transient() {
+        let mut server = mockito::Server::new_async().await;
+        let refresh = server
+            .mock("POST", "/v1/oauth/token")
+            .with_status(400)
+            .with_body(r#"{"error":"invalid_grant","error_description":"Refresh token expired"}"#)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        cache
+            .write_payload(
+                br#"{"five_hour":{"utilization":17,"resets_at":"2026-06-25T17:30:00Z"},
+                     "seven_day":{"utilization":77,"resets_at":"2026-06-26T12:00:00Z"}}"#,
+            )
+            .unwrap();
+
+        let creds = expired_creds_with_refresh();
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(200))
+            .build()
+            .unwrap();
+        let endpoints = Endpoints {
+            usage: "http://127.0.0.1:1/api/oauth/usage".into(),
+            token: format!("{}/v1/oauth/token", server.url()),
+        };
+        let outcome = fetch_snapshot(
+            &client,
+            &creds::CredsTarget::Explicit(creds.path().to_path_buf()),
+            &cache,
+            &endpoints,
+            Duration::from_secs(0),
+        )
+        .await
+        .unwrap();
+
+        assert!(outcome.stale);
+        assert_eq!(outcome.snapshot.weekly.utilization_pct, 77);
+        assert!(outcome.last_error.is_none());
+        assert!(cache.read_last_error().is_none());
+        assert!(
+            cache.backoff_remaining().is_none(),
+            "a retired refresh token must not arm the rate-limit backoff"
+        );
+        refresh.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn a_blank_access_token_is_a_credentials_error_not_a_rate_limit() {
+        // Signed-out credentials file: `.expect(0)` on every endpoint is the
+        // assertion — a blank Bearer must never reach the network, where it
+        // would earn a 401/429 and the 429 variant would arm the backoff.
+        let mut server = mockito::Server::new_async().await;
+        let refresh = server
+            .mock("POST", "/v1/oauth/token")
+            .expect(0)
+            .create_async()
+            .await;
+        let usage = server
+            .mock("GET", "/api/oauth/usage")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let mut f = NamedTempFile::new().unwrap();
+        f.write_all(
+            br#"{"claudeAiOauth":{
+                "accessToken":"","refreshToken":"",
+                "expiresAt":0,
+                "subscriptionType":"max","rateLimitTier":"default_claude_max_5x"
+            }}"#,
+        )
+        .unwrap();
+        f.flush().unwrap();
+
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            usage: format!("{}/api/oauth/usage", server.url()),
+            token: format!("{}/v1/oauth/token", server.url()),
+        };
+        let err = fetch_snapshot(
+            &client,
+            &creds::CredsTarget::Explicit(f.path().to_path_buf()),
+            &cache,
+            &endpoints,
+            Duration::from_secs(0),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            matches!(err, AppError::Credentials(ref msg) if msg.contains("run `claude`")),
+            "blank access token must be a credentials error with the login hint, got {err:?}"
+        );
+        assert!(
+            cache.backoff_remaining().is_none(),
+            "a signed-out file must never arm the 429 backoff"
+        );
+        refresh.assert_async().await;
+        usage.assert_async().await;
     }
 
     #[tokio::test]
@@ -645,7 +978,10 @@ mod tests {
         .unwrap();
 
         assert!(outcome.stale);
-        assert_eq!(outcome.snapshot.session.utilization_pct, 17);
+        assert_eq!(
+            outcome.snapshot.session.as_ref().unwrap().utilization_pct,
+            17
+        );
         assert!(outcome.last_error.is_none());
         assert!(cache.read_last_error().is_none());
         refresh.assert_async().await;
@@ -674,7 +1010,7 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.is_transient(), "expected transient error, got {err:?}");
-        assert_eq!(err.plan(), Some("Claude Max 5x"));
+        assert_eq!(err.plan(), Some("Claude Max"));
     }
 
     #[tokio::test]
@@ -706,7 +1042,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(err.plan(), Some("Claude Max 5x"));
+        assert_eq!(err.plan(), Some("Claude Max"));
         let message = err.user_message();
         assert!(message.contains("401"), "{message}");
         assert!(
@@ -714,5 +1050,66 @@ mod tests {
             "{message}"
         );
         assert!(!message.contains("invalid token"), "{message}");
+    }
+
+    /// The banked-reset block only exists when the request asks for it, and
+    /// the server reads the caller's surface off the User-Agent. Both live in
+    /// the production constants, so both are asserted against the constants —
+    /// a `USAGE_URL` that lost its query parameter would silently return a
+    /// payload with no `cedar_ember` key and the resets row would just stop
+    /// appearing, with nothing failing.
+    #[test]
+    fn the_usage_request_asks_for_banked_resets_as_a_recognised_client() {
+        assert!(
+            USAGE_URL.contains("cedar_ember=1"),
+            "the usage URL must opt into the banked-reset block: {USAGE_URL}"
+        );
+        assert!(
+            USAGE_USER_AGENT.starts_with("claude-cli/"),
+            "the `claude-code/<version>` form is rejected as an unknown \
+             surface: {USAGE_USER_AGENT}"
+        );
+    }
+
+    /// A refresh that fails falls back to the cached payload, and the cache
+    /// holds the raw response — so the grant has to survive the round trip.
+    /// It did not for SuperGrok until a test said so: a vendor can report its
+    /// resets for one refresh and then quietly stop mentioning them.
+    #[tokio::test]
+    async fn banked_resets_survive_the_cache_round_trip() {
+        let (_td, cache) = cache_fixture();
+        cache
+            .write_payload(
+                br#"{"five_hour":{"utilization":2},"seven_day":{"utilization":63},
+                     "cedar_ember":{"eligible":true,"grants":[
+                       {"id":"g","label":"Opus 5.5 launch reset","resets_left":1,
+                        "usable_now":true,"paused":false,
+                        "ends_at":"2026-10-22T16:00:00Z"}]}}"#,
+            )
+            .unwrap();
+
+        let creds = expired_creds_no_refresh();
+        let client = reqwest::Client::new();
+        // No server: the usage request fails and the cache is all there is.
+        let endpoints = Endpoints {
+            usage: "http://127.0.0.1:1/api/oauth/usage".into(),
+            token: "http://127.0.0.1:1/v1/oauth/token".into(),
+        };
+        let outcome = fetch_snapshot(
+            &client,
+            &creds::CredsTarget::Explicit(creds.path().to_path_buf()),
+            &cache,
+            &endpoints,
+            Duration::from_secs(600),
+        )
+        .await
+        .expect("the cached payload is served");
+
+        let credits = &outcome.snapshot.reset_credits;
+        assert_eq!(credits.available, 1);
+        assert_eq!(
+            credits.next_expiry(),
+            Some("2026-10-22T16:00:00Z".parse().unwrap())
+        );
     }
 }

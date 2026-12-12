@@ -2,7 +2,7 @@
 
 use std::future::Future;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use super::scope::ScopePaths;
 use super::{acp, direct, resets, scope, types};
 
 const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
-const CACHE_SCHEMA: u8 = 3;
+const CACHE_SCHEMA: u8 = 4;
 
 /// This vendor's [`Outcome`](crate::outcome::Outcome) — the shared shape,
 /// specialised to its snapshot.
@@ -55,6 +55,11 @@ async fn fetch_billing_any(
         },
     }?;
     response.reset_credits = resets::fetch(&scope_paths.auth).await.unwrap_or_default();
+    if response.subscription_tier_display.is_none()
+        && let Ok(Some(display)) = direct::fetch_plan_display(&scope_paths.auth).await
+    {
+        response.subscription_tier_display = Some(display);
+    }
     Ok(response)
 }
 
@@ -80,6 +85,17 @@ where
         && !period_has_ended(&outcome.snapshot, now)
     {
         return Ok(outcome);
+    }
+    // An ended period or an unverifiable login cannot be shown, but neither
+    // makes another billing request safe while the shared backoff is armed.
+    if let Some(remaining) = cache.backoff_remaining() {
+        return Err(AppError::Http {
+            status: 429,
+            body: format!(
+                "rate limited; next attempt in {}",
+                crate::cache::human_backoff(remaining)
+            ),
+        });
     }
 
     match fetch_billing().await {
@@ -130,6 +146,14 @@ struct CachedSnapshot {
     prepaid_balance: Option<f64>,
     #[serde(default)]
     reset_credits: crate::usage::ResetCredits,
+    #[serde(default)]
+    products: Vec<crate::usage::SuperGrokProduct>,
+    /// Absent on caches written before additional usage was recorded. Those
+    /// still load; the line stays hidden until the next refresh.
+    #[serde(default)]
+    on_demand_used_cents: Option<i64>,
+    #[serde(default)]
+    on_demand_cap_cents: Option<i64>,
 }
 
 impl CachedEnvelope {
@@ -149,6 +173,9 @@ impl CachedEnvelope {
                 reset_at: snapshot.reset_at,
                 prepaid_balance: snapshot.prepaid_balance,
                 reset_credits: snapshot.reset_credits.clone(),
+                products: snapshot.products.clone(),
+                on_demand_used_cents: snapshot.on_demand_used_cents,
+                on_demand_cap_cents: snapshot.on_demand_cap_cents,
             },
         }
     }
@@ -206,6 +233,27 @@ fn parse_cache(bytes: &[u8], account_scope: &str) -> Result<SuperGrokSnapshot> {
             "SuperGrok cached reset credits are inconsistent".into(),
         ));
     }
+    for product in &cached.snapshot.products {
+        if !(0..=100).contains(&product.percent)
+            || product.label.is_empty()
+            || product.label.chars().count() > 128
+            || product.label.chars().any(char::is_control)
+        {
+            return Err(AppError::Schema(
+                "SuperGrok cached product row is invalid".into(),
+            ));
+        }
+    }
+    for (name, cents) in [
+        ("on-demand spend", cached.snapshot.on_demand_used_cents),
+        ("on-demand cap", cached.snapshot.on_demand_cap_cents),
+    ] {
+        if cents.is_some_and(|cents| cents < 0) {
+            return Err(AppError::Schema(format!(
+                "SuperGrok cached {name} is invalid"
+            )));
+        }
+    }
 
     Ok(SuperGrokSnapshot {
         plan: cached.snapshot.plan,
@@ -215,6 +263,9 @@ fn parse_cache(bytes: &[u8], account_scope: &str) -> Result<SuperGrokSnapshot> {
         reset_at: cached.snapshot.reset_at,
         prepaid_balance: cached.snapshot.prepaid_balance,
         reset_credits: cached.snapshot.reset_credits,
+        products: cached.snapshot.products,
+        on_demand_used_cents: cached.snapshot.on_demand_used_cents,
+        on_demand_cap_cents: cached.snapshot.on_demand_cap_cents,
     })
 }
 
@@ -241,11 +292,16 @@ fn fallback(
     now: DateTime<Utc>,
     original: AppError,
 ) -> Result<FetchOutcome> {
+    // A 429 must stop the next request even when there is no usable figure to
+    // attach an error to (a cold cache, an ended period, or a changed login).
+    if matches!(original, AppError::Http { status: 429, .. }) {
+        cache.note_rate_limit_at(SystemTime::now());
+    }
     let Some(account_scope) = account_scope else {
         return Err(original);
     };
     let error = error_to_pair(&original);
-    let outcome = crate::outcome::fallback(cache, Some(error.clone()), original, |bytes| {
+    let mut outcome = crate::outcome::fallback(cache, None, original, |bytes| {
         let snapshot = parse_cache(bytes, account_scope)?;
         if period_has_ended(&snapshot, now) {
             return Err(AppError::Schema(
@@ -255,9 +311,10 @@ fn fallback(
         Ok(snapshot)
     })?;
     // Only once a figure is actually going on screen is the failure worth
-    // recording beside it.
+    // recording beside it, and the outcome shows what was recorded: the
+    // cache redacts an auth failure's body, the raw pair does not.
     cache.mark_stale();
-    cache.write_last_error(error.0, &error.1);
+    outcome.last_error = Some(cache.write_last_error(error.0, &error.1));
     Ok(outcome)
 }
 
@@ -378,6 +435,59 @@ mod tests {
         });
         let snapshot = parse_cache(cached.to_string().as_bytes(), "scope-a").unwrap();
         assert!(snapshot.reset_credits.is_empty());
+        assert!(snapshot.additional_usage_text().is_none());
+    }
+
+    /// Additional usage is part of the billing snapshot, so a cache hit has to
+    /// keep it. A cache from before the field existed stays valid and silent.
+    #[tokio::test]
+    async fn additional_usage_survives_the_cache_round_trip() {
+        let (_td, cache) = fixture();
+        let mut response = weekly_response(10.0);
+        response.config.as_mut().unwrap().on_demand_used = Some(types::Cent { val: 250 });
+        response.config.as_mut().unwrap().on_demand_cap = Some(types::Cent { val: 5000 });
+        let fresh = fetch_snapshot_with(
+            &cache,
+            Duration::from_secs(3600),
+            now(),
+            || Some("scope-a".into()),
+            || async { Ok(response) },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fresh.snapshot.additional_usage_text().as_deref(),
+            Some("$2.50 / $50.00")
+        );
+
+        let cached = fetch_snapshot_with(
+            &cache,
+            Duration::from_secs(3600),
+            now(),
+            || Some("scope-a".into()),
+            || async { panic!("a fresh cache must not refetch") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cached.snapshot.on_demand_used_cents, Some(250));
+        assert_eq!(cached.snapshot.on_demand_cap_cents, Some(5000));
+    }
+
+    #[test]
+    fn a_negative_cached_on_demand_amount_is_rejected() {
+        let cached = serde_json::json!({
+            "schema": CACHE_SCHEMA,
+            "scope": "scope-a",
+            "snapshot": {
+                "plan": "SuperGrok",
+                "percent": 5,
+                "period": "weekly",
+                "reset_at": null,
+                "prepaid_balance": null,
+                "on_demand_used_cents": -1
+            }
+        });
+        assert!(parse_cache(cached.to_string().as_bytes(), "scope-a").is_err());
     }
 
     #[tokio::test]
@@ -483,6 +593,42 @@ mod tests {
         assert!(other_scope.is_err());
     }
 
+    /// An auth failure's body can echo the account. The cache keeps a neutral
+    /// message instead, and the outcome shown beside the stale figure must
+    /// carry that same message rather than the body.
+    #[tokio::test]
+    async fn an_auth_failure_body_never_reaches_the_outcome() {
+        let (_td, cache) = fixture();
+        cache.ensure_dir().unwrap();
+        let snapshot = types::to_snapshot(weekly_response(33.0), "scope-a").unwrap();
+        cache
+            .write_payload(
+                &serde_json::to_vec(&CachedEnvelope::from_snapshot("scope-a", &snapshot)).unwrap(),
+            )
+            .unwrap();
+
+        let fallback = fetch_snapshot_with(
+            &cache,
+            Duration::ZERO,
+            now(),
+            || Some("scope-a".into()),
+            || async {
+                Err(AppError::Http {
+                    status: 401,
+                    body: "user@example.test <credential>".into(),
+                })
+            },
+        )
+        .await
+        .unwrap();
+        assert!(fallback.stale);
+        assert_eq!(
+            fallback.last_error,
+            Some((401, crate::error::AUTH_FAILURE_MESSAGE.to_string()))
+        );
+        assert_eq!(cache.read_last_error(), fallback.last_error);
+    }
+
     #[tokio::test]
     async fn malformed_live_billing_preserves_the_last_good_same_scope_cache() {
         let (_td, cache) = fixture();
@@ -554,6 +700,100 @@ mod tests {
         )
         .await;
         assert!(outcome.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_active_backoff_survives_an_ended_period_or_unusable_scope() {
+        for scope in [Some("scope-a"), Some("scope-b"), None] {
+            let (_td, cache) = fixture();
+            let snapshot = types::to_snapshot(weekly_response(88.0), "scope-a").unwrap();
+            cache
+                .write_payload(
+                    &serde_json::to_vec(&CachedEnvelope::from_snapshot("scope-a", &snapshot))
+                        .unwrap(),
+                )
+                .unwrap();
+            cache.write_last_error(429, "billing limited");
+            let marker = std::fs::read(cache.retry_after_path()).unwrap();
+            let error = fetch_snapshot_with(
+                &cache,
+                Duration::ZERO,
+                snapshot.reset_at.unwrap(),
+                || scope.map(str::to_string),
+                || async { panic!("billing must not be called during backoff") },
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(error, AppError::Http { status: 429, .. }));
+            assert!(error.to_string().contains("next attempt in"));
+            assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), marker);
+            assert_eq!(
+                cache.read_last_error(),
+                Some((429, "billing limited".into()))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_429_after_the_period_ends_arms_backoff_without_a_usable_cache() {
+        let (_td, cache) = fixture();
+        let snapshot = types::to_snapshot(weekly_response(88.0), "scope-a").unwrap();
+        cache
+            .write_payload(
+                &serde_json::to_vec(&CachedEnvelope::from_snapshot("scope-a", &snapshot)).unwrap(),
+            )
+            .unwrap();
+        let calls = AtomicUsize::new(0);
+        for attempt in 0..2 {
+            let error = fetch_snapshot_with(
+                &cache,
+                Duration::ZERO,
+                snapshot.reset_at.unwrap(),
+                || Some("scope-a".into()),
+                || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Err(AppError::Http {
+                        status: 429,
+                        body: "billing limited".into(),
+                    })
+                },
+            )
+            .await
+            .unwrap_err();
+            assert!(matches!(error, AppError::Http { status: 429, .. }));
+            if attempt == 0 {
+                assert!(error.to_string().contains("billing limited"));
+            } else {
+                assert!(error.to_string().contains("next attempt in"));
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(cache.backoff_remaining().is_some());
+        assert!(cache.read_last_error().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_active_backoff_keeps_a_current_same_scope_period_visible() {
+        let (_td, cache) = fixture();
+        let snapshot = types::to_snapshot(weekly_response(33.0), "scope-a").unwrap();
+        cache
+            .write_payload(
+                &serde_json::to_vec(&CachedEnvelope::from_snapshot("scope-a", &snapshot)).unwrap(),
+            )
+            .unwrap();
+        cache.write_last_error(429, "billing limited");
+        let outcome = fetch_snapshot_with(
+            &cache,
+            Duration::from_secs(60),
+            now(),
+            || Some("scope-a".into()),
+            || async { panic!("a usable cache must be served during backoff") },
+        )
+        .await
+        .unwrap();
+        assert!(outcome.stale);
+        assert_eq!(outcome.snapshot.weekly_pct, 33);
+        assert_eq!(outcome.last_error, Some((429, "billing limited".into())));
     }
 
     #[test]

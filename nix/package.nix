@@ -24,16 +24,31 @@ rustPlatform.buildRustPackage {
     fileset = lib.fileset.unions [
       ../Cargo.toml
       ../Cargo.lock
+      # The tray hosts `include_str!` the popover from OUT_DIR, which only
+      # exists when the build script runs; without it the darwin build has no
+      # `OUT_DIR` at all. On Linux it returns at once.
+      ../build.rs
       ../src
       ../tests
       ../config.example.toml
       ../README.md
       ../LICENSE
+      # A cross-platform regression test scans the legacy macOS launcher for
+      # bare command names. `include_str!` needs the source in the Nix sandbox
+      # even though Swift itself is not built on Linux.
+      ../macos/ai-usagebar-menubar.swift
+      # Native application glyph selected by the macOS menu-bar host.
+      ../macos/menu-bar-icon.svg
+      ../macos/menu-bar-icon.LICENSE
+      ../macos/LICENSE-APACHE-2.0
       # `src/tray/icon.rs` is not Windows-gated — it `include_bytes!`s the tray
       # glyphs on every target, so the build fails without them here. Only the
       # .rgba files: the popover's TypeScript is built by `build.rs` on Windows
       # only, and pulling it in would rebuild this derivation on every UI edit.
       (lib.fileset.fileFilter (file: file.hasExt "rgba") ../windows)
+      # `src/tray/marks.rs` (menu-bar logos) is not gated either: it
+      # `include_bytes!`s the popover's provider SVGs. Only that folder.
+      (lib.fileset.fileFilter (file: file.hasExt "svg") ../windows/popover/src/icons/providers)
     ];
   };
 

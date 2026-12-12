@@ -1,7 +1,7 @@
-//! Venice AI balances from the API-key rate-limits endpoint.
+//! Venice balances from the inference-key rate-limits endpoint.
 
-pub mod fetch;
-pub mod types;
-pub mod vendor;
+mod fetch;
+mod types;
+pub(crate) mod vendor;
 
-pub use fetch::{FetchOutcome, fetch_snapshot};
+pub(crate) use fetch::fetch_snapshot;

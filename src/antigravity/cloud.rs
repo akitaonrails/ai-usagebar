@@ -1,4 +1,4 @@
-//! Google Cloud Code client for the Antigravity "app closed" fallback.
+//! Google Cloud Code client for Antigravity's saved-session fallback.
 //!
 //! When no Antigravity product is running there is no loopback RPC to ask, but
 //! the Google session Antigravity saved in the OS keyring (`credential.rs`)
@@ -46,8 +46,24 @@ const REFRESH_FAILED: &str = "Antigravity token refresh failed";
 const SESSION_EXPIRED: &str =
     "Antigravity's saved Google session expired; open Antigravity to sign in again";
 
-/// Where the fallback talks to. Quota and plan each try every base in order
-/// (the daily channel first, as the product does); tests point them at mockito.
+/// The fixed body [`fetch_quota`] reports for a 403 whose payload carries
+/// `SUBSCRIPTION_REQUIRED` (#256). Shared with `fetch.rs`, which must
+/// recognise exactly this verdict and pass it through.
+const NO_PLAN_QUOTA: &str = "this account's plan has no Antigravity quota — the Cloud Code \
+                             API requires a paid subscription, so there is nothing to \
+                             report (disable [antigravity] if this is expected)";
+
+/// Exactly the plan-verdict 403 [`fetch_quota`] constructs — status *and* the
+/// fixed body, never the upstream's text — so the remote path can pass it
+/// through without a refresh, a retry, or an `agy` run. Any other 403 is a
+/// rejected token and keeps the refresh-and-retry treatment.
+pub(crate) fn is_no_plan_quota(e: &AppError) -> bool {
+    matches!(e, AppError::Http { status: 403, body } if body == NO_PLAN_QUOTA)
+}
+
+/// Where the fallback talks to. Quota and plan each try every base in order —
+/// quota from prod, the plan from the daily channel as the product does (see
+/// [`Endpoints::default`]); tests point them at mockito.
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     pub quota: Vec<String>,
@@ -58,9 +74,16 @@ pub struct Endpoints {
 impl Default for Endpoints {
     fn default() -> Self {
         Self {
+            // Quota leads with prod: the daily channel answers 200 but serves
+            // an incomplete summary (no Gemini group), which the lenient
+            // parser would accept as zeros-where-it-has-no-buckets and hide
+            // real Gemini usage behind the third-party pool's figures. Daily
+            // stays as failover, the role it already played for transport
+            // failures. The plan lookup keeps its original order — a label
+            // has no per-group hole to hide.
             quota: vec![
-                format!("{DAILY_BASE}{QUOTA_PATH}"),
                 format!("{PROD_BASE}{QUOTA_PATH}"),
+                format!("{DAILY_BASE}{QUOTA_PATH}"),
             ],
             load_code_assist: vec![
                 format!("{DAILY_BASE}{LOAD_CODE_ASSIST_PATH}"),
@@ -157,6 +180,25 @@ pub async fn fetch_quota(
         };
         let status = resp.status();
         if matches!(status.as_u16(), 401 | 403) {
+            // Google answers 403 with `SUBSCRIPTION_REQUIRED` when the
+            // account's plan does not include Antigravity — the session is
+            // fine, the plan is the problem, and the generic "session was
+            // rejected" wording sends the user to re-sign-in for nothing
+            // (#256). Only a body that says otherwise keeps that wording.
+            if status.as_u16() == 403 {
+                if let Ok(bytes) = read_body_capped(resp, MAX_BODY_BYTES).await
+                    && String::from_utf8_lossy(&bytes).contains("SUBSCRIPTION_REQUIRED")
+                {
+                    return Err(AppError::Http {
+                        status: 403,
+                        body: NO_PLAN_QUOTA.into(),
+                    });
+                }
+                return Err(AppError::Http {
+                    status: 403,
+                    body: SESSION_REJECTED.into(),
+                });
+            }
             return Err(AppError::Http {
                 status: status.as_u16(),
                 body: SESSION_REJECTED.into(),
@@ -455,20 +497,20 @@ mod tests {
     fn endpoints(server: &mockito::Server) -> Endpoints {
         let base = server.url();
         Endpoints {
-            quota: vec![format!("{base}/daily/quota"), format!("{base}/prod/quota")],
+            quota: vec![format!("{base}/prod/quota"), format!("{base}/daily/quota")],
             load_code_assist: vec![format!("{base}/daily/plan"), format!("{base}/prod/plan")],
             token: format!("{base}/token"),
         }
     }
 
     #[test]
-    fn default_endpoints_try_daily_then_prod() {
+    fn default_endpoints_try_prod_then_daily_for_quota() {
         let e = Endpoints::default();
         assert_eq!(
             e.quota,
             vec![
-                "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
                 "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
+                "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary",
             ]
         );
         assert_eq!(
@@ -499,10 +541,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quota_falls_through_from_daily_to_prod() {
+    async fn quota_falls_through_from_prod_to_daily() {
         let mut server = mockito::Server::new_async().await;
-        let daily = server
-            .mock("POST", "/daily/quota")
+        let prod = server
+            .mock("POST", "/prod/quota")
             .match_header("authorization", "Bearer AT")
             .match_header("content-type", "application/json")
             .match_header("accept", "application/json")
@@ -513,8 +555,8 @@ mod tests {
             .expect(1)
             .create_async()
             .await;
-        let prod = server
-            .mock("POST", "/prod/quota")
+        let daily = server
+            .mock("POST", "/daily/quota")
             .match_header("authorization", "Bearer AT")
             .match_header("user-agent", "antigravity")
             .with_status(200)
@@ -527,22 +569,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value["response"]["buckets"][0]["remainingFraction"], 0.5);
-        daily.assert_async().await;
         prod.assert_async().await;
+        daily.assert_async().await;
     }
 
     #[tokio::test]
     async fn quota_401_stops_without_trying_the_next_base() {
         let mut server = mockito::Server::new_async().await;
-        let daily = server
-            .mock("POST", "/daily/quota")
+        let prod = server
+            .mock("POST", "/prod/quota")
             .with_status(401)
             .with_body(r#"{"error":{"message":"sensitive detail"}}"#)
             .expect(1)
             .create_async()
             .await;
-        let prod = server
-            .mock("POST", "/prod/quota")
+        let daily = server
+            .mock("POST", "/daily/quota")
             .with_status(200)
             .with_body("{}")
             .expect(0)
@@ -564,15 +606,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn quota_reports_the_last_error_when_every_base_fails() {
+    async fn quota_403_subscription_required_names_the_real_problem() {
+        // #256: a free-plan account gets 403 SUBSCRIPTION_REQUIRED — the
+        // session is fine, the plan is the problem. The wording must say so
+        // instead of sending the user to re-sign-in for nothing.
+        let mut server = mockito::Server::new_async().await;
+        let prod = server
+            .mock("POST", "/prod/quota")
+            .with_status(403)
+            .with_body(
+                r#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":
+                     [{"reason":"SUBSCRIPTION_REQUIRED","domain":"cloud.google.com"}]}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let daily = server
+            .mock("POST", "/daily/quota")
+            .with_status(200)
+            .with_body("{}")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let err = fetch_quota(&reqwest::Client::new(), &endpoints(&server), "AT")
+            .await
+            .unwrap_err();
+        match err {
+            AppError::Http { status, body } => {
+                assert_eq!(status, 403);
+                assert!(body.contains("paid subscription"), "{body}");
+                assert!(!body.contains("SUBSCRIPTION_REQUIRED"), "{body}");
+            }
+            other => panic!("expected Http, got {other:?}"),
+        }
+        daily.assert_async().await;
+        prod.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn quota_403_without_subscription_reason_keeps_the_session_wording() {
         let mut server = mockito::Server::new_async().await;
         server
             .mock("POST", "/daily/quota")
+            .with_status(403)
+            .with_body(r#"{"error":{"message":"acl detail"}}"#)
+            .create_async()
+            .await;
+
+        let err = fetch_quota(&reqwest::Client::new(), &endpoints(&server), "AT")
+            .await
+            .unwrap_err();
+        match err {
+            AppError::Http { status, body } => {
+                assert_eq!(status, 403);
+                assert_eq!(body, SESSION_REJECTED);
+            }
+            other => panic!("expected Http, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn quota_reports_the_last_error_when_every_base_fails() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("POST", "/prod/quota")
             .with_status(500)
             .create_async()
             .await;
         server
-            .mock("POST", "/prod/quota")
+            .mock("POST", "/daily/quota")
             .with_status(503)
             .with_body("private upstream text")
             .create_async()

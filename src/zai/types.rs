@@ -268,7 +268,7 @@ impl Envelope {
 }
 
 fn to_window(l: &LimitEntry, dur: chrono::Duration) -> Option<UsageWindow> {
-    let utilization_pct = l.percentage?.round().clamp(0.0, 100.0) as i32;
+    let utilization_pct = i32::from(crate::format::clamp_pct(l.percentage?));
     let resets_at = l
         .next_reset_time
         .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis);
@@ -484,6 +484,25 @@ mod tests {
     fn check_ok_accepts_the_real_response_shape() {
         let env: Envelope = serde_json::from_str(REAL_BODY).unwrap();
         env.check_ok().unwrap();
+    }
+
+    /// Regression (2026-10-17): z.ai answers an invalid key with HTTP 200 and
+    /// a body that parses as a perfectly shaped envelope — every field has a
+    /// serde default, `code: 1000`, `"Authentication Failed"`. It must be
+    /// rejected as a failure, never cached or rendered as usage. The incident
+    /// was a stale inline `[zai] api_key` the bar's process fell through to
+    /// (its shell lacked the valid `ZAI_API_KEY` env var that masked it
+    /// everywhere else).
+    #[test]
+    fn check_ok_rejects_the_http200_auth_failure_envelope() {
+        let body = r#"{"code":1000,"msg":"Authentication Failed"}"#;
+        let env: Envelope = serde_json::from_str(body).unwrap();
+        let err = env.check_ok().unwrap_err().to_string();
+        assert!(err.contains("1000"), "error names the API code: {err}");
+        assert!(
+            err.contains("Authentication Failed"),
+            "error carries the API message: {err}"
+        );
     }
 
     #[test]

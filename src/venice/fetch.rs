@@ -1,137 +1,208 @@
-//! Venice fetch — API-key balances from `/api_keys/rate_limits`.
-
+//! Read Venice balances with an inference API key.
 use std::time::Duration;
 
-use crate::cache::{Cache, acquire_lock_async};
-use crate::error::{AppError, Result};
-use crate::usage::VeniceSnapshot;
-use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
+use serde::{Deserialize, Serialize};
 
-use super::types::parse_snapshot;
+use crate::cache::{Cache, acquire_lock_async, scoped_target};
+use crate::error::{AUTH_FAILURE_MESSAGE, AppError, Result};
+use crate::outcome::{Outcome, fallback, fresh_scoped};
+use crate::usage::{VendorSnapshot, VeniceSnapshot};
+use crate::vendor::{MAX_BODY_BYTES, VendorOutcome, read_body_capped};
 
-pub const BASE_URL: &str = "https://api.venice.ai/api/v1";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+use super::types::{parse_snapshot, validate_snapshot};
+
+const RATE_LIMITS_URL: &str = "https://api.venice.ai/api/v1/api_keys/rate_limits";
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone)]
-pub struct Endpoints {
-    pub rate_limits: String,
-}
+pub(crate) type FetchOutcome = Outcome<VeniceSnapshot>;
 
-impl Default for Endpoints {
-    fn default() -> Self {
-        Self {
-            rate_limits: format!("{BASE_URL}/api_keys/rate_limits"),
-        }
+impl From<FetchOutcome> for VendorOutcome {
+    fn from(outcome: FetchOutcome) -> Self {
+        outcome.map(VendorSnapshot::Venice)
     }
 }
 
-pub type FetchOutcome = crate::outcome::Outcome<VeniceSnapshot>;
+#[derive(Serialize, Deserialize)]
+struct Cached {
+    target: String,
+    snapshot: VeniceSnapshot,
+}
 
-pub async fn fetch_snapshot(
+fn parse_cache(bytes: &[u8], target: &str) -> Result<VeniceSnapshot> {
+    let cached: Cached = serde_json::from_slice(bytes)
+        .map_err(|_| AppError::Schema("Venice balance cache is invalid".into()))?;
+    if cached.target != target {
+        return Err(AppError::Schema(
+            "Venice balance cache belongs to a different key; refetching".into(),
+        ));
+    }
+    validate_snapshot(cached.snapshot)
+}
+
+pub(crate) async fn fetch_snapshot(
     client: &reqwest::Client,
     api_key: &str,
     cache: &Cache,
-    endpoints: &Endpoints,
-    cache_ttl: Duration,
+    ttl: Duration,
+) -> Result<FetchOutcome> {
+    fetch_snapshot_at(client, api_key, cache, ttl, RATE_LIMITS_URL).await
+}
+
+async fn fetch_snapshot_at(
+    client: &reqwest::Client,
+    api_key: &str,
+    cache: &Cache,
+    ttl: Duration,
+    endpoint: &str,
 ) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
-
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
-        && let Ok(outcome) = reuse_cache(&bytes, cache, false)
-    {
+    let target = scoped_target(&[api_key, endpoint]);
+    let cached = |bytes: &[u8]| parse_cache(bytes, &target);
+    if let Some(outcome) = fresh_scoped(cache, &target, ttl, |bytes, _| cached(bytes))? {
         return Ok(outcome);
     }
 
-    match fetch_live(client, endpoints, api_key).await {
-        Ok(snapshot) => {
-            let bytes = serde_json::to_vec(&serde_json::json!({"snapshot": {
-                "usd": snapshot.usd,
-                "diem": snapshot.diem,
-                "bundled_credits": snapshot.bundled_credits,
-                "access_permitted": snapshot.access_permitted,
-            }}))?;
-            cache.write_payload(&bytes)?;
-            Ok(crate::outcome::Outcome::fresh(snapshot))
-        }
-        Err(e) if e.is_transient() => crate::outcome::fallback(cache, None, e, parse_cache),
-        Err(AppError::Http { status, body }) => {
-            cache.mark_stale();
-            let diag = cache.write_last_error(status, &body);
-            crate::outcome::fallback(
-                cache,
-                Some(diag),
-                AppError::Http { status, body },
-                parse_cache,
-            )
-        }
-        Err(e) => {
-            cache.mark_stale();
-            let diag = cache.write_last_error(0, &e.to_string());
-            crate::outcome::fallback(cache, Some(diag), e, parse_cache)
-        }
-    }
-}
-
-fn reuse_cache(bytes: &[u8], cache: &Cache, stale: bool) -> Result<FetchOutcome> {
-    Ok(crate::outcome::Outcome::cached(
-        parse_cache(bytes)?,
-        cache,
-        stale,
-    ))
-}
-
-fn parse_cache(bytes: &[u8]) -> Result<VeniceSnapshot> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)?;
-    let snap = value
-        .get("snapshot")
-        .ok_or_else(|| AppError::Schema("venice cache missing 'snapshot'".into()))?;
-    let number = |field: &str| -> Result<f64> {
-        let value = snap[field]
-            .as_f64()
-            .ok_or_else(|| AppError::Schema(format!("venice cache missing '{field}'")))?;
-        if value.is_finite() && value >= 0.0 {
-            Ok(value)
-        } else {
-            Err(AppError::Schema(format!(
-                "venice cache '{field}' is invalid"
-            )))
-        }
-    };
-    Ok(VeniceSnapshot {
-        usd: number("usd")?,
-        diem: number("diem")?,
-        bundled_credits: number("bundled_credits")?,
-        access_permitted: snap["access_permitted"]
-            .as_bool()
-            .ok_or_else(|| AppError::Schema("venice cache missing 'access_permitted'".into()))?,
-    })
-}
-
-async fn fetch_live(
-    client: &reqwest::Client,
-    endpoints: &Endpoints,
-    api_key: &str,
-) -> Result<VeniceSnapshot> {
-    let response = tokio::time::timeout(
-        HTTP_TIMEOUT,
-        client
-            .get(&endpoints.rate_limits)
+    let request = async {
+        let response = client
+            .get(endpoint)
             .bearer_auth(api_key)
-            .send(),
-    )
-    .await
-    .map_err(|_| AppError::Transport(format!("venice timeout: {}", endpoints.rate_limits)))??;
-
-    let status = response.status();
-    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
-    if !status.is_success() {
-        let body = String::from_utf8_lossy(&bytes).chars().take(200).collect();
-        return Err(AppError::Http {
-            status: status.as_u16(),
-            body,
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        if !response.status().is_success() {
+            return Err(AppError::Http {
+                status,
+                body: if matches!(status, 401 | 403) {
+                    AUTH_FAILURE_MESSAGE
+                } else {
+                    "Venice balance request failed"
+                }
+                .into(),
+            });
+        }
+        parse_snapshot(&read_body_capped(response, MAX_BODY_BYTES).await?)
+    };
+    let result = tokio::time::timeout(REQUEST_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Transport(
+                "Venice balance request timed out".into(),
+            ))
         });
+
+    match result {
+        Ok(snapshot) => {
+            cache.write_payload(&serde_json::to_vec(&Cached { target, snapshot })?)?;
+            Ok(Outcome::fresh(snapshot))
+        }
+        Err(error) if error.is_transient() => fallback(cache, None, error, cached),
+        Err(error) => {
+            cache.mark_stale();
+            let diagnostic = match &error {
+                AppError::Http { status, body } => cache.write_last_error(*status, body),
+                other => cache.write_last_error(0, &other.to_string()),
+            };
+            fallback(cache, Some(diagnostic), error, cached)
+        }
     }
-    parse_snapshot(&bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROUTE: &str = "/api/v1/api_keys/rate_limits";
+    const BALANCES: &str = r#"{
+      "data": {
+        "accessPermitted": true,
+        "balances": {"USD": 50.23, "DIEM": 100.023, "BUNDLED_CREDITS": 2.125},
+        "ignored": "not part of the balance cache"
+      }
+    }"#;
+
+    #[tokio::test]
+    async fn keeps_a_rejected_keys_own_snapshot_but_never_another_keys_balance() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::at(dir.path().join("venice"));
+        let client = crate::widget::run::http_client().unwrap();
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}{ROUTE}", server.url());
+        let ok = server
+            .mock("GET", ROUTE)
+            .match_header("authorization", "Bearer example-first-key")
+            .with_body(BALANCES)
+            .create_async()
+            .await;
+        let fresh = fetch_snapshot_at(&client, "example-first-key", &cache, Duration::ZERO, &url)
+            .await
+            .unwrap();
+        assert_eq!(fresh.snapshot.diem, 100.023);
+        assert!(!fresh.stale);
+        ok.assert_async().await;
+        ok.remove_async().await;
+        let payload = String::from_utf8(cache.maybe_payload().unwrap().unwrap()).unwrap();
+        assert!(!payload.contains("example-first-key"));
+        assert!(!payload.contains("ignored"));
+
+        let revoked = server
+            .mock("GET", ROUTE)
+            .match_header("authorization", "Bearer example-first-key")
+            .with_status(401)
+            .with_body("request declined")
+            .create_async()
+            .await;
+        let stale = fetch_snapshot_at(&client, "example-first-key", &cache, Duration::ZERO, &url)
+            .await
+            .unwrap();
+        assert!(stale.stale);
+        assert_eq!(stale.snapshot, fresh.snapshot);
+        assert_eq!(stale.last_error, Some((401, AUTH_FAILURE_MESSAGE.into())));
+        revoked.assert_async().await;
+
+        let rejected = server
+            .mock("GET", ROUTE)
+            .match_header("authorization", "Bearer example-second-key")
+            .with_status(403)
+            .with_body("request declined")
+            .create_async()
+            .await;
+        let err = fetch_snapshot_at(
+            &client,
+            "example-second-key",
+            &cache,
+            Duration::from_secs(60),
+            &url,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, AppError::Http { status: 403, body } if body == AUTH_FAILURE_MESSAGE)
+        );
+        rejected.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn respects_cooldown_when_no_reading_can_be_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::at(dir.path().join("venice"));
+        let client = crate::widget::run::http_client().unwrap();
+        let mut server = mockito::Server::new_async().await;
+        let url = format!("{}{ROUTE}", server.url());
+        let limited = server
+            .mock("GET", ROUTE)
+            .with_status(429)
+            .expect(1)
+            .create_async()
+            .await;
+        for _ in 0..2 {
+            assert!(matches!(
+                fetch_snapshot_at(&client, "example-key", &cache, Duration::ZERO, &url).await,
+                Err(AppError::Http { status: 429, .. })
+            ));
+        }
+        limited.assert_async().await;
+    }
 }

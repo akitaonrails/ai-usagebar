@@ -6,11 +6,15 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 
 use crate::countdown;
-use crate::format::{placeholders, reset_credit_lines, reset_credits, substitute, updated_at_hm};
-use crate::pacing::{self, PaceSeverity};
+use crate::format::{
+    placeholders, reset_credit_lines, reset_credits, substitute, updated_at_hm, window_placeholders,
+};
+use crate::pacing::PaceSeverity;
 use crate::pango::{color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
-use crate::tooltip::{Line as TooltipLine, push_window, render_bordered};
+use crate::tooltip::{
+    Line as TooltipLine, WindowRow, push_window, push_window_with_row, render_bordered,
+};
 use crate::usage::{OpenAiSnapshot, OpenAiSource, UsageWindow};
 use crate::vendor::{RenderOpts, VendorId, VendorOutcome};
 use crate::waybar::{Class, WaybarOutput};
@@ -50,7 +54,8 @@ pub fn build_placeholders(
         .and_then(|c| c.approx_cloud_messages)
         .map(|(a, b)| format!("{a}-{b}"))
         .unwrap_or_default();
-    let reset_summary = reset_credits(&snap.reset_credits);
+    let resets = snap.reset_credits.clone().unwrap_or_default();
+    let reset_summary = reset_credits(&resets);
 
     placeholders(vec![
         ("icon", "󱢆".to_string()),
@@ -80,10 +85,7 @@ pub fn build_placeholders(
         ("oai_credit_balance", credit_balance),
         ("oai_local_msgs", local_msgs),
         ("oai_cloud_msgs", cloud_msgs),
-        (
-            "oai_resets_available",
-            snap.reset_credits.available.to_string(),
-        ),
+        ("oai_resets_available", resets.available.to_string()),
         ("oai_resets", reset_summary),
         (
             "oai_extra_limits",
@@ -112,37 +114,54 @@ pub fn build_placeholders(
     ])
 }
 
-#[derive(Default)]
-struct WindowPlaceholderValues {
-    pct: String,
-    reset: String,
-    elapsed: String,
-    ratio_pace: String,
-    point_pace: String,
+/// The Credits block's balance line, shared by the Waybar tooltip and the
+/// TUI. The block is already labelled Credits, so the line is the figure
+/// alone: `unlimited`, a count of Codex credits with its thousands grouped
+/// (`62,500`), or a non-numeric string as the vendor sent it. The
+/// deserializer (`types.rs`) normalizes every numeric input to a bare count,
+/// so this one place decides "is it a count?" and the two renderers cannot
+/// disagree.
+pub(crate) fn credit_balance_label(c: &crate::usage::OpenAiCredits) -> String {
+    if c.unlimited {
+        return "unlimited".into();
+    }
+    if credit_balance_is_count(&c.balance) {
+        return group_thousands(c.balance.trim());
+    }
+    c.balance.clone()
 }
 
-fn window_placeholders(
-    window: Option<&UsageWindow>,
-    opts: &RenderOpts,
-    now: DateTime<Utc>,
-) -> WindowPlaceholderValues {
-    let Some(window) = window else {
-        return WindowPlaceholderValues::default();
+/// `62500` → `62,500`, `-1234.5` → `-1,234.5`: commas between the integer
+/// part's groups of three, the sign and the fraction left as they were.
+fn group_thousands(count: &str) -> String {
+    let (sign, unsigned) = match count.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", count),
     };
-    let pace = pacing::calc(
-        window.utilization_pct,
-        window.resets_at,
-        now,
-        window.window_duration,
-        opts.pace_tolerance,
-    );
-    WindowPlaceholderValues {
-        pct: window.utilization_pct.to_string(),
-        reset: countdown::format(window.resets_at, now),
-        elapsed: pace.elapsed_pct.to_string(),
-        ratio_pace: pace.ratio_pace.glyph().to_string(),
-        point_pace: pace.point_pace.glyph().to_string(),
+    let (int, frac) = match unsigned.split_once('.') {
+        Some((int, frac)) => (int, Some(frac)),
+        None => (unsigned, None),
+    };
+    let mut grouped = String::with_capacity(int.len() + int.len() / 3);
+    for (i, digit) in int.chars().enumerate() {
+        if i > 0 && (int.len() - i) % 3 == 0 {
+            grouped.push(',');
+        }
+        grouped.push(digit);
     }
+    match frac {
+        Some(frac) => format!("{sign}{grouped}.{frac}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+/// Whether a stored balance is a count of credits. The deserializer turns
+/// every numeric wire value into a bare number ("62500", "12.5"), so this is
+/// true exactly for those; a string that still does not parse as a finite
+/// f64 ("$2.50", "n/a") is vendor text, and a non-finite parse ("NaN", "inf")
+/// is not a count a user can read either.
+fn credit_balance_is_count(balance: &str) -> bool {
+    balance.trim().parse::<f64>().is_ok_and(f64::is_finite)
 }
 
 pub fn severity(snap: &OpenAiSnapshot) -> PaceSeverity {
@@ -172,7 +191,22 @@ pub fn render(
         .format
         .clone()
         .unwrap_or_else(|| default_format(snap).to_string());
-    let values = build_placeholders(snap, opts, now);
+    let mut values = build_placeholders(snap, opts, now);
+    // Both sinks fed by this map (bar text and --tooltip-format) are Pango
+    // markup. The plan label, model names and the credit balance string are
+    // API-controlled, so escape their aliases at the projection boundary. The
+    // default tooltip escapes the raw snapshot.
+    for key in [
+        "plan",
+        "oai_plan",
+        "oai_extra_limits",
+        "oai_unavailable_models",
+        "oai_credit_balance",
+    ] {
+        if let Some(value) = values.get_mut(key) {
+            *value = escape(value);
+        }
+    }
 
     let mut text = substitute(&format, &values);
     if outcome.stale {
@@ -188,7 +222,7 @@ pub fn render(
     let tooltip = if let Some(fmt) = opts.tooltip_format.as_deref() {
         substitute(fmt, &values)
     } else {
-        render_tooltip(outcome, snap, theme, now)
+        render_tooltip(outcome, snap, theme, opts, now)
     };
 
     WaybarOutput {
@@ -212,11 +246,14 @@ fn render_tooltip(
     outcome: &VendorOutcome,
     snap: &OpenAiSnapshot,
     theme: &Theme,
+    opts: &RenderOpts,
     now: DateTime<Utc>,
 ) -> String {
     let blue = &theme.blue;
     let dim = &theme.dim;
     let fg = &theme.fg;
+    let row =
+        |w: &UsageWindow| WindowRow::paced(w, now, opts.pace_tolerance, opts.tooltip_pace_pts);
 
     let mut lines: Vec<TooltipLine> = Vec::new();
     lines.push(TooltipLine::Center(format!(
@@ -227,13 +264,36 @@ fn render_tooltip(
     lines.push(TooltipLine::Body("".into()));
 
     if let Some(session) = snap.session.as_ref() {
-        push_window(&mut lines, "  󰔟  Codex 5h", session, theme, now, None);
+        push_window_with_row(
+            &mut lines,
+            "  󰔟  Codex 5h",
+            session,
+            theme,
+            now,
+            row(session),
+        );
+    } else if snap.weekly.is_some() {
+        lines.push(TooltipLine::Body(format!(
+            " <span foreground='{dim}'>  Codex 5h — Not reported</span>"
+        )));
     }
     if let Some(weekly) = snap.weekly.as_ref() {
         if snap.session.is_some() {
             lines.push(TooltipLine::Body("".into()));
         }
-        push_window(&mut lines, "  󰃰  Codex weekly", weekly, theme, now, None);
+        push_window_with_row(
+            &mut lines,
+            "  󰃰  Codex weekly",
+            weekly,
+            theme,
+            now,
+            row(weekly),
+        );
+    } else if snap.session.is_some() {
+        lines.push(TooltipLine::Body("".into()));
+        lines.push(TooltipLine::Body(format!(
+            " <span foreground='{dim}'>  Codex weekly — Not reported</span>"
+        )));
     }
     if snap.session.is_none() && snap.weekly.is_none() {
         lines.push(TooltipLine::Body(format!(
@@ -300,37 +360,23 @@ fn render_tooltip(
     if let Some(c) = snap.credits.as_ref() {
         lines.push(TooltipLine::Body("".into()));
         lines.push(TooltipLine::Sep);
-        let label = if c.unlimited {
-            "unlimited".to_string()
-        } else {
-            c.balance.clone()
-        };
+        let label = credit_balance_label(c);
         lines.push(TooltipLine::Body(format!(
             " <span foreground='{fg}'>  󰄑  Credits</span>"
         )));
         lines.push(TooltipLine::Body(format!(
-            " <span foreground='{dim}'>     balance: {b}</span>",
+            " <span foreground='{dim}'>     {b}</span>",
             b = escape(&label)
         )));
-        if let Some((lo, hi)) = c.approx_local_messages {
-            lines.push(TooltipLine::Body(format!(
-                " <span foreground='{dim}'>     ~ {lo}-{hi} local messages</span>"
-            )));
-        }
-        if let Some((lo, hi)) = c.approx_cloud_messages {
-            lines.push(TooltipLine::Body(format!(
-                " <span foreground='{dim}'>     ~ {lo}-{hi} cloud messages</span>"
-            )));
-        }
     }
 
-    if snap.reset_credits.available > 0 {
+    if let Some(resets) = &snap.reset_credits {
         lines.push(TooltipLine::Body("".into()));
         lines.push(TooltipLine::Sep);
         lines.push(TooltipLine::Body(format!(
             " <span foreground='{fg}'>  󰁯  Reset credits</span>"
         )));
-        for line in reset_credit_lines(&snap.reset_credits, now) {
+        for line in reset_credit_lines(resets, now) {
             lines.push(TooltipLine::Body(format!(
                 " <span foreground='{dim}'>     {}</span>",
                 escape(&line)
@@ -388,6 +434,7 @@ impl From<FetchOutcome> for VendorOutcome {
 mod tests {
     use super::*;
     use crate::usage::{OpenAiSnapshot, OpenAiSource, UsageWindow};
+    use chrono::TimeZone;
 
     fn sample() -> OpenAiSnapshot {
         OpenAiSnapshot {
@@ -465,14 +512,14 @@ mod tests {
     }
 
     #[test]
-    fn weekly_only_snapshot_uses_weekly_default_and_hides_session() {
+    fn weekly_only_snapshot_uses_weekly_default_and_marks_session_unreported() {
         let mut s = sample();
         s.session = None;
         s.weekly.as_mut().unwrap().utilization_pct = 66;
         let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
         assert!(out.text.contains("66%"));
         assert!(out.tooltip.contains("Codex weekly"));
-        assert!(!out.tooltip.contains("Codex 5h"));
+        assert!(out.tooltip.contains("Codex 5h — Not reported"));
 
         let values = build_placeholders(&s, &opts(), Utc::now());
         assert_eq!(values["oai_session_pct"], "");
@@ -495,13 +542,13 @@ mod tests {
     }
 
     #[test]
-    fn session_only_snapshot_renders_default_with_weekly_placeholders_empty() {
+    fn session_only_snapshot_marks_weekly_unreported_and_keeps_placeholders_empty() {
         let mut s = sample();
         s.weekly = None;
         let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
         assert!(out.text.contains("1%"));
         assert!(out.tooltip.contains("Codex 5h"));
-        assert!(!out.tooltip.contains("Codex weekly"));
+        assert!(out.tooltip.contains("Codex weekly — Not reported"));
 
         let values = build_placeholders(&s, &opts(), Utc::now());
         assert_eq!(values["oai_session_pct"], "1");
@@ -512,10 +559,25 @@ mod tests {
     }
 
     #[test]
+    fn a_credit_count_groups_its_thousands_and_nothing_else() {
+        for (count, shown) in [
+            ("0", "0"),
+            ("999", "999"),
+            ("1000", "1,000"),
+            ("62500", "62,500"),
+            ("1234567.89", "1,234,567.89"),
+            ("12.5", "12.5"),
+            ("-1234", "-1,234"),
+        ] {
+            assert_eq!(group_thousands(count), shown, "{count}");
+        }
+    }
+
+    #[test]
     fn tooltip_includes_credits_block_when_present() {
         let mut s = sample();
         s.credits = Some(crate::usage::OpenAiCredits {
-            balance: "$5.00".into(),
+            balance: "62500".into(),
             has_credits: true,
             unlimited: false,
             approx_local_messages: Some((100, 200)),
@@ -523,9 +585,72 @@ mod tests {
         });
         let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
         assert!(out.tooltip.contains("Credits"));
-        assert!(out.tooltip.contains("$5.00"));
-        assert!(out.tooltip.contains("100-200 local messages"));
-        assert!(out.tooltip.contains("30-50 cloud messages"));
+        // The balance is a count of Codex credits, not dollars: it reads as
+        // a bare number followed by `credits`.
+        assert!(out.tooltip.contains("     62,500<"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("$"), "{}", out.tooltip);
+        // The estimated message counts are no longer listed under the block,
+        // even though the response reports both ranges.
+        assert!(!out.tooltip.contains("local messages"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("cloud messages"), "{}", out.tooltip);
+
+        // The placeholder carries the bare count: no `credits`, no `$`.
+        let values = build_placeholders(&s, &opts(), Utc::now());
+        assert_eq!(values["oai_credit_balance"], "62500");
+        // The message-count placeholders are a public format contract and
+        // still carry the ranges.
+        assert_eq!(values["oai_local_msgs"], "100-200");
+        assert_eq!(values["oai_cloud_msgs"], "30-50");
+    }
+
+    /// The decision behind the omission: with both ranges reported, no line
+    /// of the tooltip may carry a message estimate.
+    #[test]
+    fn tooltip_omits_local_and_cloud_message_lines_when_both_ranges_are_reported() {
+        let mut s = sample();
+        s.credits = Some(crate::usage::OpenAiCredits {
+            balance: "62500".into(),
+            has_credits: true,
+            unlimited: false,
+            approx_local_messages: Some((100, 200)),
+            approx_cloud_messages: Some((30, 50)),
+        });
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
+        assert!(out.tooltip.contains("     62,500<"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("local messages"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("cloud messages"), "{}", out.tooltip);
+    }
+
+    /// A balance the deserializer could not read as a number is vendor text, so
+    /// it is shown as sent, without a unit it does not have.
+    #[test]
+    fn tooltip_keeps_non_numeric_balance_text_without_credits() {
+        let mut s = sample();
+        s.credits = Some(crate::usage::OpenAiCredits {
+            balance: "$5.00".into(),
+            has_credits: true,
+            unlimited: false,
+            approx_local_messages: None,
+            approx_cloud_messages: None,
+        });
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
+        assert!(out.tooltip.contains("     $5.00"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("$5.00 credits"), "{}", out.tooltip);
+    }
+
+    #[test]
+    fn tooltip_shows_unlimited_balance_without_a_count() {
+        let mut s = sample();
+        s.credits = Some(crate::usage::OpenAiCredits {
+            balance: "".into(),
+            has_credits: false,
+            unlimited: true,
+            approx_local_messages: None,
+            approx_cloud_messages: None,
+        });
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
+        assert!(out.tooltip.contains("     unlimited"), "{}", out.tooltip);
+        assert!(!out.tooltip.contains("credits"), "{}", out.tooltip);
     }
 
     #[test]
@@ -535,7 +660,7 @@ mod tests {
         assert!(!quiet.tooltip.contains("available"), "{}", quiet.tooltip);
 
         let mut s = s;
-        s.reset_credits = crate::usage::ResetCredits {
+        s.reset_credits = Some(crate::usage::ResetCredits {
             available: 2,
             credits: vec![
                 crate::usage::ResetCredit {
@@ -549,7 +674,7 @@ mod tests {
                     ),
                 },
             ],
-        };
+        });
         let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
         assert!(out.tooltip.contains("Reset credits"), "{}", out.tooltip);
         assert_eq!(
@@ -562,6 +687,19 @@ mod tests {
         let values = build_placeholders(&s, &opts(), Utc::now());
         assert_eq!(values["oai_resets_available"], "2");
         assert_eq!(values["oai_resets"], "2 resets available");
+    }
+
+    #[test]
+    fn tooltip_says_none_available_when_the_response_states_zero_resets() {
+        let mut s = sample();
+        s.reset_credits = Some(crate::usage::ResetCredits::default());
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
+        assert!(out.tooltip.contains("Reset credits"), "{}", out.tooltip);
+        assert!(out.tooltip.contains("None available"), "{}", out.tooltip);
+
+        let values = build_placeholders(&s, &opts(), Utc::now());
+        assert_eq!(values["oai_resets_available"], "0");
+        assert_eq!(values["oai_resets"], "0 resets available");
     }
 
     #[test]
@@ -579,15 +717,178 @@ mod tests {
         assert_eq!(severity(&s), PaceSeverity::Critical);
     }
 
-    /// Codex was left out of the tooltip pace change on purpose. It calls the
-    /// stable `push_window`, so the glyph the row helper learned must not leak
-    /// through that path.
     #[test]
-    fn tooltip_rows_carry_no_pace_glyph() {
-        let s = sample();
-        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), Utc::now());
+    fn tooltip_shows_pace_arrows_for_session_and_weekly() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = Some(UsageWindow {
+            utilization_pct: 80,
+            resets_at: Some(now + chrono::Duration::hours(3)),
+            window_duration: chrono::Duration::hours(5),
+        });
+        s.weekly = Some(UsageWindow {
+            utilization_pct: 5,
+            resets_at: Some(now + chrono::Duration::days(6)),
+            window_duration: chrono::Duration::days(7),
+        });
+
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        assert!(out.tooltip.contains("80% ↑"), "{}", out.tooltip);
+        assert!(out.tooltip.contains("5% ↓"), "{}", out.tooltip);
+
+        s.weekly.as_mut().unwrap().resets_at = None;
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        assert!(out.tooltip.contains("5% →"), "{}", out.tooltip);
+    }
+
+    #[test]
+    fn tooltip_elapsed_marker_and_point_glyph_stay_behind_tooltip_pace_pts() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = Some(UsageWindow {
+            utilization_pct: 42,
+            resets_at: Some(now + chrono::Duration::hours(3)),
+            window_duration: chrono::Duration::hours(5),
+        });
+        s.weekly = Some(UsageWindow {
+            utilization_pct: 30,
+            resets_at: Some(now + chrono::Duration::hours(84)),
+            window_duration: chrono::Duration::days(7),
+        });
+
+        let theme = Theme {
+            marker: "#123abc".into(),
+            ..Theme::default()
+        };
+        let plain = render(&oc(s.clone()), &s, &theme, &opts(), now);
+        let paced = render(
+            &oc(s.clone()),
+            &s,
+            &theme,
+            &RenderOpts {
+                tooltip_pace_pts: true,
+                ..opts()
+            },
+            now,
+        );
+        assert!(plain.tooltip.contains("42% →"), "{}", plain.tooltip);
+        assert!(paced.tooltip.contains("42% ↑"), "{}", paced.tooltip);
+        let marker = "<span foreground='#123abc'>█</span>";
+        assert!(!plain.tooltip.contains(marker), "{}", plain.tooltip);
+        assert_eq!(
+            paced.tooltip.matches(marker).count(),
+            2,
+            "{}",
+            paced.tooltip
+        );
+    }
+
+    #[test]
+    fn tooltip_pace_respects_pace_tolerance() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = Some(UsageWindow {
+            utilization_pct: 44,
+            resets_at: Some(now + chrono::Duration::hours(3)),
+            window_duration: chrono::Duration::hours(5),
+        });
+        s.weekly = None;
+
+        let tight = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        let wide = render(
+            &oc(s.clone()),
+            &s,
+            &Theme::default(),
+            &RenderOpts {
+                pace_tolerance: 15,
+                ..opts()
+            },
+            now,
+        );
+        assert!(tight.tooltip.contains("44% ↑"), "{}", tight.tooltip);
+        assert!(wide.tooltip.contains("44% →"), "{}", wide.tooltip);
+    }
+
+    #[test]
+    fn code_review_and_additional_limits_stay_unpaced_in_tooltip() {
+        let now = Utc.with_ymd_and_hms(2026, 8, 25, 12, 0, 0).unwrap();
+        let mut s = sample();
+        s.session = None;
+        s.weekly = None;
+        s.code_review = Some(UsageWindow {
+            utilization_pct: 80,
+            resets_at: Some(now + chrono::Duration::days(3)),
+            window_duration: chrono::Duration::days(7),
+        });
+        s.additional_limits = vec![crate::usage::OpenAiNamedLimit {
+            name: "GPT-5.3-Codex-Spark".into(),
+            session: Some(UsageWindow {
+                utilization_pct: 70,
+                resets_at: Some(now + chrono::Duration::hours(3)),
+                window_duration: chrono::Duration::hours(5),
+            }),
+            weekly: Some(UsageWindow {
+                utilization_pct: 25,
+                resets_at: Some(now + chrono::Duration::days(4)),
+                window_duration: chrono::Duration::days(7),
+            }),
+        }];
+
+        let out = render(
+            &oc(s.clone()),
+            &s,
+            &Theme::default(),
+            &RenderOpts {
+                tooltip_pace_pts: true,
+                ..opts()
+            },
+            now,
+        );
+        assert!(out.tooltip.contains("Code review (weekly)"));
+        assert!(out.tooltip.contains("GPT-5.3-Codex-Spark (5h)"));
         for glyph in ['↑', '→', '↓'] {
             assert!(!out.tooltip.contains(glyph), "{}", out.tooltip);
         }
+    }
+
+    #[test]
+    fn api_plan_is_pango_escaped_in_custom_formats() {
+        let mut s = sample();
+        s.plan = "ChatGPT Pro & Enterprise <preview>".into();
+        let mut o = opts();
+        o.format = Some("{plan}".into());
+        o.tooltip_format = Some("{oai_plan}".into());
+
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &o, Utc::now());
+        assert!(!out.text.contains(" & "));
+        assert!(!out.tooltip.contains('<'));
+        assert!(
+            out.text
+                .contains("ChatGPT Pro &amp; Enterprise &lt;preview&gt;")
+        );
+        assert_eq!(out.tooltip, "ChatGPT Pro &amp; Enterprise &lt;preview&gt;");
+    }
+
+    #[test]
+    fn api_credit_balance_is_pango_escaped_in_custom_formats() {
+        // The balance stays the string OpenAI sent whenever it is not a plain
+        // number, so it is API-controlled text like the plan.
+        let mut s = sample();
+        s.credits = Some(crate::usage::OpenAiCredits {
+            balance: "<n/a> & unknown".into(),
+            has_credits: false,
+            unlimited: false,
+            approx_local_messages: None,
+            approx_cloud_messages: None,
+        });
+        let mut o = opts();
+        o.format = Some("{oai_credit_balance}".into());
+        o.tooltip_format = Some("{oai_credit_balance}".into());
+
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &o, Utc::now());
+        let escaped = "&lt;n/a&gt; &amp; unknown";
+        assert!(out.text.contains(escaped), "{}", out.text);
+        assert!(!out.text.contains("<n/a>"), "{}", out.text);
+        assert_eq!(out.tooltip, escaped);
     }
 }

@@ -5,21 +5,56 @@
 # file (`chmod 600 ~/.config/ai-usagebar/config.toml`). Otherwise env vars
 # are the safer choice.
 
+# API keys can also live in the macOS login Keychain instead of the env or
+# the file: map a vendor (or a named account "vendor.label") to the service
+# name of a generic-password item you created, e.g.
+#   security add-generic-password -a "$USER" -s MyZaiKey -w
+# The item is looked up by that service name and by the account "$USER", so
+# create it with -a "$USER" as above. The service name is stored here in
+# plaintext; only the key stays in the Keychain. Checked only after the env
+# var and any inline api_key miss. If the entry is set and the item is
+# missing, locked or denied, the error names the Keychain item.
+# Served sections: anthropic_api, zai, openrouter, deepseek, deepinfra, kilo,
+# novita, moonshot, grok, minimax, orcarouter, lyceum, synthetic, deeprelay,
+# explabs, martllm, fireworks, mistral, venice. Other sections are invalid here.
+# macOS only. On other platforms an entry is validated but never read, and
+# it does not mark the vendor as configured.
+[keychain]
+# zai = "MyZaiKey"
+# "openrouter.work" = "MyWorkKey"
+
 [ui]
 # Which vendor the widget shows when `--vendor` is omitted, AND which tab
 # is selected when the TUI opens. Comment out to default to Anthropic.
 # Valid: anthropic | anthropic_api | openai | copilot | zai | openrouter | deepseek
-#        | kimi | kilo | novita | moonshot | grok | supergrok | antigravity
-#        | cursor | minimax | kiro | nous | opencode-go | commandcode | ollama | venice
+#        | kimi | kilo | novita | moonshot | grok | supergrok | grokbot | antigravity
+#        | cursor | minimax | kiro | nous | opencode-go | commandcode | ollama
+#        | orcarouter | modelstudio | lyceum | devin | cline | muse-code | droid | synthetic | mistral
 # When unset, the TUI opens on the Overview (all vendors at once); set this to
 # open directly on a vendor's tab instead.
 # primary = "anthropic"
 # Which vendors the Overview lists (the TUI's first tab / the macOS menu-bar's
-# top section), in this order. Omit for every enabled vendor.
+# top section), in this order. The TUI tab bar leads with the same list;
+# enabled vendors left off it follow in the canonical order. A repeated slug
+# keeps its first occurrence. An empty list is set; omit the key for every
+# enabled vendor, in the canonical order.
 # overview_vendors = ["anthropic", "cursor", "openai"]
 # Presentation of vendor tab navigation: sidebar (vertical box) | navbar (top strip) | none (hidden).
 # Default sidebar (falls back to navbar on narrow terminals).
 # vendor_box = "sidebar"
+# Colour a provider's name when its official status page flags one of its
+# components (Claude, Anthropic API, Codex, Cursor, GitHub Copilot). The check
+# is one unauthenticated GET per status page every 5 minutes; false turns it
+# off, and no status page is contacted. Default true.
+# provider_status = true
+# Accounts to turn off one by one, by the id `ai-usagebar usage --json` gives
+# each entry: "<vendor>" for a default account, "<vendor>@<label>" for a named
+# one, "custom:<group>@<account>" for a grouped [[custom]] source. A listed
+# account is left out of the TUI and the report and is not fetched; its config
+# block, credentials and cache stay untouched. An id that matches no account
+# does nothing. The TUI Settings overlay edits this list (Accounts section).
+# For a provider with only its default account, use its own `enabled` switch.
+# hidden_accounts = ["openai@personal", "custom:example@work"]
 
 # Custom providers: any HTTP endpoint that answers a GET with a JSON document,
 # authenticated with a static token. One [[custom]] table per provider; each
@@ -35,6 +70,8 @@
 # short_name = "myt"             # exactly 3 lowercase letters; unique across all vendors
 # brand = "deepseek"             # optional built-in slug for supported UIs;
 #                                # unset keeps the short_name tag
+# group = "gemini"               # optional service group slug (set together with `account`)
+# account = "personal"           # groups entries sharing `group` into account tabs (`custom:<group>@<account>`)
 # enabled = true
 # url = "https://api.example.com/v1/usage"  # https:// unless allow_http; no user:pass@
 # allow_http = false             # permit http:// (localhost / LAN only)
@@ -52,29 +89,122 @@
 # used = "/requests/used"        # used + limit → "used of limit" under the bar...
 # limit = "/requests/limit"
 # # percent = "/requests/pct"    # ...or a ready-made percentage instead of both
+# # currency = "USD"             # optional 3-letter uppercase code; formats both as money
+# # scale = 0.01                 # optional; multiplies the amounts shown (0.01 turns cents
+#                                # into dollars; the percentage still comes from the raw
+#                                # numbers), or `percent` itself (100 turns 0.71 into 71%).
+#                                # See README, "Converting units with `scale`"
 # resets_at = "/requests/reset"  # RFC 3339 string, or epoch seconds / milliseconds
 # window_secs = 3600             # window length for pacing (>= 60)
 # [[custom.texts]]               # a free-text row
 # label = "Tier"
 # value = "/account/tier"        # string, number or boolean
+# # currency = "USD"             # optional 3-letter uppercase code; numeric values only
+# # scale = 0.01                 # optional; multiplies the value; numeric values only
+#
+# Muse Code subscription quota is now a native provider: see [muse-code]
+# below and docs/muse-code.md. Legacy custom counters may retain id = "muse"
+# and short_name = "mus"; the native provider uses "muse-code" / "msc".
+#
+# Recipe: accounts signed in inside WSL, shown by the Windows tray. The Linux
+# ai-usagebar inside WSL shares selected quota figures on loopback, keyed by
+# entry ID, group, window length and label; windows/README.md ("Accounts signed in inside
+# WSL") has that half and the limits. One [[custom]] per account; entries
+# that share `group` and `name` become account tabs:
+# [[custom]]
+# id = "wsl-codex-work"
+# name = "Codex (WSL)"
+# short_name = "wcw"             # unique per entry, inside a group too
+# brand = "openai"
+# group = "wsl-codex"
+# account = "work"
+# enabled = true
+# url = "http://localhost:8765/usage.json"
+# allow_http = true              # loopback only
+# api_key_env = ""
+# api_key = "local"              # [[custom]] needs one; a static file server ignores it
+# plan_path = "/entries/openai@work/plan"
+# cache_ttl_secs = 120
+# [[custom.metrics]]
+# label = "Codex 5h"
+# percent = "/entries/openai@work/metrics/ungrouped/18000/Codex 5h/percent"
+# resets_at = "/entries/openai@work/metrics/ungrouped/18000/Codex 5h/reset_at"
+# window_secs = 18000
+# [[custom.metrics]]
+# label = "Codex weekly"
+# percent = "/entries/openai@work/metrics/ungrouped/604800/Codex weekly/percent"
+# resets_at = "/entries/openai@work/metrics/ungrouped/604800/Codex weekly/reset_at"
+# window_secs = 604800
+# [[custom.texts]]
+# label = "Stale in WSL"
+# value = "/entries/openai@work/stale"
+# [[custom.texts]]
+# label = "Published"
+# value = "/published_at"
 
-# Windows tray popover only. Every key is written by the popover's Settings
-# screen; editing them here works too.
+# Windows/macOS tray, and the opt-in Linux tray (`--features linux-tray`). The
+# macOS menu bar also writes its options here from the popover Settings → Menu Bar.
+# The Linux tray reads refresh_minutes; it has no global shortcut and no
+# self-update yet.
 # [tray]
 # Global shortcut that opens and closes the popover from any window.
-# Ctrl / Alt / Win plus a key; Shift may be added. Omit for none.
+# Ctrl / Alt / Win plus a key; Shift may be added. Omit for none. On macOS the
+# Command and Option keys are accepted as Cmd/Command and Option, and shown as
+# Cmd/Option.
 # shortcut = "Ctrl+Shift+U"
-# How often the tray re-reads every provider: 1, 5 or 10 minutes; the footer's
-# Refresh is always immediate.
+# How often the tray re-reads every provider: 1, 5, 10, 15, 30 or 60 minutes; the panel's
+# Refresh button is always immediate.
 # refresh_minutes = 5
+# Windows/macOS popover width in logical points, for the active style. Omit it and
+# each style keeps its own width: Classic 300 on Windows and 320 on macOS,
+# Native 390. A set value is held to three quarters and three times that width,
+# and to the screen. Settings → Appearance → Popover Width writes it and applies at
+# once; its reset arrow removes the key. A hand edit applies on the next start.
+# width = 350
+# Linux tray on Hyprland: absolute path of the `hyprctl` used to place the
+# popover, including the cursor read at a click. Default "/usr/bin/hyprctl"
+# when absent; `~` is expanded. It is never searched on PATH: a missing file
+# leaves the popover where the compositor puts it, and an empty or relative
+# value makes the config invalid on Linux (the tray then runs on defaults).
+# hyprctl_binary = "/usr/bin/hyprctl"
 # New releases: auto (download, verify and restart unattended) | notify
 # (banner with an Install button; default) | off (no background checks).
 # updates = "notify"
+# macOS menu bar: "icon" shows the app gauge without changing favorites;
+# "bars" (default) draws the usage chart; "provider" draws each
+# provider's logo followed by its value; "quattro" draws one chip, the logo, the
+# short name (cld, cdx, …) and the highest percentage among all the windows of
+# the provider selected in the popover, like the Quattro bar, leaving out any
+# metric hidden in the popover's Customize. Chart shows up to two starred
+# metrics per provider. Logos shows one value per starred provider: the highest
+# used percentage across visible quota windows, just like Name and Quattro auto.
+# In the Left reading this is the lowest remaining percentage. Hidden metrics
+# are excluded. Settings → Menu Bar → Menu Bar Shows sets it.
+# menu_bar_style = "bars"
+# "name", the 1.32.0 spelling of "quattro", is still read as it.
+# The "quattro" chip's short name; false leaves just the logo and the value. A
+# provider with no logo keeps its name. Settings → Menu Bar → Show Short Name.
+# menu_bar_short_name = true
 
-# Optional, TUI-only monitor for local Claude Code session context. When
-# enabled, press `c` in ai-usagebar-tui. The scanner reads only bounded tails
+# Quota-threshold desktop notifications, fired after a fresh fetch when a
+# window crosses the threshold (Linux notify-send or macOS Notification Center;
+# Windows delivery follows). One notification per crossing: a window re-arms only when
+# usage drops 7 points below the threshold or the window's reset moves later by
+# more than an hour and a half — a smaller move is the same window reported
+# again, with the sub-second drift the vendors' reset instants carry.
+# Banked reset credits (Codex, SuperGrok) also notify 48h before they expire.
+# [notifications]
+# enabled = true    # false turns every quota/expiry notification off
+# threshold = 97    # 1..=100; at 100 only an exhausted window notifies
+
+# Optional monitor for local Claude Code session context. When enabled, press
+# `c` in ai-usagebar-tui. The scanner reads only bounded tails
 # below ~/.claude/projects, skips subagent transcripts and never follows
-# discovered symlinks. Nothing is read while this remains disabled.
+# discovered symlinks. While enabled, `usage --json` also reports how many of
+# each Claude account's live sessions are working or waiting on you, read from
+# the `sessions/` directory beside its credentials file. Disabled, neither is
+# read; the Waybar widget's Claude tooltip still shows that working/waiting
+# line for the account it displays, since that line is always on.
 [context]
 enabled = false
 # Where the view docks when opened: full (own screen) | split (beside the
@@ -106,10 +236,23 @@ enabled = true
 # above — otherwise you get an extra tab for the ambient ~/.claude / Keychain
 # login. Default true; ignored when there are no named accounts.
 # show_default_account = false
+# Name the default (unnamed) Claude account so its tab and report row read
+# `Claude · home` the way a named account's does (TUI and `usage --json`
+# `display_name`, read by GNOME, KDE, Omarchy and the tray popovers; plain
+# `usage` keeps the machine `name` and the macOS menu bar does not apply it).
+# Display only: credentials, cache, ids and `--account` selection are unchanged.
+# One line, no control characters, and not equal to an [[anthropic.accounts]]
+# label. Unset or blank keeps `Claude`.
+# default_label = "home"
 # Where the Claude *Desktop app*'s saved accounts live, for `account switch`.
 # Defaults to the store claude-acc creates (https://github.com/ohmaseclaro/claude-acc);
 # unrelated to accounts_dir above, which is the `claude` CLI's own accounts.
 # desktop_profiles_dir = "~/.claude-acc/profiles"
+# Optional macOS-only Prepare button. Use the official Claude Code executable
+# or a trusted wrapper that preserves your proxy/firewall restrictions.
+# No PATH lookup, automatic requests, or Desktop restart. Requires a recent
+# CLI supporting --safe-mode and --no-session-persistence.
+# desktop_prepare_binary = "~/.local/bin/claude"
 # Or list accounts explicitly:
 # [[anthropic.accounts]]
 # label = "work"
@@ -126,11 +269,10 @@ enabled = true
 # real total spend. See
 # https://platform.claude.com/docs/en/manage-claude/usage-cost-api
 #
-# Opt-in (disabled until you set a key). Requires a Console *Admin key*
-# (`sk-ant-admin01-...`, sent as the `x-api-key` header), distinct from an
-# inference key. Admin keys exist only for ORGANIZATION accounts: set one up
-# first (Console > Settings > Organization) — the .../settings/admin-keys page
-# 404s for individual accounts.
+# Opt-in organization cost reports. Use an Admin API key or a personal/service
+# account key with organization scope and the required report permissions.
+# Availability depends on account type and roles; see docs/anthropic-api.md.
+# This reports spend, not prepaid balance.
 [anthropic_api]
 enabled = false
 api_key_env = "ANTHROPIC_ADMIN_KEY"  # checked first; if set + non-empty, used
@@ -156,6 +298,10 @@ enabled = true
 # Named accounts get isolated caches (~/.cache/ai-usagebar/openai/<label>) and
 # are selected with `--account <label>`; without it you get the default login
 # above, exactly as before.
+# `ai-usagebar account switch <label> --codex` moves a named login into
+# ~/.codex/auth.json (docs/claude-accounts.md, "Switch Codex"). Once every login
+# is named, hide the unnamed default tab so the active account is not listed twice:
+# show_default_account = false
 # [[openai.accounts]]
 # label = "work"
 # codex_auth_path = "~/.config/ai-usagebar/accounts/work-codex/auth.json"
@@ -169,10 +315,30 @@ enabled = true
 # Set GITHUB_COPILOT_TOKEN only as an optional explicit environment override.
 # In Omarchy Settings, select GitHub Copilot as Primary Provider to enable it.
 enabled = false
-# Path to the official GitHub CLI. Unset looks `gh` up on PATH, which is how it
-# is normally installed; set this to pin the executable that runs on every
-# refresh.
+# Path to the official GitHub CLI. Unset checks PATH, then the standard
+# Homebrew locations on macOS. Set this to pin an executable (no fallback),
+# including for a custom install path.
 # gh_binary = "/usr/bin/gh"
+# Several GitHub accounts, each with its own Copilot plan. `gh` already keeps
+# more than one login for a host; these entries just name them, so ai-usagebar
+# still never stores a token itself. `user` is the login name shown by
+# `gh auth status` (not an email), resolved with `gh auth token --user <user>`.
+# Select one with `--account <label>`; each gets its own tab and cache.
+# GITHUB_COPILOT_TOKEN names no account, so combining it with `--account` is an
+# error rather than a guess about which was meant.
+# [[copilot.accounts]]
+# label = "work"
+# user = "my-work-login"
+# [[copilot.accounts]]
+# label = "personal"
+# user = "my-personal-login"
+# Hide the unnamed entry (the account `gh` has active) once every account is
+# named above. Ignored while `accounts` is empty, so Copilot never loses its
+# only tab.
+# show_default_account = true
+# GitHub Enterprise is deliberately unsupported here: `gh` can hold a GHES
+# login, but the quota endpoint is github.com-only, so a `hostname` field would
+# promise something the fetch cannot deliver.
 
 [zai]
 enabled = true
@@ -186,7 +352,19 @@ api_key_env = "ZAI_API_KEY"      # checked first; if set + non-empty, used
 enabled = true
 api_key_env = "OPENROUTER_API_KEY"
 # api_key = "sk-or-v1-..."
+# Optional management key: unlocks the "Recent models" block, which reads
+# /api/v1/activity — an endpoint that rejects the regular inference key.
+# Create one at https://openrouter.ai/settings/management-keys. Unset, the
+# activity request is skipped and the block stays hidden.
+# management_api_key_env = "OPENROUTER_MANAGEMENT_API_KEY"
+# Which number goes on the bar. OpenRouter reports credits purchased against
+# credits used, so it has a denominator of its own and defaults to "percent";
+# "amount" puts the dollar balance there instead. There is deliberately no
+# display_limit here — see the "Account-balance vendors" note below.
+# headline = "percent"           # "percent" | "amount"
 # Named keys appear as separate TUI/report entries and use isolated caches.
+# One entry per workspace is the pattern; keys inside one workspace share its
+# billing account, so the split is per login session, not per key within a bill.
 # The default key above stays visible unless this is false. It is always kept
 # when no named accounts exist.
 # show_default_account = false
@@ -194,6 +372,13 @@ api_key_env = "OPENROUTER_API_KEY"
 # label = "work"
 # api_key_env = "OPENROUTER_WORK_API_KEY"
 # api_key = "sk-or-v1-..."  # optional fallback; chmod 600 when inline
+# management_api_key_env = "OPENROUTER_WORK_MANAGEMENT_API_KEY"  # optional
+#
+# The same array works for [anthropic_api], [zai], [deepseek], [deepinfra],
+# [kilo], [novita], [moonshot], [grok], [minimax], [orcarouter], and [lyceum] - e.g.
+# [[deepinfra.accounts]] — with the same show_default_account switch.
+# Region/team/organization/display settings stay per provider. See
+# docs/api-key-accounts.md.
 
 [deepseek]
 # Disabled by default — enable once you've set a key (env var or inline).
@@ -202,24 +387,34 @@ api_key_env = "OPENROUTER_API_KEY"
 enabled = false
 api_key_env = "DEEPSEEK_API_KEY"  # checked first; if set + non-empty, used
 # api_key = "sk-..."              # fallback; chmod 600 the file if you use it
+# currency = "CNY"               # USD or CNY, case-insensitive; applies to all accounts
+# An explicit currency overrides DEEPSEEK_CURRENCY in the app's environment.
+# Omit both to prefer USD and use CNY when USD is absent. No conversion is done.
+# Turn the balance into a meter by stating the tank size — see the
+# "Account-balance vendors" note below for both settings.
+# display_limit = 200             # e.g. a $200 top-up you want to burn down
+# headline = "amount"              # "amount" | "percent"
+
+[deepinfra]
+# Disabled by default. Reads prepaid balance and current-month usage from the
+# documented DeepInfra billing endpoints.
+enabled = false
+api_key_env = "DEEPINFRA_API_KEY"
+# api_key = "..."                  # fallback; prefer the environment variable
+# display_limit = 50                # optional prepaid tank size in USD
+# headline = "amount"              # "amount" | "percent"
 
 [ollama]
-# Disabled by default. Ollama Cloud quota comes from the same route the
-# official settings page uses — https://ollama.com/api/usage — not from the
-# local Ollama daemon (127.0.0.1:11434 has no quota route). Mint a key at
+# Disabled by default. https://ollama.com/api/balance automatically reports
+# monthly credits (e.g. Pro's $60 included usage) or legacy session/weekly
+# quotas. No plan-mode switch is needed. This is not the local Ollama daemon
+# (127.0.0.1:11434 has no quota route). Mint an API key at
 # https://ollama.com/settings/keys; the CLI's Ed25519 registry key in
-# ~/.ollama is never read. The API reports usage as a fraction of the limit
-# and no plan label — `plan` below is only the tooltip’s display name.
+# ~/.ollama is never read. `plan` below is only a display label.
 enabled = false
 api_key_env = "OLLAMA_API_KEY"  # checked first; if set + non-empty, used
 # api_key = "..."               # fallback; chmod 600 the file if you use it
 # plan = "pro"                  # label shown in tooltips; the API reports none
-
-[venice]
-# Disabled by default; API-key rate-limits returns USD, DIEM and bundled credits.
-enabled = false
-api_key_env = "VENICE_API_KEY"
-# api_key = "..."               # inference key; used if VENICE_API_KEY is unset
 
 [kimi]
 # Disabled by default. Two ways to authenticate:
@@ -242,6 +437,38 @@ api_key_env = "KIMI_API_KEY"      # checked first; if set + non-empty, used
 # --- Account-balance vendors -------------------------------------------------
 # These report your REMAINING credit as money, rather than plan usage as a %.
 # All are opt-in and never fetch until enabled with a key present.
+#
+# Two optional display settings apply to every vendor in this group.
+# [openrouter] takes `headline` too, but NOT `display_limit`:
+#
+#   display_limit = 200   Your tank size, in the currency that vendor already
+#                         reports. These APIs state only what is LEFT, never
+#                         what the tank holds, so there is no denominator to
+#                         draw a meter against until you supply one. There is
+#                         no default: leave it out and the row stays a plain
+#                         balance. It is a fallback, never an override — a
+#                         vendor that states a limit of its own keeps it. That
+#                         is why [openrouter] has no display_limit at all: it
+#                         reports credits purchased, and in the one case where
+#                         a tank would not simply be ignored — a free-tier
+#                         account that purchased nothing — honouring it would
+#                         put "0%" on the bar for an account with money in it,
+#                         because that row's percentage comes from the API and
+#                         not from the tank.
+#
+#   headline = "amount"   Which of the two numbers goes on the bar: "amount"
+#                         (the money) or "percent" (how much of the tank is
+#                         used). Balance vendors default to "amount";
+#                         OpenRouter, which always has a denominator, defaults
+#                         to "percent". Whichever you pick, the other number
+#                         stays in the detail line. Setting display_limit does
+#                         not switch this by itself, and picking "percent"
+#                         with no limit from either source leaves the amount
+#                         on the bar.
+#
+# The percentage is CONSUMED, matching every other meter here:
+# (display_limit - balance) / display_limit, clamped to 0-100. A balance above
+# the cap reads as 0% used.
 
 [kilo]
 # Disabled by default — enable once you've set a key (env var or inline).
@@ -256,6 +483,8 @@ api_key_env = "KILO_API_KEY"       # checked first; if set + non-empty, used
 # Omit for the personal balance. Switching this refetches rather than reusing
 # the previous account's cached figure.
 # organization_id = "org_..."
+# display_limit = 200              # tank size in USD; see the group note above
+# headline = "amount"              # "amount" | "percent"
 
 [novita]
 # Disabled by default — enable once you've set a key (env var or inline).
@@ -266,6 +495,39 @@ api_key_env = "KILO_API_KEY"       # checked first; if set + non-empty, used
 enabled = false
 api_key_env = "NOVITA_API_KEY"     # checked first; if set + non-empty, used
 # api_key = "..."                  # fallback; chmod 600 the file if you use it
+# display_limit = 200              # tank size in USD; see the group note above
+# headline = "amount"              # "amount" | "percent"
+
+[synthetic]
+# Disabled by default. Reads the regenerating weekly credit budget (the sole
+# plan metric) from https://api.synthetic.new/v2/quotas.
+enabled = false
+api_key_env = "SYNTHETIC_API_KEY"
+# api_key = "..."                  # fallback; chmod 600 the file if used
+# Optional display-only plan label — the quotas API carries no tier
+# identifier, so set it to one of: Go / Standard / Big.
+# plan_tier = "Standard"
+
+[lyceum]
+# Disabled by default; this reads only the credits endpoint, not inference.
+enabled = false
+api_key_env = "LYCEUM_API_KEY"
+# api_key = "..."                  # fallback; chmod 600 the file if used
+# [[lyceum.accounts]]              # optional named account
+# label = "work"
+# api_key_env = "LYCEUM_WORK_API_KEY"
+
+[orcarouter]
+# Disabled by default — enable once you've set a key (env var or inline).
+# Saving a key in the Settings overlay writes the inline fallback AND flips
+# `enabled` to true; clearing the field removes the inline key again.
+# Credit card from the one-api compatible dashboard billing endpoints
+# (api.orcarouter.ai/v1/dashboard/billing/{usage,subscription}): spend in
+# exact cents, total credit limit, and the key's expiry when it has one.
+# Unlimited-quota keys report the 100000000 sentinel and render spend-only.
+enabled = false
+api_key_env = "ORCAROUTER_API_KEY"  # checked first; if set + non-empty, used
+# api_key = "sk-orca-..."           # fallback; chmod 600 the file if you use it
 
 [moonshot]
 # Disabled by default — enable once you've set a key (env var or inline).
@@ -279,6 +541,8 @@ api_key_env = "MOONSHOT_API_KEY"   # checked first; if set + non-empty, used
 # rather than showing the other region's figure:
 #   global -> api.moonshot.ai (USD)   |   cn -> api.moonshot.cn (CNY)
 # region = "global"
+# display_limit = 200              # tank size in the region's currency
+# headline = "amount"              # "amount" | "percent"
 
 [grok]
 # Disabled by default — enable once you've set a key (env var or inline).
@@ -297,16 +561,22 @@ api_key_env = "XAI_MANAGEMENT_KEY" # checked first; if set + non-empty, used
 # not a team), so set the team explicitly here. Without it, an org-scoped key
 # reports an error saying so instead of querying the wrong team.
 # team_id = "..."
+# display_limit = 200              # tank size in USD; see the group note above
+# headline = "amount"              # "amount" | "percent"
 
 # SuperGrok subscription usage — distinct from [grok] above. No API key of
-# its own: the official Grok Build CLI owns login, OIDC/provider refresh,
-# account scope, proxy settings, and credential locking. Billing and banked
-# resets use the `key` already in auth.json (read-only, sent in an
-# Authorization header, never copied or rewritten). The ACP `x.ai/billing`
-# extension is a fallback when the HTTPS billing endpoint is unavailable.
+# its own: the official Grok CLI owns login, OIDC refresh, account scope,
+# and credential locking. Billing uses the `key` already in auth.json
+# (read-only, sent in an Authorization header, never copied or rewritten).
+# The HTTPS call is the one the CLI makes for `/usage`; the ACP `x.ai/billing`
+# extension is the fallback. See docs/grok.md. docs.x.ai has no route for
+# this weekly pool.
 [supergrok]
-# Disabled by default — enable after installing official Grok Build and running
-# `grok login` at least once.
+# Disabled by default — enable after installing the official Grok CLI and
+# running `grok login` once. This is included usage (overall % plus
+# Build/Chat/Imagine slices, and additional usage when the billing document
+# reports on-demand spend or a cap). The `[grok]` row is Management API
+# prepaid dollars, a different bill.
 enabled = false
 # Defaults to $GROK_HOME/bin/grok or ~/.grok/bin/grok, avoiding unrelated PATH
 # programs with the same name. Override only for a trusted official install.
@@ -315,6 +585,19 @@ enabled = false
 # auth.json is also read for its billing `key`. Neither is copied or written.
 # auth_path = "/home/you/.grok/auth.json"
 # config_path = "/home/you/.grok/config.toml"
+
+[grokbot]
+# Disabled by default. Linux and macOS. The Grok Bot desktop app's weekly
+# included-usage pool, from its own Connect-RPC dashboard call — distinct from
+# `[grok]` (Management API prepaid dollars) and `[supergrok]` (Grok Build
+# subscription). No API key of its own: the credential is the app's own OAuth
+# session in sand-secrets.json (Chromium OSCrypt `v10` blobs, decrypted
+# read-only; refreshed tokens persist only in ai-usagebar's cache, never back
+# to the app's file). Default path is ~/.config/Grok Bot/sand-secrets.json on
+# Linux and ~/Library/Application Support/Grok Bot/sand-secrets.json on macOS.
+# Install the app and sign in to it.
+enabled = false
+# secrets_path = "~/Library/Application Support/Grok Bot/sand-secrets.json"
 
 # Google Antigravity. Usage is read from a usable local Antigravity product.
 # The `agy` CLI requires a CSRF token it does not publish, so it uses the saved
@@ -326,20 +609,41 @@ enabled = false
 [antigravity]
 enabled = false
 # With no local product — or when `agy` cannot supply its CSRF token — quota
-# comes from Google's Cloud Code API using the session Antigravity saved in the
-# OS keyring. Renewing that session needs Antigravity's own OAuth client (a
-# public installed-app client; it is not shipped in source). Without it the
-# fallback works only while the saved access token lasts (about an hour after
-# Antigravity last used it).
+# comes from `agy` itself when it is installed (`agy -p "/quota"`, at most every
+# two minutes). Otherwise the last usable reading is shown as stale.
+# By default `agy` is discovered on PATH and in ~/.local/bin. Pin the exact
+# executable when the refresh process must not trust the ambient PATH:
+# agy_binary = "~/.local/bin/agy"
+# Renewing that session needs Antigravity's own OAuth client (a public
+# installed-app client; it is not shipped in source). Without it the fallback
+# works only while the saved access token lasts (about an hour after the CLI
+# last used it).
 # oauth_client_id = "<client id>"
 # oauth_client_secret = "<client secret>"   # chmod 600 the file if you set this
+# Set to false when the Antigravity IDE is installed but its sign-in is
+# managed separately: its language server otherwise answers signed-out and
+# that 401/403 outranks — masks — a working `agy` session (#405). Has no
+# effect on Windows, where the IDE's server cannot be told apart on disk.
+# Default: true.
+# ide_language_server = false
+# Set to true to opt in to falling back to Google's Cloud Code API using the
+# saved OAuth session (`cloudcode-pa.googleapis.com` and OAuth token refresh)
+# when no local source answers. Disabled by default so only local/official
+# sources are used (status line, loopback `language_server` RPC, and
+# `agy -p "/quota"`). When disabled and no local source answers, the last
+# cached reading is kept stale if available. Google restricts direct use of
+# these credentials in third-party software. Leave disabled unless your
+# agreement with Google expressly permits it. Default: false.
+# oauth_fallback = false
 
 # Cursor. No API key: usage is read from the session token the Cursor IDE
 # already wrote to its own local state database after you signed in there —
 # no separate login step for ai-usagebar. Shows this billing cycle's two
 # included-usage pools — "Cursor Models" (Auto + Composer) and "Other Models"
 # (named / API) — from the undocumented cursor.com/api/usage-summary endpoint
-# (the same one the Cursor dashboard itself calls).
+# (the same one the Cursor dashboard itself calls). A spending-page credit
+# grant, when the account has one, is read from GetClientVisibleCreditGrants
+# and shown as remaining dollars; an account with no grant shows nothing extra.
 [cursor]
 # Disabled by default — enable once you've signed in to the Cursor IDE at
 # least once (it needs no key from you, but it does need that one-time login
@@ -357,8 +661,9 @@ enabled = false
 # Override the cursor-agent CLI's own login file, tried only when db_path
 # does not exist. Leave commented out to use the platform default:
 #   Linux:   ~/.config/cursor/auth.json
-#   macOS:   ~/Library/Application Support/cursor/auth.json
-#   Windows: %APPDATA%\cursor\auth.json
+#   macOS:   ~/.cursor/auth.json (the CLI keeps its session in the Keychain
+#            there; the Keychain is read when this file is absent too)
+#   Windows: %APPDATA%\Cursor\auth.json
 # agent_auth_path = "/home/you/.config/cursor/auth.json"
 
 [minimax]
@@ -376,10 +681,11 @@ api_key_env = "MINIMAX_API_KEY"    # checked first; if set + non-empty, used
 #   global -> api.minimax.io   |   cn -> api.minimaxi.com
 # region = "global"
 
-# Kiro CLI — no separate login step: reads the AWS SSO OIDC session kiro-cli
-# already wrote to its own local database after `kiro-cli login`. Shows the
-# credit pool from AmazonCodeWhispererService.GetUsageLimits — the same call
-# kiro-cli's own `/usage` slash command makes.
+# Kiro CLI — no separate login step: reads the AWS SSO OIDC or social-login
+# (Google / GitHub) session kiro-cli already wrote to its own local database
+# after `kiro-cli login`. Shows the credit pool from
+# AmazonCodeWhispererService.GetUsageLimits — the same call kiro-cli's own
+# `/usage` slash command makes.
 [kiro]
 # Disabled by default — enable once you've run `kiro-cli login` at least once
 # (it needs no key from you, but it does need that one-time login to exist).
@@ -399,18 +705,28 @@ enabled = false
 # Run `ai-usagebar auth nous login`; logout removes only the Nous entry.
 [nous]
 enabled = false
+# Which number goes on the bar: the consumed percentage of the monthly
+# allocation ("percent", the default) or the credits still usable ("amount"),
+# the way the prepaid-balance vendors do. There is no tank to state — the plan's
+# monthly credits are the percentage's own denominator — and the percentage
+# keeps the meter, the severity colour and the detail line either way.
+# headline = "amount"
 
-# OpenCode Go — usage from /zen/go/v1/usage. Opt in only after exporting the
-# API key under this variable; the key itself is never written to this example.
+# OpenCode Go — usage from /zen/go/v1/usage. Opt in after signing into the
+# official OpenCode CLI or configuring an API key.
 [opencode-go]
 enabled = false
 api_key_env = "OPENCODE_GO_API_KEY"
-# api_key = "[REDACTED]"  # optional inline fallback; prefer the environment
+# Without an explicit key, reads auth.json, then OpenCode 2's opencode.db,
+# under $XDG_DATA_HOME/opencode or ~/.local/share/opencode (read-only).
+# Only the active opencode database row is used (key or unexpired OAuth).
+# OpenCode owns refresh; renew an expired OAuth session in the CLI.
+# api_key = "..."            # or export OPENCODE_GO_API_KEY; wins over CLI stores
+# auth_paths = ["/custom/opencode/opencode.db"]  # replaces the search list
 
-# Command Code (commandcode.ai). Disabled by default — enable it once any
-# local agent harness is signed in. There is no key to paste: the OAuth
-# credential written by the official `commandcode` CLI is reused as-is, and
-# it is only ever read, never refreshed or rewritten.
+# Command Code (commandcode.ai). Leave disabled if you do not use it. To opt in,
+# set enabled = true; the OAuth credential written by the official `commandcode`
+# CLI is reused as-is, never refreshed or rewritten.
 [commandcode]
 enabled = false
 # Override where the credential is looked for. Leave commented out to search,
@@ -419,3 +735,121 @@ enabled = false
 #   ~/.pi/agent/auth.json
 # COMMANDCODE_API_KEY in the environment outranks both.
 # auth_paths = ["~/.commandcode/auth.json"]
+
+# Alibaba Cloud Model Studio (Bailian) Token Plan. No API key: the credential
+# is the official `bl` CLI's own console login, written by
+# `bl auth login --console` to ~/.bailian/config.json and only ever read.
+# Reports the plan's 5-hour and weekly percentage windows with their resets,
+# through the same console gateway the CLI uses; the gateway host follows the
+# file's console_region × console_site pair (cn-beijing/ap-southeast-1 ×
+# domestic/international).
+[modelstudio]
+# Disabled by default — enable after installing the official `bl` CLI and
+# running `bl auth login --console` at least once.
+enabled = false
+# Override the bl CLI's config directory (default ~/.bailian; the
+# BAILIAN_CONFIG_DIR env var does the same at runtime, and this wins).
+# config_dir = "/home/you/.bailian"
+
+# Devin CLI quota. This reuses the official CLI's existing credentials file
+# read-only: %APPDATA%/devin/credentials.toml on Windows, or
+# ${XDG_DATA_HOME:-~/.local/share}/devin/credentials.toml on Linux and macOS
+# (the CLI's documented paths; macOS is untested here). The token is held in
+# memory for the request only; no login, refresh, or credential write is
+# performed by ai-usagebar.
+[devin]
+enabled = false
+# credentials_path = "/home/you/.local/share/devin/credentials.toml"
+# show_default_account = true
+#
+# [[devin.accounts]]
+# label = "work"
+# credentials_path = "~/.zapdevin/devin/credentials.toml"
+
+# Factory Droid (`droid` CLI) subscription quota. Reuses the login the
+# CLI already holds: the session in ~/.factory/auth.v2.keyring is opened
+# with the `Factory CLI/auth-encryption-key` Secret Service item, read-only.
+# Linux only — the other auth.v2.* stores and other platforms' storage are
+# not supported. ai-usagebar never refreshes or writes the token itself.
+# Near expiry it runs `droid doctor --checks auth` (no model call, at most
+# every 15 minutes), which makes the CLI renew its own login; with that off,
+# or when it fails, an expired login tells you to run `droid` once.
+[droid]
+enabled = false
+# cli_renewal = true
+# cli_path = "/home/you/.local/bin/droid"   # default: `droid` on PATH
+
+# Muse Code subscription quota. Requires the official CLI's existing
+# file-based OAuth login and already-issued key; neither is rewritten.
+# No Keychain-only login support in this initial integration. Requests are
+# bounded to one per login every five minutes, including forced refreshes.
+# Missing quota (possible while the session is idle) is unknown, never zero.
+[muse-code]
+enabled = false
+# credentials_path = "~/.config/muse/auth.json"
+
+# Cline / ClinePass (cline.bot). Disabled by default — enable it once the
+# `cline` CLI is signed in. There is no key to paste: the OAuth credential the
+# CLI maintains in ~/.cline/data/settings/providers.json is reused as-is, and
+# it is only ever read, never refreshed or rewritten (refreshing rotates the
+# refresh token and would sign the CLI itself out).
+#
+# The three bars are the limits ClinePass meters — 5 hours, weekly and
+# monthly — read as the percentage Cline itself reports from the dashboard's
+# usage-limits route, with the reset time of each open window; nothing is
+# re-derived from the charge ledger.
+[cline]
+enabled = false
+# api_key_env = "CLINE_API_KEY"   # a key from app.cline.bot → Settings → API
+                                  # Keys, for a machine without the CLI. The
+                                  # environment outranks the credential file.
+# api_key = "[REDACTED]"          # optional inline fallback; prefer the env var
+# auth_paths = ["~/.cline/data/settings/providers.json"]
+
+[deeprelay]
+# Disabled by default — enable once you've set a key (env var or inline).
+# Reads the monthly plan from https://api.deeprelay.ai/v1/billing/subscription
+# (scope `billing:read`, which the dashboard's default key carries): the
+# monthly input/output allowance, the rolling 7-day caps (which have no reset
+# date — they slide), the per-period dollar usage ceiling, and the
+# pay-as-you-go wallet when it matters. Token figures are weighted by each
+# model's usage factor, so they are directly comparable with the limits.
+enabled = false
+api_key_env = "DEEPRELAY_API_KEY"   # checked first; if set + non-empty, used
+# api_key = "deeprelay_live_..."     # fallback; chmod 600 the file if you use it
+
+[martllm]
+# Prepaid USD balance from https://api.martllm.com/v1/balance.
+enabled = false
+api_key_env = "MARTLLM_API_KEY"
+# api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[venice]
+# USD, DIEM, and bundled credits from the inference-key rate-limits endpoint.
+enabled = false
+api_key_env = "VENICE_API_KEY"
+# api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[explabs]
+# Wallet and reported daily plan usage from Experiential Labs' credits API.
+enabled = false
+api_key_env = "EXPLABS_API_KEY"
+# api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[fireworks]
+# Rated USD cost for the current UTC month, not a quota or wallet balance.
+enabled = false
+# account_id = "my-account"  # account ID from the Fireworks console
+api_key_env = "FIREWORKS_API_KEY"
+# api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[mistral]
+# Disabled by default — enable once you've set a key. Reads the monthly API
+# and Vibe Code budgets from https://api.mistral.ai/v1/billing/budget, the
+# routes the official mistral-vibe CLI uses; the documented Admin API is
+# Enterprise-only. The key is supplied explicitly; credentials are never
+# discovered from another app's store. The key needs the
+# `see_org_inference_usage` permission.
+enabled = false
+api_key_env = "MISTRAL_API_KEY"   # checked first; if set + non-empty, used
+# api_key = "mst-..."             # fallback; chmod 600 the file if you use it

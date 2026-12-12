@@ -7,11 +7,15 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {ExtensionPreferences, gettext as _} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
+import {terminalCandidates} from './terminal.js';
 
 // ── Vendor login / config ────────────────────────────────────────────────
 const VENDOR_AUTH = [
     {id: 'anthropic', name: 'Claude', kind: 'oauth', cli: 'claude', login: 'claude', pkg: '@anthropic-ai/claude-code'},
     {id: 'openai', name: 'Codex', kind: 'oauth', cli: 'codex', login: 'codex login', pkg: '@openai/codex'},
+    // OpenCode 2 keeps its credential in the CLI's own SQLite database. The
+    // binary reads that store directly; this row only opens the CLI login.
+    {id: 'opencode-go', name: 'OpenCode Go', kind: 'oauth', cli: 'opencode', login: 'opencode auth login', pkg: 'opencode-ai'},
     // Local-server vendor: there is no separate credential or npm-installable
     // login helper. If `agy` exists we can open it; the app and IDE are equally
     // valid sources and are managed outside this extension.
@@ -54,12 +58,50 @@ function configHasApiKey(section) {
     return false;
 }
 
+// OpenCode 2 stores its credential in the CLI's SQLite database, which GJS
+// cannot query. Ask the same binary the indicator uses; fall back to the
+// legacy JSON store and the explicit env/config key when it is unavailable.
+function openCodeGoConfigured() {
+    if ((GLib.getenv('OPENCODE_GO_API_KEY') || '').length > 0 || configHasApiKey('opencode-go'))
+        return true;
+    const bin = GLib.find_program_in_path('ai-usagebar') ||
+        `${GLib.get_home_dir()}/.local/bin/ai-usagebar`;
+    if (bin && GLib.file_test(bin, GLib.FileTest.IS_EXECUTABLE)) {
+        try {
+            const proc = Gio.Subprocess.new([bin, 'vendors', '--json'],
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
+            const [, stdout] = proc.communicate_utf8(null, null);
+            const row = JSON.parse(stdout).vendors?.find(v => v.id === 'opencode-go');
+            if (row)
+                return row.configured === true;
+        } catch (e) {}
+    }
+    const auth = `${GLib.get_user_data_dir()}/opencode/auth.json`;
+    if (!GLib.file_test(auth, GLib.FileTest.EXISTS))
+        return false;
+    try {
+        const [ok, bytes] = GLib.file_get_contents(auth);
+        if (!ok)
+            return false;
+        const value = JSON.parse(new TextDecoder().decode(bytes));
+        return ['opencode-go', 'opencode'].some(id => {
+            const entry = value?.[id];
+            return entry && ['api', 'key', 'zen'].includes(entry.type) &&
+                String(entry.key || '').trim().length > 0;
+        });
+    } catch (e) {
+        return false;
+    }
+}
+
 function vendorConfigured(v) {
     const home = GLib.get_home_dir();
     if (v.id === 'anthropic')
         return GLib.file_test(`${home}/.claude/.credentials.json`, GLib.FileTest.EXISTS);
     if (v.id === 'openai')
         return GLib.file_test(`${home}/.codex/auth.json`, GLib.FileTest.EXISTS);
+    if (v.id === 'opencode-go')
+        return openCodeGoConfigured();
     // Antigravity 2.0, the `agy` CLI and the IDE are separate products sharing
     // one quota, and any combination may be installed. Having any of their
     // state directories is enough — the binary reads usage from whichever
@@ -73,11 +115,7 @@ function vendorConfigured(v) {
 
 // Open the user's terminal running `command` (login shell, so claude/codex are on PATH).
 function spawnInTerminal(command) {
-    for (const argv of [
-        ['kgx', '--', 'bash', '-lc', command],
-        ['gnome-terminal', '--', 'bash', '-lc', command],
-        ['xterm', '-e', 'bash', '-lc', command],
-    ]) {
+    for (const argv of terminalCandidates(command)) {
         if (!GLib.find_program_in_path(argv[0]))
             continue;
         try {
@@ -89,11 +127,11 @@ function spawnInTerminal(command) {
 }
 
 function spawnArgvInTerminal(commandArgv) {
-    for (const argv of [
-        ['kgx', '--', ...commandArgv],
-        ['gnome-terminal', '--', ...commandArgv],
-        ['xterm', '-e', ...commandArgv],
-    ]) {
+    // The prefs/GNOME process PATH is minimal, so run through a login shell
+    // and put ~/.local/bin (agy, ai-usagebar-tui) first, like spawnInTerminal.
+    const quoted = commandArgv.map(a => GLib.shell_quote(a)).join(' ');
+    const line = `export PATH="$HOME/.local/bin:$PATH" && ${quoted}`;
+    for (const argv of terminalCandidates(line)) {
         if (!GLib.find_program_in_path(argv[0]))
             continue;
         try {
@@ -163,7 +201,7 @@ function rgbaToHex(rgba) {
 
 // A row with a GTK color picker bound to a hex-string GSetting.
 function colorRow(settings, key, title) {
-    const row = new Adw.ActionRow({title});
+    const row = new Adw.ActionRow({title, use_markup: false});
     const btn = new Gtk.ColorDialogButton({
         dialog: new Gtk.ColorDialog({with_alpha: false}),
         valign: Gtk.Align.CENTER,
@@ -191,11 +229,14 @@ function colorRow(settings, key, title) {
 export default class AiUsageBarPrefs extends ExtensionPreferences {
     fillPreferencesWindow(window) {
         const settings = this.getSettings();
-        const page = new Adw.PreferencesPage();
+        const page = new Adw.PreferencesPage({
+            title: _('General'),
+            icon_name: 'preferences-system-symbolic',
+        });
         window.add(page);
 
         // ── Display ──────────────────────────────────────────────────────
-        const display = new Adw.PreferencesGroup({title: _('Display')});
+        const display = new Adw.PreferencesGroup({title: _('Top bar appearance')});
         page.add(display);
 
         const showSession = new Adw.SwitchRow({title: _('Show 5h (session) bar')});
@@ -208,7 +249,7 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
 
         const showExtra = new Adw.SwitchRow({
             title: _('Show extra usage bar (3rd)'),
-            subtitle: _('o custo extra ($) como terceira barra'),
+            subtitle: _('the extra spend ($) as a third bar'),
         });
         settings.bind('show-extra', showExtra, 'active', Gio.SettingsBindFlags.DEFAULT);
         display.add(showExtra);
@@ -218,10 +259,11 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
         const poolLabels = [_('Both'), _('First only'), _('Second only'), _('Automatic')];
         const poolValues = ['both', 'primary', 'secondary', 'auto'];
         const pools = new Adw.ComboRow({
-            title: _('Pools no painel'),
-            subtitle: _('for providers with two independent pools (e.g. Antigravity: Gemini and Claude & GPT OSS)'),
+            title: _('Panel pools'),
+            use_markup: false,
             model: Gtk.StringList.new(poolLabels),
         });
+        pools.subtitle = _('for providers with two independent pools (e.g. Antigravity: Gemini and Third-party models)');
         bindCombo(settings, 'panel-pools', pools, poolValues);
         display.add(pools);
 
@@ -249,6 +291,15 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
         settings.bind('show-bars', showBars, 'active', Gio.SettingsBindFlags.DEFAULT);
         display.add(showBars);
 
+        const showPace = new Adw.SwitchRow({
+            title: _('Pace arrows'),
+            subtitle: _('With bars off: color each value by pace and add ↓ under, → on, ↑ ahead'),
+        });
+        settings.bind('show-pace', showPace, 'active', Gio.SettingsBindFlags.DEFAULT);
+        settings.bind('show-bars', showPace, 'sensitive', Gio.SettingsBindFlags.GET |
+            Gio.SettingsBindFlags.INVERT_BOOLEAN);
+        display.add(showPace);
+
         const barWidth = new Adw.SpinRow({
             title: _('Width of each bar (cells)'),
             adjustment: new Gtk.Adjustment({lower: 4, upper: 20, step_increment: 1, page_increment: 2}),
@@ -256,10 +307,28 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
         settings.bind('bar-width', barWidth, 'value', Gio.SettingsBindFlags.DEFAULT);
         display.add(barWidth);
 
+        const menu = new Adw.PreferencesGroup({
+            title: _('Menu appearance'),
+            description: _('Provider summaries remain visible. Changes apply immediately; the menu follows the Shell theme.'),
+        });
+        page.add(menu);
+        const summaryStyle = new Adw.ComboRow({
+            title: _('Provider summary'),
+            model: Gtk.StringList.new([_('Bars and values'), _('Values only')]),
+        });
+        bindCombo(settings, 'menu-summary-style', summaryStyle, ['bars', 'values']);
+        menu.add(summaryStyle);
+        const menuIcons = new Adw.SwitchRow({title: _('Show provider icons')});
+        settings.bind('menu-show-icons', menuIcons, 'active', Gio.SettingsBindFlags.DEFAULT);
+        menu.add(menuIcons);
+        const compactMenu = new Adw.SwitchRow({title: _('Compact spacing')});
+        settings.bind('menu-compact', compactMenu, 'active', Gio.SettingsBindFlags.DEFAULT);
+        menu.add(compactMenu);
+
         // ── Colours ────────────────────────────────────────────────────────
         const colors = new Adw.PreferencesGroup({
             title: _('Colours'),
-            description: _('Bar colour by usage band (One Dark by default).'),
+            description: _('Shared bar colours for the top bar and menu (One Dark by default). Menu severity comes from the usage report.'),
         });
         page.add(colors);
         colors.add(colorRow(settings, 'color-low', _('Low (<50%)')));
@@ -279,14 +348,25 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
         settings.bind('refresh-interval', interval, 'value', Gio.SettingsBindFlags.DEFAULT);
         data.add(interval);
 
-        const vendorList = ['anthropic', 'openai', 'zai', 'openrouter', 'deepseek', 'antigravity'];
-        const vendor = new Adw.ComboRow({
-            title: _('Vendor'),
-            subtitle: _('anthropic and antigravity expose the 5h + weekly windows'),
-            model: Gtk.StringList.new(vendorList),
+        // One switch per provider; each one switched on gets its own top bar
+        // indicator, in this order. Stored as the comma-separated `vendor` list.
+        const vendorList = ['anthropic', 'openai', 'opencode-go', 'zai', 'openrouter', 'deepseek', 'antigravity', 'supergrok'];
+        const vendors = new Adw.ExpanderRow({
+            title: _('Top bar vendors'),
+            subtitle: _('One indicator per provider switched on. The menu lists every enabled provider.'),
         });
-        bindCombo(settings, 'vendor', vendor, vendorList);
-        data.add(vendor);
+        const enabledVendors = () => settings.get_string('vendor').split(',').map(v => v.trim());
+        const vendorRows = vendorList.map(v => {
+            const row = new Adw.SwitchRow({title: v, active: enabledVendors().includes(v)});
+            row.connect('notify::active', () => {
+                const chosen = vendorList.filter((x, i) => vendorRows[i].active);
+                if (chosen.join(',') !== settings.get_string('vendor'))
+                    settings.set_string('vendor', chosen.join(','));
+            });
+            vendors.add_row(row);
+            return row;
+        });
+        data.add(vendors);
 
         const binPath = new Adw.EntryRow({title: _('Binary path (empty = auto)')});
         settings.bind('binary-path', binPath, 'text', Gio.SettingsBindFlags.DEFAULT);
@@ -315,6 +395,63 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
         settings.bind('panel-index', index, 'value', Gio.SettingsBindFlags.DEFAULT);
         pos.add(index);
 
+        // ── Desktop widget ───────────────────────────────────────────────
+        const desktop = new Adw.PreferencesGroup({
+            title: _('Desktop widget'),
+            description: _('Usage on the desktop of the chosen monitor, with one tab per provider or a list of them. It follows the menu appearance, colours and refresh interval.'),
+        });
+        page.add(desktop);
+
+        const showWidget = new Adw.SwitchRow({title: _('Show desktop widget')});
+        settings.bind('show-desktop-widget', showWidget, 'active', Gio.SettingsBindFlags.DEFAULT);
+        desktop.add(showWidget);
+
+        const widgetProviders = new Adw.EntryRow({title: _('Providers, comma-separated (empty = all)')});
+        settings.bind('widget-providers', widgetProviders, 'text', Gio.SettingsBindFlags.DEFAULT);
+        desktop.add(widgetProviders);
+
+        const widgetDetails = new Adw.SwitchRow({
+            title: _('Show details'),
+            subtitle: _('credits and other rows that are not quotas'),
+        });
+        settings.bind('widget-show-details', widgetDetails, 'active', Gio.SettingsBindFlags.DEFAULT);
+        desktop.add(widgetDetails);
+
+        const widgetLayout = new Adw.ComboRow({
+            title: _('Layout'),
+            subtitle: _('tabs show one provider at a time; list stacks them all'),
+            model: Gtk.StringList.new([_('Tabs'), _('List')]),
+        });
+        bindCombo(settings, 'widget-layout', widgetLayout, ['tabs', 'list']);
+        desktop.add(widgetLayout);
+
+        const widgetMonitor = new Adw.SpinRow({
+            title: _('Monitor'),
+            subtitle: _('0 = primary; 1, 2… = that monitor (primary if not connected)'),
+            adjustment: new Gtk.Adjustment({lower: 0, upper: 16, step_increment: 1, page_increment: 1}),
+        });
+        settings.bind('widget-monitor', widgetMonitor, 'value', Gio.SettingsBindFlags.DEFAULT);
+        desktop.add(widgetMonitor);
+
+        const corner = new Adw.ComboRow({
+            title: _('Corner'),
+            model: Gtk.StringList.new([_('Top left'), _('Top right'), _('Bottom left'), _('Bottom right')]),
+        });
+        bindCombo(settings, 'widget-corner', corner, ['top-left', 'top-right', 'bottom-left', 'bottom-right']);
+        desktop.add(corner);
+
+        for (const [key, title] of [
+            ['widget-margin-x', _('Horizontal margin')],
+            ['widget-margin-y', _('Vertical margin')],
+        ]) {
+            const row = new Adw.SpinRow({
+                title,
+                adjustment: new Gtk.Adjustment({lower: 0, upper: 2000, step_increment: 4, page_increment: 32}),
+            });
+            settings.bind(key, row, 'value', Gio.SettingsBindFlags.DEFAULT);
+            desktop.add(row);
+        }
+
         this._buildVendorsPage(window);
     }
 
@@ -342,10 +479,10 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
             const update = () => {
                 if (v.kind === 'local') {
                     const productDetected = vendorConfigured(v);
-                    row.subtitle = _('verificando…');
+                    row.subtitle = _('checking…');
                     checkCliInstalled(v.cli, (installed) => {
                         if (productDetected) {
-                            row.subtitle = _('✓ Antigravity detectado — mantenha o app, IDE ou agy aberto');
+                            row.subtitle = _('✓ Antigravity detected — keep the app, IDE or agy open');
                         } else if (installed) {
                             row.subtitle = _('agy installed — open a session to make the quota available');
                         } else {
@@ -360,15 +497,15 @@ export default class AiUsageBarPrefs extends ExtensionPreferences {
                 if (v.kind !== 'oauth') {
                     const ok = vendorConfigured(v);
                     row.subtitle = ok ? _('✓ Configured') : `⚠ ${_('No API key')} — ${v.env}`;
-                    btn.label = _('Configurar (TUI)');
+                    btn.label = _('Configure (TUI)');
                     return;
                 }
                 if (vendorConfigured(v)) {
                     row.subtitle = _('✓ Configured');
-                    btn.label = _('Re-logar');
+                    btn.label = _('Sign in again');
                     return;
                 }
-                row.subtitle = _('verificando…');
+                row.subtitle = _('checking…');
                 checkCliInstalled(v.cli, (installed) => {
                     row.subtitle = installed
                         ? `⚠ ${_('Not signed in')} — \`${v.login}\``

@@ -78,6 +78,16 @@ pub fn cycle_at(
     start: VendorId,
     delta: i32,
 ) -> Result<VendorId> {
+    cycle_at_with_timeout(path, enabled, start, delta, LOCK_TIMEOUT)
+}
+
+fn cycle_at_with_timeout(
+    path: &Path,
+    enabled: &[VendorId],
+    start: VendorId,
+    delta: i32,
+    lock_timeout: Duration,
+) -> Result<VendorId> {
     if enabled.is_empty() {
         return Err(AppError::Other("no enabled vendors to cycle".into()));
     }
@@ -85,7 +95,7 @@ pub fn cycle_at(
     // once. An atomic *write* only guarantees no torn file — it does not stop
     // two of them reading the same current vendor and both persisting the same
     // next one, silently eating a step. The lock has to span read→compute→write.
-    let _lock = acquire_lock(&lock_path_for(path), LOCK_TIMEOUT)?;
+    let _lock = acquire_lock(&lock_path_for(path), lock_timeout)?;
     let current = read_from(path)
         .filter(|v| enabled.contains(v))
         .unwrap_or(start);
@@ -98,31 +108,7 @@ pub fn cycle_at(
 }
 
 fn parse_slug(s: &str) -> Option<VendorId> {
-    match s {
-        "anthropic" => Some(VendorId::Anthropic),
-        "anthropic_api" => Some(VendorId::AnthropicApi),
-        "openai" => Some(VendorId::Openai),
-        "copilot" => Some(VendorId::Copilot),
-        "zai" => Some(VendorId::Zai),
-        "openrouter" => Some(VendorId::Openrouter),
-        "deepseek" => Some(VendorId::Deepseek),
-        "kimi" => Some(VendorId::Kimi),
-        "kilo" => Some(VendorId::Kilo),
-        "novita" => Some(VendorId::Novita),
-        "moonshot" => Some(VendorId::Moonshot),
-        "grok" => Some(VendorId::Grok),
-        "supergrok" => Some(VendorId::Supergrok),
-        "antigravity" => Some(VendorId::Antigravity),
-        "cursor" => Some(VendorId::Cursor),
-        "minimax" => Some(VendorId::Minimax),
-        "kiro" => Some(VendorId::Kiro),
-        "nous" => Some(VendorId::NousResearch),
-        "opencode-go" => Some(VendorId::OpenCodeGo),
-        "commandcode" => Some(VendorId::CommandCode),
-        "ollama" => Some(VendorId::Ollama),
-        "venice" => Some(VendorId::Venice),
-        _ => None,
-    }
+    VendorId::from_slug(s)
 }
 
 #[cfg(test)]
@@ -153,13 +139,36 @@ mod tests {
         // Four threads, each doing one +1 step, over a 4-vendor set: if no step
         // is lost the value returns exactly to `start`.
         const THREADS: usize = 4;
-        std::thread::scope(|s| {
-            for _ in 0..THREADS {
-                s.spawn(|| {
-                    let _ = cycle_at(&path, &CYCLE_SET, start, 1);
-                });
-            }
+        let barrier = std::sync::Barrier::new(THREADS);
+        let steps = std::thread::scope(|s| {
+            let workers: Vec<_> = (0..THREADS)
+                .map(|_| {
+                    s.spawn(|| {
+                        barrier.wait();
+                        // This test checks serialization, not the interactive
+                        // deadline. A shared CI runner can stall disk writes.
+                        cycle_at_with_timeout(&path, &CYCLE_SET, start, 1, Duration::from_secs(30))
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .enumerate()
+                .map(|(i, worker)| {
+                    worker
+                        .join()
+                        .unwrap()
+                        .unwrap_or_else(|error| panic!("cycle worker {i} failed: {error}"))
+                })
+                .collect::<Vec<_>>()
         });
+        for vendor in CYCLE_SET {
+            assert_eq!(
+                steps.iter().filter(|&&step| step == vendor).count(),
+                1,
+                "each vendor must be reached exactly once: {steps:?}"
+            );
+        }
 
         let landed = read_from(&path).expect("a vendor must have been persisted");
         assert_eq!(
@@ -168,6 +177,27 @@ mod tests {
             "{THREADS} single steps over {} vendors must return to the start; \
              landing on {landed:?} means a step was lost to a race",
             CYCLE_SET.len()
+        );
+    }
+
+    #[test]
+    fn cycle_at_times_out_without_changing_a_locked_state() {
+        let td = TempDir::new().unwrap();
+        let path = td.path().join("active_vendor");
+        let start = VendorId::Anthropic;
+        write_to(&path, start).unwrap();
+        let lock = acquire_lock(&lock_path_for(&path), Duration::ZERO).unwrap();
+
+        let result = cycle_at_with_timeout(&path, &CYCLE_SET, start, 1, Duration::ZERO);
+        assert!(
+            matches!(result, Err(AppError::Other(message)) if message.starts_with("cache lock timeout"))
+        );
+        assert_eq!(read_from(&path), Some(start));
+        drop(lock);
+
+        assert_eq!(
+            cycle_at_with_timeout(&path, &CYCLE_SET, start, 1, Duration::ZERO).unwrap(),
+            VendorId::Openai
         );
     }
 

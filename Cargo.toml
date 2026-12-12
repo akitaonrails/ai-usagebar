@@ -1,8 +1,8 @@
 [package]
 name = "ai-usagebar"
-version = "1.17.0"
+version = "1.58.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.90"
 license = "MIT"
 description = "Omarchy/Waybar widgets + TUI for tracking multi-provider AI plan usage"
 readme = "README.md"
@@ -31,6 +31,12 @@ pkg-url = "{ repo }/releases/download/v{ version }/ai-usagebar-linux-{ target-ar
 pkg-fmt = "tgz"
 bin-dir = "{ bin }{ binary-ext }"
 
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/ai-usagebar-macos-aarch64.tar.gz"
+
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/ai-usagebar-macos-x86_64.tar.gz"
+
 [lib]
 name = "ai_usagebar"
 path = "src/lib.rs"
@@ -47,11 +53,23 @@ path = "src/bin/ai-usagebar-tui.rs"
 name = "ai-usagebar-tray"
 path = "src/bin/ai-usagebar-tray.rs"
 
+# The Linux system-tray host lands behind an opt-in feature: builds without it
+# (AUR, Nix, CI, Waybar/GNOME/KDE) must not pull GTK/WebKit at all.
+[features]
+linux-tray = [
+    "dep:tao",
+    "dep:wry",
+    "dep:tray-icon",
+    "dep:gtk",
+    "dep:gdk",
+    "dep:gdk-pixbuf",
+]
+
 [dependencies]
 tokio = { version = "1", features = ["rt", "macros", "time", "fs", "process", "signal", "io-util"] }
-reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+reqwest = { version = "0.12", features = ["json", "rustls-tls", "rustls-tls-native-roots"], default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 toml = "1.1"
 toml_edit = "0.25"
 clap = { version = "4", features = ["derive", "env"] }
@@ -68,9 +86,16 @@ base64 = "0.23"
 # transform is cross-platform so it stays unit-testable on Linux CI.
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
+# Chromium's Windows OSCrypt: `v10` values are AES-256-GCM under a key the app
+# protects with DPAPI. Decrypt only, so no RNG (`getrandom`) is pulled in.
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha1 = { version = "0.11", default-features = false }
 sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+# Reads the IHDR header of the card image the popover posts with the `copy-image` IPC
+# (the tray hosts validate it before the system clipboard).
+png = "0.18"
 ratatui = "0.30.1"
 ratatui-bubbletea-components = "0.2"
 ratatui-bubbletea-theme = "0.2"
@@ -78,23 +103,88 @@ ratatui-bubbletea-theme = "0.2"
 # the OAuth token the Cursor IDE already wrote there. "bundled" statically
 # links SQLite via cc, so no system libsqlite3-dev is required — keeping the
 # AUR source build's hermeticity (see CLAUDE.md's release checklist).
-rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
+unicode-width = "0.2"
+getrandom = "0.4.3"
+# Official Model Context Protocol SDK. Only the local stdio server surface is
+# enabled: no HTTP transport, client, OAuth, sampling, or remote listener.
+rmcp = { version = "3.6.0", default-features = false, features = ["server", "transport-io", "macros"] }
+schemars = "1.2.3"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tao = { version = "0.37", optional = true }
+wry = { version = "0.57", optional = true }
+tray-icon = { version = "0.26.1", default-features = false, features = [
+    "ksni",
+], optional = true }
+# Clipboard (text and PNG) goes through GTK on the main thread. Same 0.18 line
+# tao/wry already lock, so no second GTK in the graph.
+gtk = { version = "0.18", optional = true }
+gdk = { version = "0.18", optional = true }
+gdk-pixbuf = { version = "0.18", optional = true }
+
 [target.'cfg(target_os = "macos")'.dependencies]
+# Same tray popover host as Windows: NSStatusItem + WKWebView.
+tao = "0.37"
+wry = "0.57"
+tray-icon = "0.26.1"
+global-hotkey = "0.11"
+objc2 = "0.6"
+objc2-foundation = "0.3"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3.2", features = [
+    "NSApplication",
+    "NSAppearance",
+    "NSBezierPath",
+    "NSBitmapImageRep",
+    "NSButton",
+    "NSCell",
+    "NSColor",
+    "NSColorSpace",
+    "NSControl",
+    "NSEvent",
+    "NSGraphics",
+    "NSGlassEffectView",
+    "NSAttributedString",
+    "NSImage",
+    "NSImageRep",
+    "NSFont",
+    "NSFontDescriptor",
+    "NSPasteboard",
+    "NSResponder",
+    "NSScreen",
+    "NSStatusBarButton",
+    "NSStatusItem",
+    "NSView",
+    "NSVisualEffectView",
+    "NSWindow",
+    "NSStringDrawing",
+    "block2",
+] }
+objc2-quartz-core = { version = "0.3.2", features = ["CALayer"] }
+
+# Only the opt-in Keychain tests use it (item counting). Production writes go
+# through `security(1)`, so a native Keychain write cannot creep back in
+# without first re-adding this as a real dependency.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 security-framework = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Security_Credentials",
+    "Win32_Security_Cryptography",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -103,11 +193,11 @@ windows-sys = { version = "0.61.2", features = [
 # Tray popover host: NotifyIcon + WebView2. Linux/macOS never compile these so
 # the AUR source build does not pull GTK/WebKit.
 tao = "0.37"
-wry = "0.56"
-tray-icon = "0.24"
+wry = "0.57"
+tray-icon = "0.26.1"
 # Global toggle shortcut for the popover: owns a message-only window and
 # delivers WM_HOTKEY on the event-loop thread, the same pattern tray-icon uses.
-global-hotkey = "0.8"
+global-hotkey = "0.11"
 
 [dev-dependencies]
 mockito = "1"
@@ -115,7 +205,18 @@ insta = { version = "1", features = ["json"] }
 pretty_assertions = "1"
 tempfile = "3"
 
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+[profile.ci-test]
+inherits = "release"
+lto = "off"
+codegen-units = 16

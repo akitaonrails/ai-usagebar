@@ -1,0 +1,298 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the ai-usagebar package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: ai-usagebar\n"
+"Report-Msgid-Bugs-To: https://github.com/akitaonrails/ai-usagebar/issues\n"
+"POT-Creation-Date: 2026-12-01 13:15-0300\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: package/contents/config/config.qml:12
+#, kde-format
+msgid "General"
+msgstr ""
+
+#: package/contents/ui/FullRepresentation.qml:83
+#: package/contents/ui/UsageRows.qml:25 package/contents/ui/main.qml:95
+#, kde-format
+msgid "AI Usage Bar"
+msgstr ""
+
+#: package/contents/ui/FullRepresentation.qml:97
+#, kde-format
+msgid "%1 · cached"
+msgstr ""
+
+#: package/contents/ui/FullRepresentation.qml:107
+#: package/contents/ui/main.qml:103
+#, kde-format
+msgid "Refresh now"
+msgstr ""
+
+#: package/contents/ui/FullRepresentation.qml:117
+#: package/contents/ui/main.qml:108
+#, kde-format
+msgid "Open TUI"
+msgstr ""
+
+#: package/contents/ui/FullRepresentation.qml:212
+#, kde-format
+msgid "USAGE & BALANCE"
+msgstr ""
+
+#: package/contents/ui/FullRepresentation.qml:237
+#: package/contents/ui/main.qml:147
+#, kde-format
+msgid "No configured provider reported usage."
+msgstr ""
+
+#: package/contents/ui/VendorCards.qml:108
+#, kde-format
+msgid "cached"
+msgstr ""
+
+#: package/contents/ui/VendorCards.qml:173
+#, kde-format
+msgid "— not reported"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:143
+#, kde-format
+msgid "Vendors:"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:145
+#, kde-format
+msgid "Checking which vendors are configured…"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:146
+#, kde-format
+msgid ""
+"Tick the ones that appear as tabs (and that scroll cycles). Arrows set the "
+"tab order. Status comes from your config.toml."
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:204
+#, kde-format
+msgid "Move up"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:224
+#, kde-format
+msgid "Move down"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:236
+#, kde-format
+msgid "Current vendor:"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:252
+#, kde-format
+msgid "Metrics:"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:253
+#, kde-format
+msgid ""
+"Choose which metrics appear in the popup, panel and tooltip. At least one "
+"stays visible per provider."
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:297
+#, kde-format
+msgid "Refresh interval (s):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:309
+#, kde-format
+msgid "Command timeout (s):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:317
+#, kde-format
+msgid "Left click:"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:318
+#, kde-format
+msgid "Open the panel popup"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:318
+#, kde-format
+msgid "Open the TUI"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:325
+#, kde-format
+msgid "Popup layout:"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:326
+#, kde-format
+msgid "Provider tabs"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:326
+#, kde-format
+msgid "One card per vendor"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:333
+#, kde-format
+msgid "Terminal:"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:334
+#, kde-format
+msgid "Automatic (konsole, x-terminal-emulator…)"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:341
+#, kde-format
+msgid "Display:"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:342
+#, kde-format
+msgid "Show percentage/value"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:347
+#, kde-format
+msgid "Show bars (off = numbers only)"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:352
+#, kde-format
+msgid "Follow the Plasma colour scheme"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:357
+#, kde-format
+msgid "Width of each bar (cells):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:367
+#, kde-format
+msgid "Low (<50%):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:373
+#, kde-format
+msgid "Medium (50-74%):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:379
+#, kde-format
+msgid "High (75-89%):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:385
+#, kde-format
+msgid "Critical (>=90%):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:391
+#, kde-format
+msgid "Empty (bar background):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:396
+#, kde-format
+msgid "Used when \"Follow the Plasma colour scheme\" is off"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:406
+#, kde-format
+msgid "Binary path (empty = auto):"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:407
+#, kde-format
+msgid "empty = look on PATH"
+msgstr ""
+
+#: package/contents/ui/configGeneral.qml:411
+#, kde-format
+msgid ""
+"plasmashell does not inherit your shell PATH, so a cargo\n"
+"install may need the full path here."
+msgstr ""
+
+#: package/contents/ui/main.qml:97
+#, kde-format
+msgid "Loading…"
+msgstr ""
+
+#: package/contents/ui/main.qml:123
+#, kde-format
+msgid "Regenerates %1 in %2"
+msgstr ""
+
+#: package/contents/ui/main.qml:124
+#, kde-format
+msgid "Resets in %1"
+msgstr ""
+
+#: package/contents/ui/main.qml:126
+#, kde-format
+msgid "Reset due"
+msgstr ""
+
+#: package/contents/ui/main.qml:134
+#, kde-format
+msgid "Updated time unavailable"
+msgstr ""
+
+#: package/contents/ui/main.qml:135
+#, kde-format
+msgid "Updated just now"
+msgstr ""
+
+#: package/contents/ui/main.qml:136
+#, kde-format
+msgid "Updated %1 ago"
+msgstr ""
+
+#: package/contents/ui/main.qml:137
+#, kde-format
+msgid " · refreshing…"
+msgstr ""
+
+#: package/contents/ui/main.qml:151
+#, kde-format
+msgid "Cached data · the provider could not supply a fresh response."
+msgstr ""
+
+#: package/contents/ui/main.qml:224 package/contents/ui/main.qml:237
+#, kde-format
+msgid "ai-usagebar took too long (>%1s)"
+msgstr ""
+
+#: package/contents/ui/main.qml:249
+#, kde-format
+msgid "ai-usagebar failed"
+msgstr ""
+
+#: package/contents/ui/main.qml:249
+#, kde-format
+msgid "ai-usagebar exited with %1"
+msgstr ""
+
+#: package/contents/ui/main.qml:250
+#, kde-format
+msgid "invalid output"
+msgstr ""

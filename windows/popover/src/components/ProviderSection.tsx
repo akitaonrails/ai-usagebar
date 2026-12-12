@@ -1,43 +1,71 @@
 import type { DraggableAttributes, DraggableSyntheticListeners } from "@dnd-kit/core";
-import type { ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import MdiAlert from "~icons/mdi/alert";
 import MdiChevronDown from "~icons/mdi/chevron-down";
 import MdiChevronUp from "~icons/mdi/chevron-up";
+import MdiContentCopy from "~icons/mdi/content-copy";
 import MdiFire from "~icons/mdi/fire";
-import MdiRestore from "~icons/mdi/restore";
+import MdiLoading from "~icons/mdi/loading";
+import MdiStar from "~icons/mdi/star";
+import MdiStarHalfFull from "~icons/mdi/star-half-full";
+import MdiStarOutline from "~icons/mdi/star-outline";
 import MdiTune from "~icons/mdi/tune-variant";
+import MdiArrowTopRight from "~icons/mdi/arrow-top-right";
+import MdiClockStart from "~icons/mdi/clock-start";
+import MdiCheck from "~icons/mdi/check";
+import { Chip } from "@/components/Chip";
+import { IconButton } from "@/components/IconButton";
+import { Hint } from "@/components/Hint";
+import { AccountTabs } from "@/components/AccountTabs";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import { ResetPopover } from "@/components/ResetPopover";
 import { RowMenu, type RowAction } from "@/components/RowMenu";
+import { TruncatedText, clippedHint, useClipped } from "@/components/TruncatedText";
 import type {
   BlockRow,
   Card,
+  CardAccount,
   CardWarning,
   ExplainedError,
   Layout,
   MetricRow as MetricRowData,
+  ResetCreditsRow as ResetCreditsRowData,
   Row,
   TextRow as TextRowData,
 } from "@/lib/types";
+import { m } from "@/paraglide/messages.js";
+import { translateUsage, useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { handFocusOnRemoval, usePopoverActions } from "@/lib/popoverActions";
 import {
   cardHasExtras,
   condensedTextRowIndexes,
   displayPlan,
+  desktopPreparation,
   explainError,
   headlineAlternate,
   headlineLabel,
+  isStarred,
   meterColor,
+  providerLinks,
   pace,
-  paceText,
+  paceNote,
+  paceVerdict,
   paceTickPercent,
   paceVisible,
+  paceWarmupHint,
+  paceWarmupText,
   prefsForCard,
-  providerIconId,
   resetAlternate,
+  resetCreditDetails,
   resetText,
   rowKey,
+  incidentTone,
   sendCommand,
+  usageGoal,
+  usageGoalPercent,
   visibleRowsFor,
+  formatAgo,
 } from "../model.js";
 
 interface SectionHandle {
@@ -46,17 +74,27 @@ interface SectionHandle {
 }
 
 interface ProviderSectionProps {
+  /** Switch control for an account card; absent on every other card. */
+  account?: CardAccount | null;
   card: Card;
   handle?: SectionHandle;
+  /** The provider's catalog name and accounts. Two or more accounts get tabs
+   * between the header and the card. */
+  group?: {
+    name: string;
+    cards: Array<{ id: string; title: string }>;
+    activeId: string;
+    onSelect: (id: string) => void;
+  };
   layout: Layout;
   lifted?: boolean;
   nowMs: number;
   onCustomize?: () => void;
-  onReset?: () => void;
+  onCopyImage?: () => void;
   onRowAction?: (key: string, action: RowAction) => void;
   onRowMenuOpenChange?: (open: boolean) => void;
+  onSwitchAccount?: () => void;
   onToggleCollapse?: () => void;
-  onToggleResetTimes?: () => void;
   onToggleShowAs?: () => void;
 }
 
@@ -69,19 +107,25 @@ function noop() {}
  * the right-click menu; the drag overlay (`lifted`) never does.
  */
 export function ProviderSection({
+  account,
   card,
   handle,
+  group,
   layout,
   lifted,
   nowMs,
   onCustomize,
-  onReset,
+  onCopyImage,
   onRowAction,
   onRowMenuOpenChange,
+  onSwitchAccount,
   onToggleCollapse,
-  onToggleResetTimes,
   onToggleShowAs,
 }: ProviderSectionProps) {
+  const { language } = useI18n();
+  const actions = usePopoverActions();
+  // Account labels belong to the tabs; the header always names the provider.
+  const grouped = group && group.cards.length > 1;
   const prefs = prefsForCard(card, layout);
   const expanded = layout.collapsed?.[card.id] !== true;
   const opts = { hideExtras: layout.hideExtras, prefs };
@@ -89,23 +133,27 @@ export function ProviderSection({
   const allRows: Row[] = visibleRowsFor(card, { ...opts, collapsed: false });
   const demandRows = allRows.slice(alwaysRows.length);
   const hasExtras = cardHasExtras(card, layout.hideExtras, prefs);
+  const links = lifted ? [] : providerLinks(card.id);
+  const showExpander = hasExtras || links.length > 0;
   const condensedAlways = new Set<number>(condensedTextRowIndexes(alwaysRows));
   const condensedDemand = new Set<number>(condensedTextRowIndexes(demandRows));
 
-  function renderRow(row: Row, index: number, condensed: Set<number>) {
+  function renderRow(row: Row, index: number, condensed: Set<number>, demand = false) {
     const key = rowKey(row);
     const node =
       row.kind === "metric" ? (
-        <MetricRow
+        <UsageMetricRow
           key={key}
+          demand={demand}
           layout={layout}
           nowMs={nowMs}
           row={row}
-          onToggleResetTimes={onToggleResetTimes}
           onToggleShowAs={onToggleShowAs}
         />
+      ) : row.kind === "resetCredits" ? (
+        <ResetCreditsRow key={key} condensedTop={condensed.has(index)} demand={demand} layout={layout} nowMs={nowMs} row={row} />
       ) : (
-        <TextRow key={key} condensedTop={condensed.has(index)} row={row} />
+        <TextRow key={key} condensedTop={condensed.has(index)} demand={demand} row={row} />
       );
     if (!onRowAction || lifted) return node;
     return (
@@ -113,6 +161,7 @@ export function ProviderSection({
         key={key}
         inAlways={prefs.always.includes(key)}
         providerTitle={card.title}
+        starred={isStarred(layout.stars, card.id, key)}
         onAction={(action) => onRowAction(key, action)}
         onOpenChange={onRowMenuOpenChange || noop}
       >
@@ -121,106 +170,300 @@ export function ProviderSection({
     );
   }
 
+  // Collapsed, the expander closes the card: it takes over the card's bottom gutter so its hover
+  // fill reaches the rounded bottom edge instead of stopping short of it.
+  const expanderLast = showExpander && !expanded && !card.warning;
+
   return (
     <section
       data-card-id={card.id}
       className={cn("flex flex-col gap-[var(--header-card-gap)]", lifted && "rounded-[var(--card-radius)]")}
     >
-      <ProviderSectionHeader card={card} handle={handle} onCustomize={onCustomize} onReset={onReset} />
-      <div className={cn("py-[var(--card-gutter)]", lifted ? "lifted-surface" : "card-surface")}>
-        {card.errorTitle ? <ErrorRow explained={explainError(card.errorDetail, card.id)} /> : null}
-        {alwaysRows.map((row, index) => renderRow(row, index, condensedAlways))}
-        {hasExtras ? (
+      <ProviderSectionHeader
+        account={account}
+        card={card}
+        handle={handle}
+        nowMs={nowMs}
+        onCustomize={onCustomize}
+        onCopyImage={onCopyImage}
+        onSwitchAccount={onSwitchAccount}
+        title={group?.name}
+      />
+      {grouped ? (
+        <div className="px-[var(--card-pad)]">
+          <AccountTabs cards={group.cards} providerName={group.name} selected={group.activeId} onSelect={group.onSelect} />
+        </div>
+      ) : null}
+      <div
+        className={cn(
+          "pt-[var(--card-gutter)]",
+          !expanderLast && "pb-[var(--card-gutter)]",
+          lifted ? "lifted-surface" : "card-surface",
+        )}
+      >
+        {card.errorTitle ? <ErrorRow explained={explainError(card.errorDetail, card.id, language, actions.deviceProvider(card.id))} /> : null}
+        {alwaysRows.map((row, index) => renderRow(row, index, condensedAlways, false))}
+        {showExpander ? (
           <button
             type="button"
             aria-expanded={expanded}
-            aria-label={expanded ? "Show less" : "Show more"}
-            className="plain-btn flex w-full justify-center py-[5px] text-label-2"
+            aria-label={expanded ? m.show_less() : m.show_more()}
+            className={cn(
+              "hover-row flex justify-center pt-[var(--space-2xs)] text-label-2",
+              expanderLast ? "pb-[calc(var(--space-2xs)+var(--card-gutter))]" : "pb-[var(--space-2xs)]",
+            )}
             onClick={onToggleCollapse}
           >
-            {expanded ? <MdiChevronUp className="size-3.5" /> : <MdiChevronDown className="size-3.5" />}
+            {expanded ? <MdiChevronUp className="size-[var(--icon-row)]" /> : <MdiChevronDown className="size-[var(--icon-row)]" />}
           </button>
         ) : null}
-        {expanded ? demandRows.map((row, index) => renderRow(row, index, condensedDemand)) : null}
+        {expanded ? demandRows.map((row, index) => renderRow(row, index, condensedDemand, true)) : null}
+        {expanded && links.length ? <ProviderLinks links={links} /> : null}
         {card.warning ? <WarningStrip warning={card.warning} /> : null}
       </div>
     </section>
   );
 }
 
+interface ResetCreditsRowProps {
+  condensedTop: boolean;
+  demand?: boolean;
+  layout: Layout;
+  nowMs: number;
+  row: ResetCreditsRowData;
+}
+
+function ResetCreditsRow({ condensedTop, demand, layout, nowMs, row }: ResetCreditsRowProps) {
+  const { language, metricLabel } = useI18n();
+  const details = resetCreditDetails(row, nowMs, { timeFormat: layout.timeFormat, locale: language });
+  const noun = row.available === 1 ? m.available_reset() : m.available_resets();
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-[var(--row-gap)] px-[var(--card-pad)] pb-[var(--pad-text-row)]",
+        condensedTop ? "pt-[var(--pad-text-row-condensed)]" : "pt-[var(--pad-text-row)]",
+      )}
+    >
+      <span className={cn("shrink-0 font-semibold", demand ? "text-[length:var(--sz-demand)]" : "text-[length:var(--sz-label)]")}>{metricLabel(row.label)}</span>
+      <span className="min-w-[var(--gap-controls)] flex-1" />
+      <ResetPopover hidden={details.hidden} items={details.items}>
+        <Chip aria-label={`${row.available} ${noun}; ${m.show_expiry_dates()}`} variant="compact">
+          <span
+            aria-hidden="true"
+            className={cn("size-[var(--dot-sm)] rounded-full", row.available > 0 ? "bg-meter-yellow" : "bg-muted-foreground")}
+          />
+          <span className="tabular-nums">{row.available} {row.available === 1 ? m.available_singular() : m.available()}</span>
+        </Chip>
+      </ResetPopover>
+    </div>
+  );
+}
+
 interface ProviderSectionHeaderProps {
+  account?: CardAccount | null;
   card: Card;
   handle?: SectionHandle;
+  nowMs?: number;
+  /** The header's name; the card's own title when absent (a multi-account provider names itself). */
+  title?: string;
   onCustomize?: () => void;
-  onReset?: () => void;
+  onCopyImage?: () => void;
+  onSwitchAccount?: () => void;
 }
 
 /**
  * ProviderSectionHeader: gray provider mark, name, plan badge, stale hint, warning triangle,
  * and on the trailing edge the per-provider shortcuts OpenUsage keeps in the context menu:
- * Customize (this provider's rows) and Reset (its default rows). The header is also the
- * drag handle, so the buttons stop the pointer-down from starting a drag.
+ * copy the card as an image (only on the header's hover or focus, like the tray's own reveal)
+ * and Customize (this provider's rows). An account card also gets the
+ * switch control first: a filled star on the login in use, an outline star button on the others. The
+ * header is also the drag handle, so the buttons stop the pointer-down from starting a drag.
  */
-export function ProviderSectionHeader({ card, handle, onCustomize, onReset }: ProviderSectionHeaderProps) {
+export function ProviderSectionHeader({
+  account,
+  card,
+  handle,
+  nowMs = 0,
+  title,
+  onCustomize,
+  onCopyImage,
+  onSwitchAccount,
+}: ProviderSectionHeaderProps) {
   const plan = displayPlan(card.title, card.plan);
+  const name = title || card.title;
+  const { language } = useI18n();
+  const age = card.stale && card.fetchedAt && nowMs > card.fetchedAt ? ` · ${formatAgo(nowMs - card.fetchedAt, language)}` : "";
+  const incident = card.incident || null;
+  const tone = incidentTone(incident);
   return (
     <header
-      className="group/header flex items-center gap-[5px] py-[2px] pr-1 pl-[2px]"
+      className="group/header flex items-center gap-[var(--gap-inline)] px-[var(--card-pad)] py-[var(--space-2xs)]"
+      data-incident={incident?.severity}
       {...handle?.attributes}
       {...handle?.listeners}
     >
-      <ProviderIcon className="text-label-2" size="var(--sz-icon)" slug={providerIconId(card.id)} title={card.title} />
-      <div className="flex min-w-0 items-baseline gap-[5px]">
-        <span className="truncate text-[length:var(--sz-header)] font-semibold">{card.title}</span>
-        {plan ? <span className="truncate text-[length:var(--sz-badge)] text-label-2">{plan}</span> : null}
-        {card.stale ? <span className="text-[length:var(--sz-badge)] text-label-3">stale</span> : null}
+      <ProviderIcon className={cn("text-label-2", tone)} size="var(--sz-icon)" slug={card.icon} title={name} />
+      <div className="flex min-w-0 items-baseline gap-[var(--gap-inline)]">
+        <TruncatedText
+          className={cn("min-w-0 text-[length:var(--sz-header)] font-semibold", tone)}
+          hint={incident?.title}
+        >
+          {name}
+        </TruncatedText>
+        {plan ? <span className="shrink-0 text-[length:var(--sz-badge)] text-label-2">{plan}</span> : null}
+        {card.stale ? <span className="text-[length:var(--sz-badge)] text-label-3">{m.stale()}{age}</span> : null}
       </div>
+      {incident ? (
+        <Hint content={incident.title}>
+          <button
+            type="button"
+            aria-label={m.incident_active({ title: incident.title })}
+            className={cn("plain-btn shrink-0", tone)}
+            disabled={!incident.url}
+            onClick={() => {
+              if (incident.url) sendCommand("open-url", { url: incident.url });
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+            onPointerDown={(event) => event.stopPropagation()}
+          >
+            <MdiAlert className="size-[var(--icon-mark)] shrink-0">
+              <title>{incident.title}</title>
+            </MdiAlert>
+          </button>
+        </Hint>
+      ) : null}
       {card.errorTitle ? (
-        <MdiAlert className="size-2.5 shrink-0 text-meter-red" aria-label={card.errorTitle}>
+        <MdiAlert className="size-[var(--icon-mark)] shrink-0 text-meter-red" aria-label={card.errorTitle}>
           <title>{card.errorDetail}</title>
         </MdiAlert>
       ) : card.warning ? (
-        <MdiAlert className="size-2.5 shrink-0 text-notice" aria-label={card.warning.title}>
+        <MdiAlert className="size-[var(--icon-mark)] shrink-0 text-notice" aria-label={card.warning.title}>
           <title>{card.warning.raw}</title>
         </MdiAlert>
       ) : null}
-      <span className="min-w-2 flex-1" />
-      {onCustomize ? (
-        <HeaderAction icon={<MdiTune />} label={`Customize ${card.title}`} onClick={onCustomize} />
+      <span className="min-w-[var(--gap-controls)] flex-1" />
+      {account ? <DesktopPrepareControl account={account} card={card} nowMs={nowMs} /> : null}
+      {account ? <AccountControl account={account} title={name} onSwitch={onSwitchAccount} /> : null}
+      {onCopyImage ? (
+        <HeaderAction
+          // Always shown, beside the customize action; the exported PNG drops it (data-exporting).
+          icon={<MdiContentCopy />}
+          label={m.copy_as_image()}
+          onClick={onCopyImage}
+        />
       ) : null}
-      {onReset ? (
-        <HeaderAction icon={<MdiRestore />} label={`Reset ${card.title}`} onClick={onReset} />
+      {onCustomize ? (
+        <HeaderAction icon={<MdiTune />} label={`${m.customize()} ${name}`} onClick={onCustomize} />
       ) : null}
     </header>
   );
 }
 
+interface AccountControlProps {
+  account: CardAccount;
+  title: string;
+  onSwitch?: () => void;
+}
+
+/** No account swap: a separate official CLI turn and server-confirmed window. */
+function DesktopPrepareControl({ account, card, nowMs }: { account: CardAccount; card: Card; nowMs: number }) {
+  const state = desktopPreparation(card, account, nowMs);
+  if (!state) return null;
+  return (
+    <Hint content={state.hint}>
+      <span>
+        <button type="button" className={cn("desktop-account-control", account.prepareError && state.label === "Prepare" && "is-failed")}
+          disabled={state.disabled} aria-label={`${state.label} Claude Desktop account ${account.label}`}
+          onClick={() => sendCommand("prepare-account", { vendor: "claude-desktop", label: account.label })}
+          onKeyDown={(event) => event.stopPropagation()} onPointerDown={(event) => event.stopPropagation()}>
+          {account.preparing ? <MdiLoading className="animate-spin" /> : state.label === "Ready" ? <MdiCheck /> : <MdiClockStart />}
+          {state.label}
+        </button>
+      </span>
+    </Hint>
+  );
+}
+
+/**
+ * The account switch beside the header shortcuts, in the star language the row menu already
+ * uses: the active login is a static filled star, not a button, since there is nothing to do
+ * there; every other account is an outline star that makes it the active one. A running switch
+ * spins in place; a failed one keeps the outline star, tinted red, with the reason as its tooltip.
+ */
+function AccountControl({ account, title, onSwitch }: AccountControlProps) {
+  // A Desktop switch quits and reopens Claude.app: the first click arms it.
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  if (account.active) {
+    const label = `${title} is the active account`;
+    return (
+      <span aria-label={label} className="icon-btn header-action is-active" role="img" title={label}>
+        <MdiStar />
+      </span>
+    );
+  }
+  if (account.switching) {
+    const label = `Switching to ${title}…`;
+    return (
+      <span aria-label={label} className="icon-btn header-action" role="status" title={label}>
+        <MdiLoading className="animate-spin" />
+      </span>
+    );
+  }
+  if (!onSwitch || account.busy) return null;
+  const label = account.error
+    ? `Switch to ${title} failed: ${account.error}`
+    : account.desktop && armed
+      ? `Click again to switch the Claude Desktop app to ${title}; it quits and reopens`
+      : account.desktop
+        ? `Use ${title} in the Claude Desktop app (quits and reopens it)`
+        : `Use ${title} (switches the CLI, desktop app and IDE extension)`;
+  return (
+    <HeaderAction
+      className={account.error ? "is-failed" : undefined}
+      icon={armed ? <MdiStarHalfFull /> : <MdiStarOutline />}
+      label={label}
+      onClick={() => {
+        if (account.desktop && !armed) {
+          setArmed(true);
+          return;
+        }
+        setArmed(false);
+        onSwitch();
+      }}
+    />
+  );
+}
+
 interface HeaderActionProps {
+  className?: string;
   icon: ReactNode;
   label: string;
   onClick: () => void;
 }
 
-function HeaderAction({ icon, label, onClick }: HeaderActionProps) {
+function HeaderAction({ className, icon, label, onClick }: HeaderActionProps) {
   return (
-    <button
-      type="button"
-      aria-label={label}
-      className="header-action [&_svg]:size-[14px]"
-      title={label}
+    <IconButton
+      label={label}
+      className={cn("header-action", className)}
       onClick={onClick}
       onKeyDown={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
     >
       {icon}
-    </button>
+    </IconButton>
   );
 }
 
 interface MetricRowProps {
+  demand?: boolean;
   layout: Layout;
   nowMs: number;
-  onToggleResetTimes?: () => void;
   onToggleShowAs?: () => void;
   row: MetricRowData;
 }
@@ -231,45 +474,65 @@ interface MetricRowProps {
  * pace tick where an even burn would sit → `52% left ⟷ Resets in 4d 17h`. The pace note and
  * tick show only off-pace unless Settings asks for them always (paceVisible).
  */
-function MetricRow({ layout, nowMs, onToggleResetTimes, onToggleShowAs, row }: MetricRowProps) {
-  // The fill follows the headline's reading (WidgetData.fraction): remaining in Left mode,
-  // consumed in Used mode. The color is a verdict and never flips with the toggle.
-  const fill = layout.showAs === "used" ? row.usedPercent : row.leftPercent;
+function UsageMetricRow({ demand, layout, nowMs, onToggleShowAs, row }: MetricRowProps) {
+  const { language, metricLabel } = useI18n();
+  // The fill is always the consumed share — ink is consumption, like every usage
+  // gauge. The Used/Left toggle is a reading of the headline number only, and the
+  // color is a verdict; filling with what remains in Left mode painted SuperGrok's
+  // "88% left" as an almost-full red bar that read as nearly spent.
+  const fill = row.usedPercent;
   const spent = row.leftPercent === 0;
-  const headline = headlineLabel(row, layout.showAs);
-  const headlineAlt = headlineAlternate(row, layout.showAs);
-  const resetOpts = { timeFormat: layout.timeFormat };
+  const headline = translateUsage(language, headlineLabel(row, layout.showAs));
+  const headlineAlt = translateUsage(language, headlineAlternate(row, layout.showAs));
+  // The headline sits inside the Used/Left button, whose hint also carries the clipped text.
+  const headlineText = useClipped<HTMLSpanElement>(headline);
+  const resetOpts = { timeFormat: layout.timeFormat, locale: language };
   const reset = resetText(row, layout.resetTimes, nowMs, resetOpts);
-  const resetAlt = resetAlternate(row, layout.resetTimes, nowMs, resetOpts);
+  const resetHint = resetAlternate(row, layout.resetTimes, nowMs, resetOpts);
   const rowPace = pace(row, nowMs);
   const showPace = rowPace !== null && paceVisible(rowPace, layout);
-  const paceNote = showPace && rowPace ? paceText(rowPace, nowMs, { resetTimes: layout.resetTimes, timeFormat: layout.timeFormat }) : "";
-  const behind = rowPace?.state === "behind";
-  const tick = paceTickPercent(rowPace, layout.showAs);
+  const note = showPace && rowPace ? paceNote(rowPace, row.leftPercent, nowMs, { resetTimes: layout.resetTimes, timeFormat: layout.timeFormat, locale: language }) : "";
+  // Too early in the window for a projection: say so instead of leaving the note empty, when
+  // the layout asks for pacing on every metric.
+  const warmup = rowPace === null && layout.alwaysShowPace ? paceWarmupText(row, nowMs, language) : "";
+  // The flame is for a row that runs out well before its reset, not for any row a hair over the line.
+  const behind = paceVerdict(rowPace, row.leftPercent) === "critical";
+  // The tick sits in the meter's space, which always shows the consumed share.
+  const tick = paceTickPercent(rowPace);
+  const goal = layout.usageGoal ? usageGoal(row, nowMs) : null;
+  const goalLabel = goal ? (goal.estimated ? m.estimated_goal_now() : m.goal_now()) : "";
+  // Like the tick, the goal follows the headline's reading so the two numbers compare directly.
+  const goalPercent = usageGoalPercent(goal, layout.showAs) ?? 0;
   return (
-    <div className="flex flex-col gap-[var(--row-inner)] px-[14px] py-[var(--pad-bar-row)]">
-      <div className="flex items-center gap-[6px]">
-        <span className="truncate text-[length:var(--sz-label)] font-semibold">{row.label}</span>
+    <div className="flex flex-col gap-[var(--row-inner)] px-[var(--card-pad)] py-[var(--pad-bar-row)]">
+      <div className="flex items-center gap-[var(--gap-item)]">
+        <TruncatedText className={cn("font-semibold", demand ? "text-[length:var(--sz-demand)]" : "text-[length:var(--sz-label)]")}>{metricLabel(row.label)}</TruncatedText>
         {spent ? (
-          <span className="ml-auto flex shrink-0 items-center gap-[3px] text-[length:var(--sz-support)] text-label-2">
-            <MdiFire className="size-[11px] text-meter-red" />
-            Limit reached
+          <span className="ml-auto flex shrink-0 items-center gap-[var(--gap-inline)] text-[length:var(--sz-support)] text-label-2">
+            <MdiFire className="size-[var(--icon-note)] text-meter-red" />
+            {m.limit_reached()}
           </span>
-        ) : showPace && rowPace && (paceNote !== "" || behind) ? (
-          <span
-            className="ml-auto flex shrink-0 items-center gap-[3px] text-[length:var(--sz-support)] text-label-2"
-            title={`On this pace, ${Math.round(rowPace.projectedPercent)}% of the quota is used by the reset`}
+        ) : showPace && rowPace && (note !== "" || behind) ? (
+          <Hint
+            align="end"
+            content={m.pace_by_reset({ percent: Math.round(rowPace.projectedPercent) })}
           >
-            {behind ? <MdiFire className="size-[11px] text-meter-red" /> : null}
-            {paceNote}
-          </span>
+            <span className="ml-auto flex shrink-0 items-center gap-[var(--gap-inline)] text-[length:var(--sz-support)] text-label-2">
+              {behind ? <MdiFire className="size-[var(--icon-note)] text-meter-red" /> : null}
+              {note}
+            </span>
+          </Hint>
+        ) : warmup ? (
+          <Hint align="end" content={paceWarmupHint(row, language)}>
+            <span className="ml-auto shrink-0 text-[length:var(--sz-support)] text-label-2">{warmup}</span>
+          </Hint>
         ) : null}
       </div>
       <div className="meter-wrap">
         <div className="meter" aria-hidden="true">
           <div
             className="meter-fill"
-            data-color={meterColor(row.severity)}
+            data-color={meterColor(row.leftPercent, rowPace, spent)}
             data-empty={fill === 0 ? "true" : "false"}
             style={{ width: `${fill}%` }}
           />
@@ -282,49 +545,59 @@ function MetricRow({ layout, nowMs, onToggleResetTimes, onToggleShowAs, row }: M
           />
         ) : null}
       </div>
-      <div className="flex items-baseline gap-2 text-[length:var(--sz-support)] tabular-nums">
-        <button
-          type="button"
-          className="plain-btn truncate"
-          title={headlineAlt || undefined}
-          onClick={onToggleShowAs}
-        >
-          {headline}
-        </button>
-        <span className="min-w-2 flex-1" />
-        {reset ? (
-          <button
-            type="button"
-            className="plain-btn truncate text-label-2"
-            title={resetAlt || undefined}
-            onClick={onToggleResetTimes}
-          >
-            {reset}
+      <div className="flex items-baseline gap-[var(--gap-controls)] text-[length:var(--sz-support)] tabular-nums">
+        <Hint align="start" content={clippedHint(headline, headlineText.clipped, headlineAlt)}>
+          <button type="button" className="plain-btn hover-fill min-w-0" onClick={onToggleShowAs} onPointerEnter={headlineText.measure}>
+            <span ref={headlineText.ref} className="block truncate">{headline}</span>
           </button>
+        </Hint>
+        <span className="min-w-[var(--gap-controls)] flex-1" />
+        {reset ? (
+          <TruncatedText align="end" className="text-label-2" hint={resetHint}>{reset}</TruncatedText>
         ) : null}
       </div>
+      {goal ? (
+        <div className="usage-goal mt-[var(--space-sm)]">
+          <div className="flex items-center justify-between gap-[var(--gap-controls)] text-[length:var(--sz-badge)] text-label-2 tabular-nums">
+            <span>{goalLabel}</span>
+            <strong className="font-semibold">{Math.round(goalPercent)}%</strong>
+          </div>
+          <div
+            className="usage-goal-meter mt-[var(--space-2xs)]"
+            role="progressbar"
+            aria-label={`${metricLabel(row.label)}: ${goalLabel}`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(goalPercent)}
+          >
+            <span className="usage-goal-meter-fill" style={{ width: `${goalPercent}%` }} />
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
 
 interface TextRowProps {
   condensedTop: boolean;
+  demand?: boolean;
   row: BlockRow | TextRowData;
 }
 
 /** Unbounded row: no bar. Label on the left, the value (or block lines) right-aligned. */
-function TextRow({ condensedTop, row }: TextRowProps) {
+function TextRow({ condensedTop, demand, row }: TextRowProps) {
+  const { metricLabel } = useI18n();
   const lines = row.kind === "block" ? row.body : [row.value];
   return (
     <div
       className={cn(
-        "flex items-start gap-[10px] px-[14px] pb-[var(--pad-text-row)]",
+        "flex items-start gap-[var(--row-gap)] px-[var(--card-pad)] pb-[var(--pad-text-row)]",
         condensedTop ? "pt-[var(--pad-text-row-condensed)]" : "pt-[var(--pad-text-row)]",
       )}
     >
-      <span className="shrink-0 text-[length:var(--sz-support)] font-semibold">{row.label}</span>
-      <span className="min-w-3 flex-1" />
-      <span className="flex min-w-0 max-w-full flex-col items-end gap-[2px] text-right text-[length:var(--sz-support)] tabular-nums">
+      <span className={cn("shrink-0 font-semibold", demand ? "text-[length:var(--sz-demand)]" : "text-[length:var(--sz-label)]")}>{metricLabel(row.label)}</span>
+      <span className="min-w-[var(--gap-controls)] flex-1" />
+      <span className="flex min-w-0 max-w-full flex-col items-end gap-[var(--gap-tight)] text-right text-[length:var(--sz-support)] tabular-nums">
         {lines.map((line, index) => (
           <span key={index} className="max-w-full break-words [overflow-wrap:anywhere]">
             {line}
@@ -340,25 +613,84 @@ interface ErrorRowProps {
 }
 
 /**
- * A provider with nothing to show: the verdict, the one-line hint, and — when the fix is a host
- * command — a small action button. Terminal-side fixes (sign-in) and waits (429) get no button.
+ * A provider with nothing to show: the verdict, the one-line hint, and — when there is a fix to
+ * offer — a small action button. A missing key opens the key dialog, a device-code provider that
+ * is not signed in opens the sign-in sheet, and no provider switched on opens Customize, all
+ * inside the popover; the rest are host commands. Terminal-side fixes (the other sign-ins) and
+ * waits (429) get no button.
  */
 export function ErrorRow({ explained }: ErrorRowProps) {
+  const actions = usePopoverActions();
+  function run(trigger: HTMLElement) {
+    const action = explained.action;
+    if (!action) return;
+    if (action.cmd === "add-key" && action.id) actions.addKey(action.id, trigger);
+    else if (action.cmd === "sign-in" && action.id) actions.signIn(action.id, trigger);
+    else if (action.cmd === "customize") actions.openCustomize();
+    else sendCommand(action.cmd);
+  }
   return (
-    <div className="flex flex-col gap-[3px] px-[14px] py-[var(--pad-text-row)]">
-      <span className="text-[length:var(--sz-support)] font-semibold">{explained.title || "Couldn't update"}</span>
+    <div className="flex flex-col gap-[var(--gap-stack)] px-[var(--card-pad)] py-[var(--pad-text-row)]">
+      <span className="text-[length:var(--sz-support)] font-semibold">{explained.title || m.couldn_t_update()}</span>
       {explained.hint ? (
-        <span className="text-[length:var(--sz-badge)] leading-[1.35] text-label-2">{explained.hint}</span>
+        <span className="text-[length:var(--sz-badge)] leading-[var(--leading-note)] text-label-2">{explained.hint}</span>
       ) : null}
       {explained.action ? (
-        <button
-          type="button"
-          className="mt-1 h-6 w-fit rounded-[6px] bg-[var(--control-fill)] px-2.5 text-[length:var(--sz-support)] hover:bg-[var(--control-fill-hover)]"
-          onClick={() => sendCommand(explained.action?.cmd)}
-        >
-          {explained.action.label}
-        </button>
+        <ErrorActionButton
+          label={explained.action.label}
+          providerId={explained.action.cmd === "add-key" || explained.action.cmd === "sign-in" ? explained.action.id : undefined}
+          onClick={run}
+        />
       ) : null}
+    </div>
+  );
+}
+
+interface ErrorActionButtonProps {
+  label: string;
+  /** Set for "Add key": the provider whose card this row stands in for. */
+  providerId?: string;
+  onClick: (trigger: HTMLElement) => void;
+}
+
+/**
+ * The error row's one action. "Add key" goes away once the key is accepted,
+ * often after the key dialog has handed focus back to it and the next report
+ * arrives with the card's metrics: removed while focused, it passes focus to
+ * the card's header action instead of leaving it on the body.
+ */
+function ErrorActionButton({ label, providerId, onClick }: ErrorActionButtonProps) {
+  const button = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const node = button.current;
+    // A layout cleanup on removal runs while the node is still in the document.
+    return () => {
+      if (providerId) handFocusOnRemoval(node, providerId);
+    };
+  }, [providerId]);
+  return (
+    <button
+      ref={button}
+      type="button"
+      className="action-btn mt-[var(--gap-stack)] w-fit"
+      data-key-row={providerId}
+      onClick={(event) => onClick(event.currentTarget)}
+    >
+      {label}
+    </button>
+  );
+}
+
+function ProviderLinks({ links }: { links: Array<{ label: string; url: string }> }) {
+  const { metricLabel } = useI18n();
+  return (
+    <div className="flex gap-[var(--gap-controls)] px-[var(--card-pad)] py-[var(--pad-text-row)]">
+      {links.map((link) => (
+        <Chip key={link.url} variant="link" onClick={() => sendCommand("open-url", { url: link.url })}>
+          <TruncatedText className="min-w-0">{metricLabel(link.label)}</TruncatedText>
+          <MdiArrowTopRight className="size-[var(--icon-mark)] shrink-0 text-label-2" />
+        </Chip>
+      ))}
     </div>
   );
 }
@@ -373,15 +705,14 @@ interface WarningStripProps {
  */
 function WarningStrip({ warning }: WarningStripProps) {
   return (
-    <div
-      className="mt-[2px] flex items-start gap-[6px] border-t border-border px-[14px] pt-[7px] pb-[3px] text-[length:var(--sz-badge)] leading-[1.35] text-label-2"
-      title={warning.raw}
-    >
-      <MdiAlert className="mt-[1px] size-3 shrink-0 text-notice" />
-      <span>
-        {warning.title}
-        {warning.hint ? ` · ${warning.hint}` : ""}
-      </span>
-    </div>
+    <Hint align="start" content={warning.raw}>
+      <div className="mt-[var(--space-2xs)] flex items-start gap-[var(--gap-item)] border-t border-border px-[var(--card-pad)] pt-[var(--space-sm)] pb-[var(--space-2xs)] text-[length:var(--sz-badge)] leading-[var(--leading-note)] text-label-2">
+        <MdiAlert className="mt-[var(--space-px)] size-[var(--icon-dismiss)] shrink-0 text-notice" />
+        <span>
+          {warning.title}
+          {warning.hint ? ` · ${warning.hint}` : ""}
+        </span>
+      </div>
+    </Hint>
   );
 }

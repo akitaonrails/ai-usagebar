@@ -28,12 +28,27 @@ packaging/aur/*.tar.gz
 
 # GNOME extension - compiled schema (build artifact)
 gnome-extension/schemas/gschemas.compiled
+gnome-extension-legacy/schemas/gschemas.compiled
+
+# KDE plasmoid provider marks — symlink/copy from windows/popover/src/icons/providers
+# via kde-plasmoid/sync-provider-icons.sh (or make install-plasmoid). Not duplicated in git.
+kde-plasmoid/package/contents/icons/providers
+
+# KDE plasmoid translations — compiled from kde-plasmoid/po/*.po by
+# kde-plasmoid/build-translations.sh (or make install-plasmoid), never tracked.
+kde-plasmoid/package/contents/locale
 
 # Compiled macOS menu bar app (built by macos/build.sh)
 macos/ai-usagebar-menubar
+macos/__pycache__/
+xfce/__pycache__/
 
 # Local screenshots for PR bodies (not tracked; drag into the PR on GitHub)
 macos/printscreen/
 
 windows/popover/node_modules/
 windows/popover/dist/
+windows/popover/tsconfig.tsbuildinfo
+
+# Kilo Code local settings
+.kilo/

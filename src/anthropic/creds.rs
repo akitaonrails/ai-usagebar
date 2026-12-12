@@ -64,20 +64,36 @@ where
     }
 }
 
+/// The plan label of Anthropic's top consumer tier, formerly Max 20x. The
+/// usage conversion keys on it too: Ultra is the plan whose verified accounts
+/// have no five-hour limit (see `UsageResponse::into_snapshot`).
+pub const ULTRA: &str = "Ultra";
+
 impl OauthCreds {
-    /// Plan label rendered the way claudebar does (claudebar:547-550):
-    ///   "${sub_type^} [5x|20x]" (first letter capitalized, optional tier suffix).
+    /// Plan label under Anthropic's current names: "Pro", "Max", "Ultra".
+    ///
+    /// Anthropic renamed both Max tiers in October 2026: Max 20x is now Ultra
+    /// and Max 5x is just Max. The credentials still carry the old ids
+    /// (`subscriptionType: "max"` with `rateLimitTier:
+    /// "default_claude_max_20x"` or `"default_claude_max_5x"`), so the tier is
+    /// what tells Ultra apart. claudebar's `"${sub_type^} [5x|20x]"`
+    /// (claudebar:547-550) would still print the retired "Max 20x".
     pub fn plan_label(&self) -> String {
-        let mut name = crate::format::capitalize(&self.subscription_type);
+        // Both halves matter: the label now decides whether a missing
+        // `five_hour` means "no limit" or "idle at 0%", so claim Ultra only
+        // for the subscription Anthropic documented it for, not for any
+        // future tier id that happens to carry the same multiplier.
+        if self.subscription_type.eq_ignore_ascii_case("max")
+            && self.rate_limit_tier.contains("20x")
+        {
+            return ULTRA.into();
+        }
+        let name = crate::format::capitalize(&self.subscription_type);
         if name.is_empty() {
-            name = "Unknown".into();
+            "Unknown".into()
+        } else {
+            name
         }
-        if self.rate_limit_tier.contains("5x") {
-            name.push_str(" 5x");
-        } else if self.rate_limit_tier.contains("20x") {
-            name.push_str(" 20x");
-        }
-        name
     }
 
     pub fn expires_at_secs(&self) -> i64 {
@@ -113,11 +129,12 @@ pub fn read_from(path: &Path) -> Result<CredentialsFile> {
 /// item. An explicit path is a user decision and is honored strictly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredsTarget {
-    /// `~/.claude/.credentials.json` (or the Windows equivalent) — falls back
-    /// to the macOS Keychain when the file is missing *or unusable* (#15).
+    /// `~/.claude/.credentials.json` (or the Windows equivalent). On macOS the
+    /// Keychain item is preferred when it is usable — Claude Code's live store.
     Default(PathBuf),
-    /// `--creds-path` or config `credentials_path` with no `CLAUDE_CONFIG_DIR`
-    /// of its own — never consults the Keychain.
+    /// `--creds-path` or config `credentials_path` — never consults the
+    /// Keychain. Not a `CLAUDE_CONFIG_DIR` for Keychain purposes, but its
+    /// directory is where [`CredsTarget::config_dir`] looks for `sessions/`.
     Explicit(PathBuf),
     /// A named account (`[[anthropic.accounts]]` or `accounts_dir`): prefers
     /// the macOS Keychain item scoped to `config_dir` (`path`'s parent, the
@@ -146,6 +163,21 @@ impl CredsTarget {
             CredsTarget::Named { path, .. } => path,
             CredsTarget::Desktop(d) => d.blob_path(),
         }
+    }
+
+    /// The `CLAUDE_CONFIG_DIR` this target belongs to: the directory Claude
+    /// Code keeps that account's state in, `sessions/` included (#356). `None`
+    /// for a Claude Desktop source, which has no such directory, and for a
+    /// bare relative file name, whose empty parent names no directory at all.
+    pub fn config_dir(&self) -> Option<PathBuf> {
+        let dir = match self {
+            CredsTarget::Named { config_dir, .. } => config_dir.clone(),
+            CredsTarget::Default(path) | CredsTarget::Explicit(path) => {
+                path.parent()?.to_path_buf()
+            }
+            CredsTarget::Desktop(_) => return None,
+        };
+        (!dir.as_os_str().is_empty()).then_some(dir)
     }
 }
 
@@ -204,46 +236,50 @@ pub fn resolve(target: &CredsTarget) -> Result<(CredentialsFile, CredsSource)> {
     }
 }
 
+/// Whether the macOS login Keychain holds a Claude Code login for this
+/// `CLAUDE_CONFIG_DIR` — the `Claude Code-credentials-<hash>` item that
+/// `CLAUDE_CONFIG_DIR=<dir> claude` writes instead of `<dir>/.credentials.json`.
+/// An attribute lookup, so the secret is not read here; [`resolve`] reads it
+/// once. `Ok(false)` only when the item genuinely does not exist (and always
+/// off macOS); a locked Keychain is an `Err`, never "absent", the same rule as
+/// [`read_named_with`].
+pub(crate) fn keychain_has_claude_for(config_dir: &Path) -> Result<bool> {
+    #[cfg(target_os = "macos")]
+    return keychain::exists_for(config_dir);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = config_dir;
+        Ok(false)
+    }
+}
+
 /// Default-location read with an injectable Keychain reader, so the fallback
 /// selection is unit-testable on any platform (the hermeticity invariant —
 /// tests must never touch a real Keychain). Decision table:
 ///
-/// | file state          | keychain        | outcome                    |
-/// |---------------------|-----------------|----------------------------|
-/// | usable              | (not consulted*)| file                       |
-/// | missing             | usable          | keychain                   |
-/// | missing             | absent          | original I/O error         |
-/// | unusable (#15)      | usable          | keychain                   |
-/// | unusable (#15)      | absent          | file result, unchanged     |
-/// | unparsable JSON     | usable          | keychain                   |
-/// | unparsable JSON     | absent          | original parse error       |
-/// | any                 | **unreadable**  | the Keychain error         |
+/// | keychain item              | file             | outcome            |
+/// |----------------------------|------------------|--------------------|
+/// | usable                     | (not consulted)  | keychain           |
+/// | absent/unusable/unparsable | readable         | file               |
+/// | absent/unusable/unparsable | missing/broken   | the file's error   |
+/// | **unreadable** (locked/ACL)| any              | the Keychain error |
 ///
-/// The last row matters: a *locked* login Keychain or a denied ACL is not the
-/// same as "no credentials". Reporting it as absent surfaced a "run `claude`"
-/// message and sent users to re-authenticate while their credentials were
-/// sitting there intact, so that failure now wins over the file's own error.
-///
-/// *usable file short-circuits — no `security(1)` subprocess on the happy path.
+/// Same order as [`read_named_with`]. Recent Claude Code on macOS writes the
+/// live OAuth blob to the Keychain; `~/.claude/.credentials.json` is often a
+/// leftover snapshot whose refresh token has already rotated. File-first
+/// (the #15 table) then 400s "Refresh token expired" while `claude` itself
+/// still works. A locked Keychain is still not "no credentials".
 fn read_default_with(
     path: &Path,
     keychain_read: impl Fn() -> Result<Option<String>>,
 ) -> Result<(CredentialsFile, CredsSource)> {
-    let file_result = read_from(path);
-    match &file_result {
-        Ok(creds) if !is_unusable(&creds.claude_ai_oauth) => {
-            Ok((file_result?, CredsSource::File(path.to_path_buf())))
-        }
-        // Missing, unusable, or unparsable — see if the Keychain has better.
-        _ => match keychain_read()? {
-            Some(raw) => match parse(&raw, "macOS Keychain (Claude Code-credentials)") {
-                Ok(kc) if !is_unusable(&kc.claude_ai_oauth) => Ok((kc, CredsSource::Keychain)),
-                // Keychain no better than the file — surface the file outcome.
-                _ => Ok((file_result?, CredsSource::File(path.to_path_buf()))),
-            },
-            None => Ok((file_result?, CredsSource::File(path.to_path_buf()))),
-        },
+    if let Some(raw) = keychain_read()?
+        && let Ok(kc) = parse(&raw, "macOS Keychain (Claude Code-credentials)")
+        && !is_unusable(&kc.claude_ai_oauth)
+    {
+        return Ok((kc, CredsSource::Keychain));
     }
+    Ok((read_from(path)?, CredsSource::File(path.to_path_buf())))
 }
 
 /// Named-account read: the account's `CLAUDE_CONFIG_DIR`-scoped Keychain item
@@ -385,7 +421,7 @@ mod tests {
         let creds = read_from(f.path()).unwrap();
         assert_eq!(creds.claude_ai_oauth.access_token, "AT");
         assert_eq!(creds.claude_ai_oauth.expires_at_ms, 1735000000000);
-        assert_eq!(creds.claude_ai_oauth.plan_label(), "Max 5x");
+        assert_eq!(creds.claude_ai_oauth.plan_label(), "Max");
     }
 
     #[test]
@@ -414,8 +450,9 @@ mod tests {
         assert_eq!(creds.claude_ai_oauth.plan_label(), "Pro");
     }
 
+    /// The tier id outlived the plan name: Max 20x credentials are Ultra's.
     #[test]
-    fn plan_label_max_20x() {
+    fn plan_label_max_20x_is_ultra() {
         let f = write_creds(
             r#"{"claudeAiOauth":{
                 "accessToken":"A","refreshToken":"R","expiresAt": 0,
@@ -423,7 +460,22 @@ mod tests {
             }}"#,
         );
         let creds = read_from(f.path()).unwrap();
-        assert_eq!(creds.claude_ai_oauth.plan_label(), "Max 20x");
+        assert_eq!(creds.claude_ai_oauth.plan_label(), "Ultra");
+    }
+
+    /// The Ultra label is load-bearing: `into_snapshot` drops the five-hour
+    /// window for it. A 20x tier on some other subscription is not that plan,
+    /// so it must not inherit the name or the suppression.
+    #[test]
+    fn plan_label_claims_ultra_only_for_a_max_subscription() {
+        let f = write_creds(
+            r#"{"claudeAiOauth":{
+                "accessToken":"A","refreshToken":"R","expiresAt": 0,
+                "subscriptionType":"team","rateLimitTier":"default_claude_team_20x"
+            }}"#,
+        );
+        let creds = read_from(f.path()).unwrap();
+        assert_eq!(creds.claude_ai_oauth.plan_label(), "Team");
     }
 
     #[test]
@@ -485,12 +537,36 @@ mod tests {
     }
 
     #[test]
-    fn default_read_usable_file_wins_without_consulting_keychain() {
+    fn default_read_prefers_keychain_over_a_live_looking_file() {
+        // Same production failure as named accounts: a leftover
+        // `~/.claude/.credentials.json` still *looks* usable but its refresh
+        // token has rotated; Claude Code keeps the live blob in the Keychain.
         let (_dir, path) = write_creds_closed(USABLE);
         let (creds, source) =
-            read_default_with(&path, || panic!("keychain must not be consulted")).unwrap();
+            read_default_with(&path, || Ok(Some(KEYCHAIN_USABLE.into()))).unwrap();
+        assert_eq!(creds.claude_ai_oauth.access_token, "kc-token");
+        assert_eq!(source, CredsSource::Keychain);
+    }
+
+    #[test]
+    fn default_read_usable_file_when_keychain_absent() {
+        let (_dir, path) = write_creds_closed(USABLE);
+        let (creds, source) = read_default_with(&path, || Ok(None)).unwrap();
         assert_eq!(creds.claude_ai_oauth.access_token, "live-token");
         assert_eq!(source, CredsSource::File(path));
+    }
+
+    #[test]
+    fn a_locked_keychain_wins_over_a_usable_file() {
+        let (_dir, path) = write_creds_closed(USABLE);
+        let err = read_default_with(&path, || {
+            Err(AppError::Credentials("the Keychain is locked".into()))
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err, AppError::Credentials(ref m) if m.contains("locked")),
+            "expected the Keychain error to surface, got {err:?}"
+        );
     }
 
     #[test]
@@ -726,5 +802,29 @@ mod tests {
         assert_eq!(v["someOtherField"], "keep me");
         assert_eq!(v["claudeAiOauth"]["accessToken"], "NEW");
         assert_eq!(v["claudeAiOauth"]["expiresAt"], 1234);
+    }
+
+    /// #356: a target names the `CLAUDE_CONFIG_DIR` whose `sessions/` belong
+    /// to it — the named account's own directory, or a credential file's.
+    #[test]
+    fn config_dir_is_the_directory_the_account_keeps_its_state_in() {
+        let named = CredsTarget::Named {
+            path: PathBuf::from("/home/u/.claude-work/.credentials.json"),
+            config_dir: PathBuf::from("/home/u/.claude-work"),
+        };
+        assert_eq!(
+            named.config_dir(),
+            Some(PathBuf::from("/home/u/.claude-work"))
+        );
+
+        let explicit = CredsTarget::Explicit(PathBuf::from("/srv/claude/.credentials.json"));
+        assert_eq!(explicit.config_dir(), Some(PathBuf::from("/srv/claude")));
+
+        let default = CredsTarget::Default(PathBuf::from("/home/u/.claude/.credentials.json"));
+        assert_eq!(default.config_dir(), Some(PathBuf::from("/home/u/.claude")));
+
+        // A bare relative file name has an empty parent, which is no directory.
+        let bare = CredsTarget::Explicit(PathBuf::from("credentials.json"));
+        assert_eq!(bare.config_dir(), None);
     }
 }

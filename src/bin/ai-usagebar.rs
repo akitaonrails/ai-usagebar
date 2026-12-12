@@ -30,6 +30,9 @@ fn main() {
     if let Some(Command::Account { action }) = &cli.command {
         std::process::exit(ai_usagebar::account::run(action));
     }
+    if let Some(Command::Antigravity { action }) = &cli.command {
+        std::process::exit(ai_usagebar::antigravity::statusline::run(action));
+    }
     if let Some(Command::Settings { action }) = &cli.command {
         std::process::exit(ai_usagebar::tui::settings::run_cli(action));
     }
@@ -56,6 +59,20 @@ fn main() {
         };
         std::process::exit(code);
     }
+    if matches!(&cli.command, Some(Command::Mcp)) {
+        let rt = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(error) => {
+                // stdout belongs exclusively to MCP framing.
+                eprintln!("ai-usagebar mcp: failed to create runtime: {error}");
+                std::process::exit(1);
+            }
+        };
+        std::process::exit(rt.block_on(ai_usagebar::mcp::run()));
+    }
     let rt = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -70,10 +87,28 @@ fn main() {
         }
     };
     // An administrative report, not the widget: it needs the runtime but must
-    // not go through the always-exit-0 Waybar contract — a script piping this
-    // deserves a real exit code.
-    if let Some(Command::Usage { json }) = &cli.command {
-        std::process::exit(rt.block_on(ai_usagebar::report::run(*json)));
+    // not go through the always-exit-0 Waybar contract. A script piping this
+    // deserves a real exit code when the document cannot be produced;
+    // per-entry fetch/auth failures stay inside the document.
+    if let Some(Command::Usage {
+        json,
+        trend,
+        priorities,
+        recent_hours,
+        alert_unused_percent,
+        alert_hours,
+    }) = &cli.command
+    {
+        let priorities = priorities.then_some(ai_usagebar::recommendation::Options {
+            recent_hours: *recent_hours,
+            alert: ai_usagebar::recommendation::Alert {
+                unused_percent: *alert_unused_percent,
+                hours: *alert_hours,
+            },
+        });
+        std::process::exit(rt.block_on(ai_usagebar::report::run_with_trend(
+            *json, priorities, *trend,
+        )));
     }
     let code = rt.block_on(run(cli));
     std::process::exit(code);

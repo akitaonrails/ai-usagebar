@@ -87,8 +87,27 @@ let POINT_CRITICAL_MIN = 10
 // populated — and the `aapi_*` fields (23-26) carry the Anthropic API headline
 // plus its spend-vs-limit bar. `cursor_total_pct` (27) is followed by the
 // Antigravity-only fourth-window fields (28-30) and the Z.AI MCP-tools pool
-// (31-33), which fills that same fourth-window slot. A final literal sentinel
-// absorbs the widget's stale suffix, preserving these fields.
+// (31-33), which fills that same fourth-window slot. `{oll_monthly_pct}` /
+// `{oll_monthly_reset}` (50-51) carry Ollama Cloud's calendar-month pool;
+// empty when the account reports session/weekly instead. `{lyceum_balance}` (52)
+// carries Lyceum's USD balance. `{dif_balance}` (53) carries DeepInfra's
+// USD balance. `{devin_daily_pct}` / `{devin_daily_reset}` /
+// `{devin_daily_elapsed}` (54-56) carry Devin's daily quota pool (empty when
+// not selected); Devin's weekly pool uses the shared `{weekly_*}` placeholders.
+// `{cline_5h_pct}` / `{cline_5h_reset}` (57-58), `{cline_7d_pct}` /
+// `{cline_7d_reset}` (59-60), and `{cline_30d_pct}` / `{cline_30d_reset}` (61-62)
+// carry Cline's 5-hour, 7-day, and 30-day quota pools (empty when not selected).
+// `{mst_monthly_pct}` / `{mst_monthly_reset}` (63-64) carry Model Studio's
+// monthly Token Plan pool (empty when not selected or not reported).
+// `{synthetic_pct}` / `{synthetic_reset}` (65-66) carry Synthetic's
+// subscription request quota (empty when not selected). `{kimi_monthly_pct}` /
+// `{kimi_monthly_reset}` (67-68) carry Kimi's monthly pool (empty on legacy
+// weekly accounts). `{ull_balance}` (69) carries MartLLM's available USD.
+// `{explabs_balance}` (70) carries Experiential Labs's wallet balance.
+// {fw_monthly_cost} (71) carries Fireworks' rated month-to-date USD cost.
+// {ve_usd} (72) carries Venice's USD balance.
+// A final literal sentinel absorbs the widget's stale
+// suffix, preserving these fields.
 let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_reset};;" +
              "{sonnet_pct};;{sonnet_reset};;{extra_pct};;{extra_spent};;{extra_limit};;" +
              "{scoped_model};;{scoped_pct};;{scoped_reset};;" +
@@ -102,7 +121,14 @@ let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_rese
              "{copilot_completions_pct};;{copilot_reset};;" +
              "{sgk_period};;{minimax_video_pct};;{minimax_video_reset};;" +
              "{minimax_video_elapsed};;{minimax_video_weekly_pct};;{minimax_video_weekly_reset};;{minimax_video_weekly_elapsed};;" +
-             "{copilot_chat_limit};;{copilot_completions_limit};;{copilot_premium_limit}"
+             "{copilot_chat_limit};;{copilot_completions_limit};;{copilot_premium_limit};;" +
+             "{oll_monthly_pct};;{oll_monthly_reset};;{lyceum_balance};;{dif_balance};;" +
+             "{devin_daily_pct};;{devin_daily_reset};;{devin_daily_elapsed};;" +
+             "{cline_5h_pct};;{cline_5h_reset};;{cline_7d_pct};;{cline_7d_reset};;" +
+             "{cline_30d_pct};;{cline_30d_reset};;" +
+             "{mst_monthly_pct};;{mst_monthly_reset};;" +
+             "{synthetic_pct};;{synthetic_reset};;" +
+             "{kimi_monthly_pct};;{kimi_monthly_reset};;{ull_balance};;{explabs_balance};;{fw_monthly_cost};;{ve_usd}"
 
 let FORMAT_WITH_SENTINEL = FORMAT + ";;__aiub_end__"
 
@@ -400,6 +426,21 @@ func progressAttr(pct: Int, width: Int, elapsed: Int?, menu: Bool = false,
     return barAttr(pct: pct, width: width, elapsed: elapsed)
 }
 
+/// Width every row label is padded to, so the bars of one dropdown start in the
+/// same column. 12 is the floor every vendor already used; a longer label (Cursor's
+/// "Cursor Models") widens the column for its siblings instead of pushing only its
+/// own bar to the right. The longest label keeps one trailing space, otherwise its
+/// bar or ring touches the text.
+func menuLabelWidth(_ labels: [String]) -> Int {
+    max(12, (labels.map(\.count).max() ?? 0) + 1)
+}
+
+/// Left-pads `text` with spaces to `width` (monospaced rows), so "49%" and "100%"
+/// end in the same column and the reset that follows them lines up too.
+func rightAligned(_ text: String, width: Int) -> String {
+    String(repeating: " ", count: max(0, width - text.count)) + text
+}
+
 func subprocessEnvironment() -> [String: String] {
     var env = ProcessInfo.processInfo.environment
     let home = NSHomeDirectory()
@@ -468,7 +509,7 @@ struct Snapshot {
     /// Label for that bar: the scoped model name ("Fable") or "Sonnet only".
     let sonnetLabel: String
     let extra: (pct: Int, spent: String, limit: String)?
-    /// Antigravity's optional fourth rate-limit window (Claude & GPT OSS
+    /// Antigravity's optional fourth rate-limit window (Third-party models
     /// weekly). This is distinct from `extra`, which is a monetary budget.
     var secondaryWeekly: Window? = nil
     var secondaryWeeklyLabel: String = ""
@@ -484,6 +525,9 @@ struct Snapshot {
     /// Cursor's combined "included total usage" headline (`totalPercentUsed`),
     /// the single number its dashboard shows across both pools. nil for others.
     var cursorTotalPct: Int? = nil
+    /// Distinguish a cost headline from an available-credit balance.
+    var amountTag: String = "cr"
+    var amountLabel: String = "Credits"
 }
 
 func stripMarkup(_ s: String) -> String {
@@ -566,6 +610,22 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
             sonnet = w
             sonnetLabel = "Video 5h"
         }
+    } else if vendor == "cline" {
+        if isReported(t(62)), let w = quotaWindow(61, 62, -1) {
+            sonnet = w
+            sonnetLabel = "Monthly"
+        }
+    } else if vendor == "modelstudio" {
+        if (quotaWindow(1, 2, 13) != nil || quotaWindow(3, 4, 14) != nil),
+           let w = quotaWindow(63, 64, -1) {
+            sonnet = w
+            sonnetLabel = "Monthly"
+        }
+    } else if vendor == "kimi" {
+        if let w = quotaWindow(67, 68, -1) {
+            sonnet = w
+            sonnetLabel = "Monthly"
+        }
     }
     let spent = t(8)
     let limit = t(9)
@@ -583,6 +643,12 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
     case "moonshot": balanceFieldIndex = 21
     case "grok": balanceFieldIndex = 22
     case "anthropic_api": balanceFieldIndex = 23
+    case "lyceum": balanceFieldIndex = 52
+    case "deepinfra": balanceFieldIndex = 53
+    case "martllm": balanceFieldIndex = 69
+    case "explabs": balanceFieldIndex = 70
+    case "fireworks": balanceFieldIndex = 71
+    case "venice": balanceFieldIndex = 72
     default: balanceFieldIndex = nil
     }
     let balance = balanceFieldIndex.flatMap { t($0).isEmpty ? nil : t($0) }
@@ -649,7 +715,7 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
         weeklyWindow = nil
         sessionTag = period == "Monthly" ? "mo" : "7d"
         weeklyTag = "7d"
-        sessionLabel = period.isEmpty ? "Build credits" : "\(period) Credits"
+        sessionLabel = period.isEmpty ? "Usage" : "\(period) usage"
         weeklyLabel = ""
     case "nous":
         weeklyWindow = nil
@@ -657,6 +723,26 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
         weeklyTag = "7d"
         sessionLabel = "Usage"
         weeklyLabel = ""
+    case "ollama":
+        // Monthly-only accounts omit session/weekly (empty placeholders, not
+        // "0"). Surface that pool on the primary bar — the title never draws
+        // the third/sonnet slot — matching Nous/Kiro's single-pool dispatch.
+        // A present window at 0% used still parses as 0.
+        if sessionWindow == nil, quotaWindow(3, 4, 14) == nil,
+           let monthly = quotaWindow(50, 51, -1) {
+            sessionWindow = monthly
+            weeklyWindow = nil
+            sessionTag = "mo"
+            weeklyTag = "7d"
+            sessionLabel = "Monthly"
+            weeklyLabel = ""
+        } else {
+            weeklyWindow = quotaWindow(3, 4, 14)
+            sessionTag = "5h"
+            weeklyTag = "7d"
+            sessionLabel = "Session"
+            weeklyLabel = "Weekly"
+        }
     case "kiro":
         weeklyWindow = nil
         sessionTag = "cr"
@@ -675,6 +761,63 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
         weeklyTag = "7d"
         sessionLabel = "Gemini 5h"
         weeklyLabel = "Gemini Weekly"
+    case "devin":
+        sessionWindow = quotaWindow(54, 55, 56)
+        weeklyWindow = quotaWindow(3, 4, 14)
+        sessionTag = "1d"
+        weeklyTag = "7d"
+        sessionLabel = "Daily"
+        weeklyLabel = "Weekly"
+    case "cline":
+        sessionWindow = quotaWindow(57, 58, -1) ?? sessionWindow
+        weeklyWindow = quotaWindow(59, 60, -1) ?? quotaWindow(3, 4, 14)
+        sessionTag = "5h"
+        weeklyTag = "7d"
+        sessionLabel = "5 hours"
+        weeklyLabel = "Weekly"
+    case "modelstudio":
+        if sessionWindow == nil, quotaWindow(3, 4, 14) == nil,
+           let monthly = quotaWindow(63, 64, -1) {
+            sessionWindow = monthly
+            weeklyWindow = nil
+            sessionTag = "mo"
+            weeklyTag = "7d"
+            sessionLabel = "Monthly"
+            weeklyLabel = ""
+        } else {
+            weeklyWindow = quotaWindow(3, 4, 14)
+            sessionTag = "5h"
+            weeklyTag = "7d"
+            sessionLabel = "Session"
+            weeklyLabel = "Weekly"
+        }
+    case "synthetic":
+        sessionWindow = quotaWindow(65, 66, -1) ?? sessionWindow
+        weeklyWindow = nil
+        sessionTag = "sub"
+        weeklyTag = "7d"
+        sessionLabel = "Subscription"
+        weeklyLabel = ""
+    case "deeprelay":
+        // The generic slots carry the plan's primary (monthly) window and the
+        // rolling 7-day caps. Relabelled so a monthly figure is never called
+        // a 5-hour session; the rolling cap has no reset, so it draws without
+        // one.
+        weeklyWindow = quotaWindow(3, 4, -1)
+        sessionTag = "mo"
+        weeklyTag = "wk"
+        sessionLabel = "Monthly"
+        weeklyLabel = "Weekly"
+    case "mistral":
+        // Both figures are monthly budgets; the generic slots carry the API
+        // budget first and the Vibe Code budget second. Neither has a fixed
+        // cycle length, so no elapsed marker.
+        sessionWindow = quotaWindow(1, 2, -1)
+        weeklyWindow = quotaWindow(3, 4, -1)
+        sessionTag = "api"
+        weeklyTag = "vibe"
+        sessionLabel = "API budget"
+        weeklyLabel = "Vibe budget"
     default:
         weeklyWindow = quotaWindow(3, 4, 14)
         sessionTag = "5h"
@@ -695,7 +838,7 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
         // presence signal — an account with no MCP quota reports "—" there and
         // must not grow a phantom 0% row.
         secondaryWeekly = mcp
-        secondaryWeeklyLabel = "MCP tools (monthly)"
+        secondaryWeeklyLabel = "MCP tools"
     } else if vendor == "minimax", isReported(t(45)), let vw = quotaWindow(44, 45, 46) {
         secondaryWeekly = vw
         secondaryWeeklyLabel = "Video Weekly"
@@ -717,7 +860,9 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
                     weeklyTag: weeklyTag,
                     sessionLabel: sessionLabel,
                     weeklyLabel: weeklyLabel,
-                    cursorTotalPct: isCursor ? n(27) : nil)
+                    cursorTotalPct: isCursor ? n(27) : nil,
+                    amountTag: vendor == "fireworks" ? "MTD" : "cr",
+                    amountLabel: vendor == "fireworks" ? "Month-to-date cost (UTC)" : "Credits")
 }
 
 // ─── Preferences UI (SwiftUI) ────────────────────────────────────────────
@@ -827,40 +972,54 @@ func configPathTOML() -> String {
     return "\(NSHomeDirectory())/.config/ai-usagebar/config.toml"
 }
 
+/// Strip a line comment while preserving hashes inside quoted TOML values.
+func tomlLineWithoutComment(_ line: String) -> String {
+    var result = ""
+    var quote: Character?
+    var escaped = false
+    for ch in line {
+        if let active = quote {
+            result.append(ch)
+            if active == "\"", escaped {
+                escaped = false
+            } else if active == "\"", ch == "\\" {
+                escaped = true
+            } else if ch == active {
+                quote = nil
+            }
+        } else if ch == "#" {
+            break
+        } else {
+            result.append(ch)
+            if ch == "\"" || ch == "'" { quote = ch }
+        }
+    }
+    return result
+}
+
 /// Read a single `key` under `[section]` from TOML text. Pure (no filesystem)
 /// so key parsing is testable. Handles quoted strings, bare booleans
 /// (`show_default_account = true`), inline comments, and `api_key_env`.
 func tomlValueInText(_ text: String, section: String, key: String) -> String? {
     var inSection = false
-    for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-        let line = String(raw).trimmingCharacters(in: .whitespaces)
+    for raw in text.components(separatedBy: .newlines) {
+        let line = tomlLineWithoutComment(raw).trimmingCharacters(in: .whitespaces)
         if line.hasPrefix("[") {
             inSection = line == "[\(section)]"
             continue
         }
-        guard inSection, !line.hasPrefix("#") else { continue }
+        guard inSection, !line.isEmpty else { continue }
         let parts = line.split(separator: "=", maxSplits: 1).map(String.init)
         guard parts.count == 2, parts[0].trimmingCharacters(in: .whitespaces) == key else { continue }
-        // A `#` starts a comment only outside quotes. Check for a quoted value
-        // first so `api_key = "sk-abc#def"` keeps its embedded `#` instead of
-        // being truncated into an unterminated string.
+        // Comment removal above preserves hashes inside quoted values.
         let value = parts[1].trimmingCharacters(in: .whitespaces)
         if let quote = value.first, quote == "\"" || quote == "'" {
             let content = value.dropFirst()
             guard let end = content.firstIndex(of: quote) else { continue }
             return String(content[..<end])
         }
-        // Unquoted value: strip a trailing inline comment —
-        // `show_default_account = true # per-account` is a bare boolean,
-        // not a string starting with '#'.
-        var bare = value
-        if let hash = bare.firstIndex(of: "#") {
-            bare = String(bare[..<hash]).trimmingCharacters(in: .whitespaces)
-        }
-        // Bare tokens (booleans, numbers) reach here. Only `true`/`false` are
-        // meaningful for the keys this reader serves; everything else is left
-        // for the caller to ignore.
-        return bare
+        // Leave bare booleans and numbers for the caller to interpret.
+        return value
     }
     return nil
 }
@@ -869,30 +1028,6 @@ func tomlValueInText(_ text: String, section: String, key: String) -> String? {
 /// native app is a single dependency-free Swift file), but accepts multiline
 /// arrays and rejects malformed values instead of silently widening Overview.
 func tomlStringArrayInText(_ text: String, section: String, key: String) -> [String]? {
-    func withoutComment(_ line: String) -> String {
-        var result = ""
-        var quote: Character?
-        var escaped = false
-        for ch in line {
-            if let active = quote {
-                result.append(ch)
-                if active == "\"", escaped {
-                    escaped = false
-                } else if active == "\"", ch == "\\" {
-                    escaped = true
-                } else if ch == active {
-                    quote = nil
-                }
-            } else if ch == "#" {
-                break
-            } else {
-                result.append(ch)
-                if ch == "\"" || ch == "'" { quote = ch }
-            }
-        }
-        return result
-    }
-
     func hasClosingBracket(_ value: String) -> Bool {
         var quote: Character?
         var escaped = false
@@ -917,7 +1052,7 @@ func tomlStringArrayInText(_ text: String, section: String, key: String) -> [Str
     var inSection = false
     var rawValue: String?
     for rawLine in text.components(separatedBy: .newlines) {
-        let line = withoutComment(rawLine).trimmingCharacters(in: .whitespaces)
+        let line = tomlLineWithoutComment(rawLine).trimmingCharacters(in: .whitespaces)
         if let current = rawValue {
             let joined = current + " " + line
             rawValue = joined
@@ -1077,12 +1212,73 @@ func claudeAccountLabels() -> [String] {
     return mergedAccountLabels(explicit: explicit, discovered: discovered)
 }
 
-/// Explicit `[[openrouter.accounts]]` labels from the active config.
-func openRouterAccountLabels() -> [String] {
+/// The API-key vendors whose config takes a `[[<vendor>.accounts]]` array —
+/// Rust's `Config::API_KEY_ACCOUNT_VENDORS`, by slug.
+let API_KEY_ACCOUNT_VENDORS = [
+    "anthropic_api", "zai", "openrouter", "deepseek", "deepinfra", "kilo", "novita", "moonshot", "grok", "minimax", "orcarouter", "lyceum",
+]
+
+/// Explicit `[[<vendor>.accounts]]` labels for one API-key vendor.
+func apiKeyAccountLabels(_ vendor: String) -> [String] {
     guard let text = try? String(contentsOfFile: configPathTOML(), encoding: .utf8) else {
         return []
     }
-    return accountLabels(inTOML: text, vendor: "openrouter")
+    return accountLabels(inTOML: text, vendor: vendor)
+}
+
+/// Every API-key vendor's named labels, keyed by slug (vendors without any omitted).
+func apiKeyAccountLabelsByVendor() -> [String: [String]] {
+    guard let text = try? String(contentsOfFile: configPathTOML(), encoding: .utf8) else {
+        return [:]
+    }
+    var out: [String: [String]] = [:]
+    for vendor in API_KEY_ACCOUNT_VENDORS {
+        let labels = accountLabels(inTOML: text, vendor: vendor)
+        if !labels.isEmpty { out[vendor] = labels }
+    }
+    return out
+}
+
+/// Explicit `[[openai.accounts]]` labels; Rust resolves each auth file.
+func codexAccountLabels() -> [String] {
+    guard let text = try? String(contentsOfFile: configPathTOML(), encoding: .utf8) else {
+        return []
+    }
+    return accountLabels(inTOML: text, vendor: "openai")
+}
+
+/// Explicit `[[copilot.accounts]]` labels; Rust resolves each one to a GitHub
+/// login and asks `gh` for that account's token (#378).
+func copilotAccountLabels() -> [String] {
+    guard let text = try? String(contentsOfFile: configPathTOML(), encoding: .utf8) else {
+        return []
+    }
+    return accountLabels(inTOML: text, vendor: "copilot")
+}
+
+/// Explicit `[[devin.accounts]]` labels; Rust resolves each credentials file.
+func devinAccountLabels() -> [String] {
+    guard let text = try? String(contentsOfFile: configPathTOML(), encoding: .utf8) else {
+        return []
+    }
+    return accountLabels(inTOML: text, vendor: "devin")
+}
+
+/// Preferences include enabled providers even before they have credentials.
+func preferenceVendorIds(catalog: [VendorCatalogEntry], claude: [String],
+                         apiKeyAccounts: [String: [String]], codex: [String],
+                         copilot: [String] = [], devin: [String] = []) -> [String] {
+    catalog.filter { $0.enabled }.flatMap { vendor -> [String] in
+        let labels: [String]
+        switch vendor.id {
+        case "anthropic": labels = claude
+        case "openai": labels = codex
+        case "copilot": labels = copilot
+        case "devin": labels = devin
+        default: labels = apiKeyAccounts[vendor.id] ?? []
+        }
+        return [vendor.id] + labels.map { vendor.id + "@" + $0 }
+    }
 }
 
 /// Rust semantics (`show_default_account`): `false` hides an unnamed entry,
@@ -1095,7 +1291,6 @@ func showDefaultAccount(configValue: String?, hasAccounts: Bool) -> Bool {
 
 /// Pseudo-id mapping: `<vendor>@<label>` selects a named account.
 let CLAUDE_ACCOUNT_ID_PREFIX = "anthropic@"
-let OPENROUTER_ACCOUNT_ID_PREFIX = "openrouter@"
 // A Claude account whose usage comes from the Desktop app's own token (a saved
 // ~/.claude-acc/profiles/<label>), fetched with the widget's `--desktop` flag.
 // Distinct prefix so `vendorArgs` knows to pass it; every other helper treats it
@@ -1131,7 +1326,7 @@ func vendorArgs(for id: String) -> [String] {
 
 /// One selectable entry: a base vendor or a named account.
 struct MenuEntry {
-    let id: String    // "cursor", "anthropic@<label>", or "openrouter@<label>"
+    let id: String    // "cursor", or "<vendor>@<label>" for a named account
     let name: String  // display: "Cursor" or "Vendor · <label>"
 }
 
@@ -1142,10 +1337,8 @@ func claudeAccountMenuEntries(_ accounts: [UsageAccount]) -> [MenuEntry] {
     }
 }
 
-func openRouterAccountMenuEntries(_ labels: [String]) -> [MenuEntry] {
-    labels.map {
-        MenuEntry(id: OPENROUTER_ACCOUNT_ID_PREFIX + $0, name: "OpenRouter · \($0)")
-    }
+func apiKeyAccountMenuEntries(vendor: VendorCatalogEntry, labels: [String]) -> [MenuEntry] {
+    labels.map { MenuEntry(id: vendor.id + "@" + $0, name: "\(vendor.name) · \($0)") }
 }
 
 /// Apply `[ui] overview_vendors` with the same semantics as the TUI: preserve
@@ -1165,12 +1358,21 @@ func filterOverviewEntries(_ entries: [MenuEntry], requested: [String]?) -> [Men
 }
 
 /// The selectable entries, in menu order: every enabled+configured vendor,
-/// with Claude and OpenRouter expanded into named accounts (their default
-/// entries kept only per `show_default_account`). `active` stays listed even when
+/// with Claude, Codex and the API-key vendors expanded into named accounts.
+/// Every vendor with named accounts honors `show_default_account`. `active` stays listed even when
 /// unconfigured — same rule the per-vendor list always had.
+/// `showDefaultSetting` reads one section's `show_default_account` from the config, so a test
+/// can supply its own.
 func vendorEntries(active: String,
                    usageAccounts: [UsageAccount]? = nil,
-                   catalog: [VendorCatalogEntry] = vendorCatalog) -> [MenuEntry] {
+                   catalog: [VendorCatalogEntry] = vendorCatalog,
+                   codexLabels: () -> [String] = codexAccountLabels,
+                   copilotLabels: () -> [String] = copilotAccountLabels,
+                   devinLabels: () -> [String] = devinAccountLabels,
+                   apiKeyLabels: (String) -> [String] = apiKeyAccountLabels,
+                   showDefaultSetting: (String) -> String? = {
+                       configValueTOML($0, "show_default_account")
+                   }) -> [MenuEntry] {
     var out: [MenuEntry] = []
     for v in catalog where v.enabled {
         if v.id == "anthropic" {
@@ -1181,21 +1383,60 @@ func vendorEntries(active: String,
                 UsageAccount(label: $0, desktop: false)
             }
             let showDefault = showDefaultAccount(
-                configValue: configValueTOML("anthropic", "show_default_account"),
+                configValue: showDefaultSetting("anthropic"),
                 hasAccounts: !accounts.isEmpty)
             if showDefault && (v.id == active || v.configured) {
                 out.append(MenuEntry(id: v.id, name: v.name))
             }
             out.append(contentsOf: claudeAccountMenuEntries(accounts))
-        } else if v.id == "openrouter" {
-            let labels = openRouterAccountLabels()
+        } else if v.id == "openai" {
+            // Named auth files work independently of the default Codex login,
+            // which `show_default_account = false` hides once there are named
+            // accounts, as Rust's tabs do.
+            let labels = codexLabels()
             let showDefault = showDefaultAccount(
-                configValue: configValueTOML("openrouter", "show_default_account"),
+                configValue: showDefaultSetting("openai"),
                 hasAccounts: !labels.isEmpty)
             if showDefault && (v.id == active || v.configured) {
                 out.append(MenuEntry(id: v.id, name: v.name))
             }
-            out.append(contentsOf: openRouterAccountMenuEntries(labels))
+            out.append(contentsOf: labels.map {
+                MenuEntry(id: "openai@" + $0, name: "\(v.name) · \($0)")
+            })
+        } else if v.id == "copilot" {
+            // Like Codex, Copilot has show_default_account: the
+            // unnamed entry is the active `gh` account, which duplicates
+            // whichever named account happens to be active.
+            let labels = copilotLabels()
+            let showDefault = showDefaultAccount(
+                configValue: showDefaultSetting("copilot"),
+                hasAccounts: !labels.isEmpty)
+            if showDefault && (v.id == active || v.configured) {
+                out.append(MenuEntry(id: v.id, name: v.name))
+            }
+            out.append(contentsOf: labels.map {
+                MenuEntry(id: "copilot@" + $0, name: "\(v.name) · \($0)")
+            })
+        } else if v.id == "devin" {
+            let labels = devinLabels()
+            let showDefault = showDefaultAccount(
+                configValue: showDefaultSetting("devin"),
+                hasAccounts: !labels.isEmpty)
+            if showDefault && (v.id == active || v.configured) {
+                out.append(MenuEntry(id: v.id, name: v.name))
+            }
+            out.append(contentsOf: labels.map {
+                MenuEntry(id: "devin@" + $0, name: "\(v.name) · \($0)")
+            })
+        } else if API_KEY_ACCOUNT_VENDORS.contains(v.id) {
+            let labels = apiKeyLabels(v.id)
+            let showDefault = showDefaultAccount(
+                configValue: showDefaultSetting(v.id),
+                hasAccounts: !labels.isEmpty)
+            if showDefault && (v.id == active || v.configured) {
+                out.append(MenuEntry(id: v.id, name: v.name))
+            }
+            out.append(contentsOf: apiKeyAccountMenuEntries(vendor: v, labels: labels))
         } else if v.id == active || v.configured {
             out.append(MenuEntry(id: v.id, name: v.name))
         }
@@ -1209,13 +1450,14 @@ func entryDisplayName(_ id: String, catalog: [VendorCatalogEntry] = vendorCatalo
     if let label = accountLabel(of: id) {
         let base = baseVendorId(id)
         let vendor = catalog.first { $0.id == base }?.name
-            ?? (base == "anthropic" ? "Claude" : (base == "openrouter" ? "OpenRouter" : base))
+            ?? (base == "anthropic" ? "Claude" : (base == "openrouter" ? "OpenRouter" : (base == "anthropic_api" ? "Anthropic API" : base)))
         return "\(vendor) · \(label)"
     }
     if let name = catalog.first(where: { $0.id == id })?.name {
         return name
     }
     if id == "anthropic" { return "Claude" }
+    if id == "anthropic_api" { return "Anthropic API" }
     return id
 }
 
@@ -1379,7 +1621,7 @@ func runInTerminal(_ script: String) {
     let tmp = NSTemporaryDirectory() + "ai-usagebar-\(UUID().uuidString).sh"
     try? script.write(toFile: tmp, atomically: true, encoding: .utf8)
     try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tmp)
-    let osa = "tell application \"Terminal\" to do script \"bash '\(tmp)'; rm -f '\(tmp)'\"\n" +
+    let osa = "tell application \"Terminal\" to do script \"/bin/bash '\(tmp)'; rm -f '\(tmp)'\"\n" +
         "tell application \"Terminal\" to activate"
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
@@ -1429,11 +1671,68 @@ func openApp(_ name: String) {
     try? p.run()
 }
 
+func vendorStatusText(_ v: VendorCatalogEntry, cliPresent: Bool?) -> String {
+    if !v.enabled { return v.configured && v.needsCredential ? "Disabled — credential available" : "Disabled" }
+    if v.configured { return "✓ Configured" }
+    if v.kind == "oauth" {
+        if cliPresent == false { return "⚠ \(v.cli) not installed" }
+        return "⚠ Not signed in — \(v.login)"
+    }
+    // Enabled local providers still need their app login.
+    if v.id == "antigravity" {
+        return "⚠ Open Antigravity (app, IDE or agy)"
+    }
+    if v.id == "cursor" {
+        return "⚠ Sign in to the Cursor app"
+    }
+    if v.id == "supergrok" {
+        return "⚠ Sign in via Grok Build CLI"
+    }
+    if v.id == "kiro" {
+        return "⚠ Sign in to kiro-cli"
+    }
+    if v.kind == "local" {
+        return "⚠ Sign in to \(v.name)"
+    }
+    return "⚠ No API key — \(apiKeyEnvironment(v))"
+}
+
+func vendorButtonLabel(_ v: VendorCatalogEntry, cliPresent: Bool?) -> String {
+    if !v.enabled { return "Enable" }
+    if v.kind == "oauth" {
+        if v.configured { return "Sign in again" }
+        if cliPresent == false { return v.pkg.isEmpty ? "Install CLI" : "Install + sign in" }
+        return "Sign in"
+    }
+    if v.id == "antigravity" { return "Open Antigravity" }
+    if v.id == "cursor" { return "Open Cursor" }
+    if v.id == "kiro" { return "Sign in" }
+    if v.kind == "local" { return "Configure (TUI)" }
+    return "Configure (TUI)"
+}
+
+// Runs off the main thread; stdout contains only the settings acknowledgement.
+func enableVendor(binary: String, id: String) -> String? {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: binary)
+    p.arguments = ["settings", "enable", id]
+    p.environment = subprocessEnvironment()
+    p.standardOutput = FileHandle.nullDevice
+    p.standardError = FileHandle.nullDevice
+    do { try p.run() } catch { return "Could not start ai-usagebar: \(error.localizedDescription)" }
+    let watchdog = DispatchWorkItem { if p.isRunning { p.terminate() } }
+    DispatchQueue.global().asyncAfter(deadline: .now() + REFRESH_TIMEOUT, execute: watchdog)
+    p.waitUntilExit()
+    watchdog.cancel()
+    return p.terminationStatus == 0 ? nil
+        : "Could not enable the provider. Check that the config is writable and valid, and update ai-usagebar if it does not support settings enable."
+}
+
 struct VendorsSection: View {
     @State private var catalog: [VendorCatalogEntry] = vendorCatalog
-    @State private var configured: [String: Bool] = [:]
     @State private var cliPresent: [String: Bool] = [:]
     @State private var checking = false
+    @State private var enableFailure: String?
 
     var body: some View {
         GroupBox("Vendors") {
@@ -1442,14 +1741,18 @@ struct VendorsSection: View {
                     HStack(alignment: .firstTextBaseline) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(v.name)
-                            Text(statusText(v)).font(.caption).foregroundColor(.secondary)
+                            Text(vendorStatusText(v, cliPresent: cliPresent[v.id])).font(.caption).foregroundColor(.secondary)
                         }
                         Spacer()
-                        Button(buttonLabel(v)) { action(v) }
+                        Button(vendorButtonLabel(v, cliPresent: cliPresent[v.id])) { action(v) }
+                            .disabled(checking)
                     }
                 }
+                if let enableFailure {
+                    Text(enableFailure).font(.caption).foregroundColor(.red)
+                }
                 if checking {
-                    Text("verificando…").font(.caption).foregroundColor(.secondary)
+                    Text("checking…").font(.caption).foregroundColor(.secondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1461,62 +1764,36 @@ struct VendorsSection: View {
         checking = true
         DispatchQueue.global(qos: .userInitiated).async {
             let updated = fetchVendorCatalog() ?? vendorCatalog
-            var conf: [String: Bool] = [:]
             var cli: [String: Bool] = [:]
             for v in updated {
-                conf[v.id] = v.configured
                 if v.kind == "oauth" { cli[v.id] = cliInstalled(v.cli) }
             }
             DispatchQueue.main.async {
                 self.catalog = updated
                 vendorCatalog = updated
-                self.configured = conf
                 self.cliPresent = cli
                 self.checking = false
             }
         }
     }
 
-    private func statusText(_ v: VendorCatalogEntry) -> String {
-        if configured[v.id] ?? v.configured { return "✓ Configured" }
-        if v.kind == "oauth" {
-            if cliPresent[v.id] == false { return "⚠ \(v.cli) not installed" }
-            return "⚠ Not signed in — \(v.login)"
-        }
-        // Local vendors have no key: "configured" means signed in to the app
-        // AND the vendor's own section enabled in config.
-        if v.id == "antigravity" {
-            return "⚠ Abra o Antigravity (app, IDE ou agy) e ative [antigravity] no config"
-        }
-        if v.id == "cursor" {
-            return "⚠ Sign in to the Cursor app and enable [cursor] in the config"
-        }
-        if v.id == "supergrok" {
-            return "⚠ Sign in via Grok Build CLI and enable [supergrok] in the config"
-        }
-        if v.id == "kiro" {
-            return "⚠ Sign in to kiro-cli and enable [kiro] in the config"
-        }
-        if v.kind == "local" {
-            return "⚠ Sign in to \(v.name) and enable [\(v.id)] in the config"
-        }
-        return "⚠ No API key — \(apiKeyEnvironment(v))"
-    }
-
-    private func buttonLabel(_ v: VendorCatalogEntry) -> String {
-        if v.kind == "oauth" {
-            if configured[v.id] ?? v.configured { return "Re-logar" }
-            if cliPresent[v.id] == false { return v.pkg.isEmpty ? "Install CLI" : "Install + sign in" }
-            return "Sign in"
-        }
-        if v.id == "antigravity" { return "Open Antigravity" }
-        if v.id == "cursor" { return "Open Cursor" }
-        if v.id == "kiro" { return "Sign in" }
-        if v.kind == "local" { return "Configure (TUI)" }
-        return "Configure (TUI)"
-    }
-
     private func action(_ v: VendorCatalogEntry) {
+        enableFailure = nil
+        if !v.enabled {
+            guard let bin = resolveBinary("ai-usagebar") else {
+                enableFailure = "ai-usagebar binary not found. Check Binary path in Preferences."
+                return
+            }
+            checking = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                let failure = enableVendor(binary: bin, id: v.id)
+                DispatchQueue.main.async {
+                    self.enableFailure = failure
+                    self.refresh()
+                }
+            }
+            return
+        }
         if v.kind == "oauth" { runInTerminal(oauthScript(v)) }
         else if v.id == "antigravity" { openApp("Antigravity") }
         else if v.id == "cursor" { openApp("Cursor") }
@@ -1524,6 +1801,72 @@ struct VendorsSection: View {
         else if v.kind == "local" { openTuiInTerminal() }
         else { openTuiInTerminal() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { refresh() }
+    }
+}
+
+/// Claude Desktop and Claude Code sign-ins, shown in Preferences rather than
+/// the dropdown: most people use one of them or neither, so two permanent menu
+/// rows were noise. The delegate owns the actions (they raise alerts and spawn
+/// the switch subprocess) and feeds this model; the view only renders it.
+final class ClaudeAccountsModel: ObservableObject {
+    /// Nil until `account status --json` answers, and for a binary that predates
+    /// the subcommand — the section stays hidden in both cases.
+    @Published var status: AccountStatus?
+    /// A switch quits and reopens another app, so every button waits for it.
+    @Published var switching = false
+    var switchAccount: (_ label: String, _ desktop: Bool) -> Void = { _, _ in }
+    var addAccount: (_ desktop: Bool) -> Void = { _ in }
+}
+
+struct ClaudeAccountsSection: View {
+    @ObservedObject var model: ClaudeAccountsModel
+
+    var body: some View {
+        if let status = model.status {
+            GroupBox("Claude accounts") {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Only a machine with no Claude Desktop app at all loses its
+                    // list. With the app present but nothing captured, the empty
+                    // list is exactly where "Add account…" matters.
+                    if status.desktopAvailable {
+                        surface("Claude Desktop", desktop: true,
+                                labels: status.desktopLabels, active: status.desktopActive,
+                                note: "Switching quits and reopens the app.")
+                    }
+                    surface("Claude Code", desktop: false,
+                            labels: status.cliLabels, active: status.cliActive, note: nil)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    private func surface(_ title: String, desktop: Bool, labels: [String],
+                         active: String?, note: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline)
+            ForEach(labels, id: \.self) { label in
+                HStack {
+                    Text(label)
+                    if label == active {
+                        Text("active").font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                    if label != active {
+                        Button("Switch") { model.switchAccount(label, desktop) }
+                            .disabled(model.switching)
+                    }
+                }
+            }
+            if labels.isEmpty {
+                Text("No accounts saved yet.").font(.caption).foregroundColor(.secondary)
+            }
+            Button("Add account…") { model.addAccount(desktop) }
+                .disabled(model.switching)
+            if let note {
+                Text(note).font(.caption).foregroundColor(.secondary)
+            }
+        }
     }
 }
 
@@ -1549,25 +1892,19 @@ struct SettingsView: View {
     @AppStorage("binaryPath") private var binaryPath = ""
     @State private var launchAtLogin = launchAgentIsInstalled()
     @State private var launchAtLoginError: String?
+    @ObservedObject var accounts: ClaudeAccountsModel
 
     // Only vendors the Rust catalog marks enabled appear in the selector —
     // whatever `vendors --json` reports, so a provider added in Rust (and its
-    // opt-in or enabled default) reaches here with no menubar change. Claude
-    // accounts appear as their `vendor@<label>` pseudo-ids, same as the
-    // "Switch provider" submenu.
+    // opt-in or enabled default) reaches here with no menubar change. Claude,
+    // Codex and API-key vendor accounts use `vendor@<label>` pseudo-ids, same
+    // as the "Switch provider" submenu.
     private var vendors: [String] {
-        var ids = vendorCatalog.filter { $0.enabled }.map { $0.id }
-        let labels = claudeAccountLabels()
-        if let at = ids.firstIndex(of: "anthropic") {
-            ids.insert(contentsOf: labels.map { CLAUDE_ACCOUNT_ID_PREFIX + $0 }, at: at + 1)
-        }
-        let openRouterLabels = openRouterAccountLabels()
-        if let at = ids.firstIndex(of: "openrouter") {
-            ids.insert(
-                contentsOf: openRouterLabels.map { OPENROUTER_ACCOUNT_ID_PREFIX + $0 },
-                at: at + 1)
-        }
-        return ids
+        preferenceVendorIds(catalog: vendorCatalog, claude: claudeAccountLabels(),
+                            apiKeyAccounts: apiKeyAccountLabelsByVendor(),
+                            codex: codexAccountLabels(),
+                            copilot: copilotAccountLabels(),
+                            devin: devinAccountLabels())
     }
 
     var body: some View {
@@ -1647,6 +1984,7 @@ struct SettingsView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                ClaudeAccountsSection(model: accounts)
                 VendorsSection()
             }
             .padding(20)
@@ -1849,21 +2187,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Overview-only: forces the status-bar title into the compact %-text mode
     /// ("Collapse"); while compact it reads "Expand" and turns it back off.
     let compactItem = NSMenuItem(title: "Collapse", action: nil, keyEquivalent: "")
-    /// Which account each surface is signed in as. One dim line under the
-    /// header, plus a submenu per surface. All three stay hidden until
-    /// `account status --json` answers, so an older binary that doesn't know
-    /// the subcommand simply shows the menu it always did.
+    /// Which account each surface is signed in as: one dim line under the
+    /// header, hidden until `account status --json` answers so an older binary
+    /// that doesn't know the subcommand shows the menu it always did. Switching
+    /// and adding live in Preferences, through `accounts`.
     let accountsInfoItem = NSMenuItem()
-    let desktopAccountSubmenu = NSMenu()
-    let desktopAccountItem = NSMenuItem(title: "Claude Desktop", action: nil, keyEquivalent: "")
-    let cliAccountSubmenu = NSMenu()
-    let cliAccountItem = NSMenuItem(title: "Claude Code", action: nil, keyEquivalent: "")
+    let accounts = ClaudeAccountsModel()
     var lastAccountStatus: AccountStatus?
     var accountStatusFetchedAt = Date.distantPast
     var accountStatusGeneration = 0
     var vendorCatalogGeneration = 0
-    /// A switch runs a subprocess that quits and reopens another app; both
-    /// submenus grey out until it returns so it cannot be fired twice.
+    /// A switch runs a subprocess that quits and reopens another app; the
+    /// Preferences buttons grey out until it returns so it cannot be fired twice.
     var accountSwitchInFlight = false
     var refreshOverride: (() -> Void)?
 
@@ -1896,6 +2231,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DEF.register(defaults: ["swapShortcutEnabled": true, "compactShortcutEnabled": true])
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "5h …"
+        accounts.switchAccount = { [weak self] label, desktop in
+            if desktop { self?.switchDesktopAccount(to: label) }
+            else { self?.switchCliAccount(to: label) }
+        }
+        accounts.addAccount = { [weak self] desktop in self?.addAccount(desktop: desktop) }
         buildMenu()
         rebuildVendorSubmenu()
         updateVendorCatalog()
@@ -2200,12 +2540,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addAction(menu, "Open TUI", #selector(openTui), "t")
         vendorSubmenuItem.submenu = vendorSubmenu
         menu.addItem(vendorSubmenuItem)
-        for (item, submenu) in [(desktopAccountItem, desktopAccountSubmenu),
-                                (cliAccountItem, cliAccountSubmenu)] {
-            item.submenu = submenu
-            item.isHidden = true
-            menu.addItem(item)
-        }
         addAction(menu, "Preferences…", #selector(openPrefs), ",")
         menu.addItem(.separator())
         addAction(menu, "Quit", #selector(quit), "q")
@@ -2237,7 +2571,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func openPrefs() {
         if prefsWindow == nil {
-            let host = NSHostingController(rootView: SettingsView())
+            let host = NSHostingController(rootView: SettingsView(accounts: accounts))
             // Install the host view directly so this window owns its size on
             // macOS 12 as well. The SwiftUI ScrollView still fills the
             // resizable content area without expanding it to its full height.
@@ -2257,10 +2591,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             w.isReleasedWhenClosed = false
             w.center()
             prefsWindow = w
+            // An account added in Terminal finishes while this window sits in the
+            // background; re-read the status whenever it comes back to the front.
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(prefsWindowBecameKey),
+                name: NSWindow.didBecomeKeyNotification, object: w)
         }
         NSApp.activate(ignoringOtherApps: true)
         prefsWindow?.makeKeyAndOrderFront(nil)
     }
+
+    @objc func prefsWindowBecameKey() { fetchAccountStatus() }
 
     @objc func openTui() {
         guard let tui = resolveBinary("ai-usagebar-tui") else { return }
@@ -2530,7 +2871,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let heads: [(name: String, pct: Int, elapsed: Int?, value: String, reset: String?)] =
             items.compactMap {
                 guard visible.contains($0.id), let s = $0.snap else { return nil }
-                if let cb = s.creditBalance { return ($0.name, -1, nil, "cr \(cb)", nil) }
+                if let cb = s.creditBalance { return ($0.name, -1, nil, "\(s.amountTag) \(cb)", nil) }
                 let h = overviewHeadline(s)
                 let shortValue = h.reset.flatMap(shortReset)
                 let reset = h.reset.flatMap { resetClockLabel($0, fallback: shortValue) }
@@ -2623,7 +2964,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             a.append(run(fitted + " ", .labelColor))
             if let s = item.snap {
                 if let cb = s.creditBalance {
-                    a.append(run("cr \(cb)", .labelColor))
+                    a.append(run("\(s.amountTag) \(cb)", .labelColor))
                 } else {
                     let h = overviewHeadline(s)
                     if h.value == "Unlimited" {
@@ -2716,7 +3057,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !SHOW_PERCENT && !SHOW_BARS { title.append(run(value, colorForPct(pct))) }
         }
         if let creditBalance = s.creditBalance {
-            title.append(run("cr ", secondaryTextColor))
+            title.append(run(s.amountTag + " ", secondaryTextColor))
             title.append(run(creditBalance, primaryTextColor))
         } else {
             let hasFiniteSession = s.session.map { !$0.unlimited } ?? false
@@ -2747,19 +3088,25 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let header = accountLabel(of: VENDOR).map { "\(plan) · \($0)" } ?? plan
         headerItem.attributedTitle = run(header, .labelColor, NSFont.boldSystemFont(ofSize: 13))
 
+        let labelWidth = menuLabelWidth([
+            s.session == nil ? nil : s.sessionLabel,
+            s.weekly == nil ? nil : s.weeklyLabel,
+            s.sonnet == nil ? nil : s.sonnetLabel,
+            s.secondaryWeekly == nil ? nil : s.secondaryWeeklyLabel,
+        ].compactMap { $0 })
+        let pctWidth = [s.session, s.weekly, s.sonnet, s.secondaryWeekly]
+            .compactMap { $0 }.map { "\($0.pct)%".count }.max() ?? 0
         func row(_ key: String, _ name: String, _ pct: Int, _ value: String, _ reset: String?, _ elapsed: Int?, unlimited: Bool = false) {
             guard let item = rows[key] else { return }
             item.isHidden = false
             let a = NSMutableAttributedString()
-            let label = name.count < 12
-                ? name.padding(toLength: 12, withPad: " ", startingAt: 0)
-                : name
+            let label = name.padding(toLength: max(labelWidth, name.count), withPad: " ", startingAt: 0)
             a.append(run(label, .labelColor))
             if unlimited {
                 a.append(run("Unlimited", hexColor(COLOR_LOW)))
             } else {
                 a.append(progressAttr(pct: pct, width: MENU_BAR_W, elapsed: elapsed, menu: true, appearance: appearance))
-                a.append(run("  \(value)", colorForPct(pct)))
+                a.append(run("  \(rightAligned(value, width: pctWidth))", colorForPct(pct)))
                 if let r = reset, !r.isEmpty, let display = resetClockLabel(r, fallback: r) {
                     a.append(run("   ↺ \(display)", .secondaryLabelColor))
                 }
@@ -2768,7 +3115,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let creditBalance = s.creditBalance {
             rows["session"]?.isHidden = false
-            rows["session"]?.attributedTitle = run("Credits      \(creditBalance)", .labelColor)
+            rows["session"]?.attributedTitle = run("\(s.amountLabel)      \(creditBalance)", .labelColor)
             rows["weekly"]?.isHidden = true
             rows["sonnet"]?.isHidden = true
         } else {
@@ -2876,56 +3223,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func renderAccountMenus() {
+        accounts.status = lastAccountStatus
+        accounts.switching = accountSwitchInFlight
         // Nil means the binary predates the subcommand: leave the menu exactly
         // as it was before this feature existed.
         guard let status = lastAccountStatus else {
             accountsInfoItem.isHidden = true
-            desktopAccountItem.isHidden = true
-            cliAccountItem.isHidden = true
             return
         }
         let line = accountsSummaryLine(status)
         accountsInfoItem.isHidden = line.isEmpty
         accountsInfoItem.attributedTitle = run(line, .secondaryLabelColor)
-
-        fill(desktopAccountSubmenu, status.desktopLabels, status.desktopActive,
-             #selector(switchDesktopAccount(_:)))
-        fill(cliAccountSubmenu, status.cliLabels, status.cliActive,
-             #selector(switchCliAccount(_:)))
-        // Both stay visible with an empty list — that is when "Add
-        // account…" matters most. Only a machine with no Claude Desktop app at
-        // all loses its submenu.
-        desktopAccountItem.isHidden = !status.desktopAvailable
-        cliAccountItem.isHidden = false
-        desktopAccountItem.isEnabled = !accountSwitchInFlight
-        cliAccountItem.isEnabled = !accountSwitchInFlight
-    }
-
-    private func fill(_ submenu: NSMenu, _ labels: [String], _ active: String?, _ action: Selector) {
-        submenu.removeAllItems()
-        for label in labels {
-            let it = NSMenuItem(title: label, action: action, keyEquivalent: "")
-            it.target = self
-            it.representedObject = label
-            it.state = (label == active) ? .on : .off
-            it.isEnabled = !accountSwitchInFlight && label != active
-            submenu.addItem(it)
-        }
-        submenu.addItem(.separator())
-        let add = NSMenuItem(title: "Add account…",
-                             action: #selector(addAccount(_:)), keyEquivalent: "")
-        add.target = self
-        add.representedObject = (submenu === desktopAccountSubmenu)
-        add.isEnabled = !accountSwitchInFlight
-        submenu.addItem(add)
     }
 
     /// Ask for a label, then hand the interactive part to Terminal: a Desktop
     /// capture waits for a browser sign-in, a CLI one runs `claude`. Neither
     /// belongs in a background subprocess the user cannot see or answer.
-    @objc func addAccount(_ sender: NSMenuItem) {
-        guard let desktop = sender.representedObject as? Bool,
-              let bin = resolveBinary("ai-usagebar") else { return }
+    func addAccount(desktop: Bool) {
+        guard let bin = resolveBinary("ai-usagebar") else { return }
         let alert = NSAlert()
         alert.messageText = desktop ? "Add a Claude Desktop account"
                                     : "Add a Claude Code account"
@@ -2950,8 +3265,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Quits and reopens Claude.app, so confirm first — an unsent message or an
     /// in-flight Cowork run would go with it. The CLI switch has no visible
     /// side effect and needs no prompt.
-    @objc func switchDesktopAccount(_ sender: NSMenuItem) {
-        guard let label = sender.representedObject as? String else { return }
+    func switchDesktopAccount(to label: String) {
         let alert = NSAlert()
         alert.messageText = "Switch the Claude Desktop account to “\(label)”?"
         alert.informativeText = "The app will quit and reopen. Your local history is merged into that "
@@ -3023,8 +3337,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return zip(conflicts, boxes).filter { $0.1.state != .on }.map { $0.0.key }
     }
 
-    @objc func switchCliAccount(_ sender: NSMenuItem) {
-        guard let label = sender.representedObject as? String else { return }
+    func switchCliAccount(to label: String) {
         runAccountSwitch(label: label, desktop: false)
     }
 

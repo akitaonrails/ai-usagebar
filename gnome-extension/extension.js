@@ -2,10 +2,9 @@
 // 5-hour (session), weekly, and (optionally) extra-usage bars in the top
 // panel next to the clock/network, with a native, aligned dropdown.
 //
-// It shells out to the `ai-usagebar` binary (always exits 0, emits Waybar
-// JSON `{text, tooltip, class}`) and draws everything with native St
-// widgets. Bar colors and thresholds default to the binary's One Dark
-// theme but are user-configurable.
+// The top bar reads the widget's Waybar JSON; provider submenus read
+// `ai-usagebar usage --json`. Both commands run asynchronously, and the UI
+// uses native St widgets. Bar colors are user-configurable.
 
 import GObject from 'gi://GObject';
 import St from 'gi://St';
@@ -17,9 +16,15 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {barMarkup, colorForPct, disambiguateTags, field, FIELD, FORMAT, hasUsageWindows, integer,
-    isGrouped, markerElapsed, plainTextFromPango, selectPools,
+import {barMarkup, colorForDelta, colorForPct, disambiguateTags, field, FIELD, FORMAT, hasUsageWindows, integer,
+    isGrouped, markerElapsed, paceGlyph, plainTextFromPango, selectPools,
     splitFormatOutput} from './marker-logic.js';
+import {commandFailure, errorLine, parseReport, trendUnsupported} from './report-model.js';
+import {terminalCandidates} from './terminal.js';
+import {newJob, resolveBinary, runJob, stopJob} from './command.js';
+import {entryBody, entryHeader, entryTabs, iconButton, markLoader, readColors, verticalBox, wrappedLabel}
+    from './entry-view.js';
+import {DesktopWidget} from './desktop-widget.js';
 
 const ROLE = 'ai-usagebar';
 
@@ -27,9 +32,6 @@ const ROLE = 'ai-usagebar';
 const DIM = '#5c6370';
 const FG = '#abb2bf';
 const RED = '#e06c75';
-// FORMAT's final ignored literal sentinel receives a stale suffix, keeping the
-// preceding elapsed fields numeric. It and its field indexes live in marker-logic.
-const REFRESH_TIMEOUT_SECS = 60;
 
 function esc(s) {
     return String(s)
@@ -38,53 +40,62 @@ function esc(s) {
         .replace(/>/g, '&gt;');
 }
 
-function resolveBinary(settings) {
-    const configured = settings.get_string('binary-path');
-    if (configured && GLib.file_test(configured, GLib.FileTest.IS_EXECUTABLE))
-        return configured;
-    const onPath = GLib.find_program_in_path('ai-usagebar');
-    if (onPath)
-        return onPath;
-    const cargo = `${GLib.get_home_dir()}/.cargo/bin/ai-usagebar`;
-    if (GLib.file_test(cargo, GLib.FileTest.IS_EXECUTABLE))
-        return cargo;
-    return 'ai-usagebar';
-}
-
 const Indicator = GObject.registerClass(
 class AiUsageBarIndicator extends PanelMenu.Button {
-    _init(settings, openPrefs) {
+    _init(settings, openPrefs, iconDir, vendor) {
         super._init(0.0, 'AI Usage Bar', false);
 
         this._settings = settings;
         this._openPrefs = openPrefs;
+        this._vendor = vendor;
+        this._markIcon = markLoader(iconDir);
         this._data = null;          // parsed snapshot for redraws
-        this._busy = false;
-        // A refresh asked for while one was in flight, to run once it settles.
-        this._refreshPending = false;
+        this._report = null;        // parsed `usage --json` for the menu
+        this._panelError = '';      // why the top bar shows ⚠, shown in the menu
+        this._tab = null;           // selected provider tab (entry id)
+        this._reportAt = 0;
+        this._destroyed = false;
         this._timer = 0;
-        this._refreshTimeoutId = 0;
-        this._refreshCancellable = null;
-        this._refreshProc = null;
-        this._refreshToken = 0;
-        this._rows = {};
+        // The top bar (`--vendor --format`) and the menu (`usage --json`) are
+        // separate commands on separate schedules; each gets its own slot.
+        this._panelJob = newJob();
+        this._reportJob = newJob();
+        this._trendUnsupportedFor = null;
 
-        // Panel: one markup label holds tags + percentages + bars.
+        // Panel: one markup label holds tags + percentages + bars. The icon
+        // stands in when the settings leave nothing for the label to draw,
+        // so the indicator never collapses into an empty click target.
         this._label = new St.Label({
             text: '5h …',
             y_align: Clutter.ActorAlign.CENTER,
             style_class: 'aiub-label',
         });
-        this.add_child(this._label);
+        this._icon = new St.Icon({
+            style_class: 'system-status-icon',
+            y_align: Clutter.ActorAlign.CENTER,
+            visible: false,
+        });
+        const panelBox = new St.BoxLayout({style_class: 'panel-status-menu-box'});
+        // With several indicators side by side, the brand mark ahead of the
+        // bars tells them apart.
+        const mark = this._markIcon(vendor);
+        if (mark) {
+            panelBox.add_child(new St.Icon({gicon: mark, style_class: 'system-status-icon',
+                y_align: Clutter.ActorAlign.CENTER}));
+        }
+        panelBox.add_child(this._icon);
+        panelBox.add_child(this._label);
+        this.add_child(panelBox);
 
         this._buildMenu();
 
         // Re-render cached data when any display setting changes (no refetch).
         const viewKeys = [
-            'bar-width', 'show-percent', 'show-bars', 'show-session',
+            'bar-width', 'show-percent', 'show-bars', 'show-pace', 'show-session',
             'show-weekly', 'show-extra', 'color-low', 'color-mid',
             'color-high', 'color-critical', 'color-empty',
             'panel-pools', 'panel-auto-threshold',
+            'menu-summary-style', 'menu-show-icons', 'menu-compact',
         ];
         this._viewIds = viewKeys.map(k =>
             this._settings.connect(`changed::${k}`, () => this._render()));
@@ -92,106 +103,94 @@ class AiUsageBarIndicator extends PanelMenu.Button {
         this._intervalId = this._settings.connect('changed::refresh-interval',
             () => this._restartTimer());
         this._sourceIds = [
-            this._settings.connect('changed::vendor', () => this._refresh()),
-            this._settings.connect('changed::binary-path', () => this._refresh()),
+            this._settings.connect('changed::binary-path', () => {
+                this._refresh();
+                this._refreshReport();
+            }),
         ];
 
         this.menu.connect('open-state-changed', (_m, open) => {
-            if (open)
+            if (open) {
+                // The package can replace an older binary at the same path.
+                this._trendUnsupportedFor = null;
                 this._refresh();
+                this._refreshReport();
+            }
         });
 
         this._refresh();
         this._restartTimer();
     }
 
-    _buildMenu(grouped = false) {
-        this.menu.removeAll();
-        this._rows = {};
-        this._grouped = grouped;
-
-        // Header (plan name).
-        const header = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        this._planLabel = new St.Label({text: 'AI Usage', x_expand: true, style_class: 'aiub-header'});
-        header.add_child(this._planLabel);
-        this.menu.addMenuItem(header);
-
-        if (grouped) {
-            // Two independent quota pools per window type. Row order changes,
-            // but the data mapping does not: session/weekly still hold the
-            // primary pool, so the panel bar and the show-session/show-weekly
-            // toggles keep working exactly as they do for every other vendor.
-            this._addHeading('Session');
-            this._addRow('session', 'Session');
-            this._addRow('sonnet', 'Sonnet only');
-            this._addHeading('Weekly');
-            this._addRow('weekly', 'Weekly');
-            this._addRow('extra', 'Extra usage');
-        } else {
-            this._addRow('session', 'Session');
-            this._addRow('weekly', 'Weekly');
-            this._addRow('sonnet', 'Sonnet only');
-            this._addRow('extra', 'Extra usage');
-        }
-
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-
-        const refreshItem = new PopupMenu.PopupMenuItem('Refresh now');
-        refreshItem.connect('activate', () => this._refresh());
-        this.menu.addMenuItem(refreshItem);
-
-        const tuiItem = new PopupMenu.PopupMenuItem('Open TUI');
-        tuiItem.connect('activate', () => this._openTui());
-        this.menu.addMenuItem(tuiItem);
-
-        const prefsItem = new PopupMenu.PopupMenuItem('Settings');
-        prefsItem.connect('activate', () => this._openPrefs());
-        this.menu.addMenuItem(prefsItem);
+    _buildMenu() {
+        // One non-reactive row hosts the whole tabbed panel: header, provider
+        // tabs, the selected provider's metrics, and a footer.
+        this._panel = verticalBox({style_class: 'aiub-panel', x_expand: true});
+        const host = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        host.add_child(this._panel);
+        this.menu.addMenuItem(host);
+        this.menu.addAction('Open TUI', () => this._openTui());
+        this._paintReport(null);
     }
 
-    // Group subtitle sitting above the rows that belong to it.
-    _addHeading(text) {
-        const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        item.add_child(new St.Label({text, x_expand: true, style_class: 'aiub-header'}));
-        this.menu.addMenuItem(item);
+    _header(entry) {
+        const mark = this._settings.get_boolean('menu-show-icons')
+            ? this._markIcon(entry.brand)
+            : null;
+        const header = entryHeader(entry, mark);
+        header.add_child(iconButton('view-refresh-symbolic', 'Refresh now', () => {
+            this._refresh();
+            this._refreshReport();
+        }));
+        header.add_child(iconButton('emblem-system-symbolic', 'Settings', () => {
+            this.menu.close();
+            this._openPrefs();
+        }));
+        return header;
     }
 
-    // A native, font-independent row: [name ........ value] / bar / reset.
-    _addRow(key, name) {
-        const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
-        const vbox = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL,
-            x_expand: true,
-            style_class: 'aiub-row',
+    _tabs(entries, selectedId) {
+        return entryTabs(entries, selectedId, id => {
+            this._tab = id;
+            this._paintReport(this._report);
         });
+    }
 
-        const head = new St.BoxLayout({x_expand: true});
-        const nameL = new St.Label({text: name, x_expand: true, style_class: 'aiub-row-name'});
-        const valL = new St.Label({style_class: 'aiub-row-val'});
-        head.add_child(nameL);
-        head.add_child(valL);
+    _checkedAgo() {
+        if (!this._reportAt)
+            return '';
+        const mins = Math.floor((Date.now() - this._reportAt) / 60000);
+        return `Checked ${mins < 1 ? 'just now' : `${mins}m ago`}`;
+    }
 
-        const barL = new St.Label({style_class: 'aiub-row-bar'});
-        const resetL = new St.Label({style_class: 'aiub-row-reset'});
-
-        vbox.add_child(head);
-        vbox.add_child(barL);
-        vbox.add_child(resetL);
-        item.add_child(vbox);
-        this.menu.addMenuItem(item);
-
-        this._rows[key] = {item, nameL, valL, barL, resetL};
+    _paintReport(report) {
+        const panel = this._panel;
+        panel.set_style_class_name('aiub-panel' +
+            (this._settings.get_boolean('menu-compact') ? ' aiub-compact' : ''));
+        panel.destroy_all_children();
+        if (this._panelError)
+            panel.add_child(wrappedLabel(`Top bar: ${this._panelError}`, 'aiub-detail'));
+        if (!report?.ok || report.entries.length === 0) {
+            panel.add_child(wrappedLabel(!report ? 'Loading…' : report.ok ? 'No providers enabled' : report.error,
+                'aiub-detail'));
+            return;
+        }
+        const entries = report.entries;
+        const entry = entries.find(e => e.id === this._tab) || entries[0];
+        this._tab = entry.id;
+        panel.add_child(this._header(entry));
+        if (entries.length > 1)
+            panel.add_child(this._tabs(entries, entry.id));
+        panel.add_child(entryBody(entry, this._colors(),
+            {showBars: this._settings.get_string('menu-summary-style') === 'bars'}));
+        const ago = this._checkedAgo();
+        if (ago)
+            panel.add_child(new St.Label({text: ago, style_class: 'aiub-footer',
+                x_align: Clutter.ActorAlign.CENTER}));
     }
 
     _colors() {
-        const g = k => this._settings.get_string(k);
-        return {
-            low: g('color-low'),
-            mid: g('color-mid'),
-            high: g('color-high'),
-            critical: g('color-critical'),
-            empty: g('color-empty'),
-        };
+        return readColors(this._settings);
     }
 
     _restartTimer() {
@@ -202,116 +201,63 @@ class AiUsageBarIndicator extends PanelMenu.Button {
         const secs = Math.max(5, this._settings.get_int('refresh-interval'));
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, secs, () => {
             this._refresh();
+            if (this.menu.isOpen)
+                this._refreshReport();
             return GLib.SOURCE_CONTINUE;
         });
     }
 
+    _run(job, argv, handlers) {
+        runJob(job, argv, handlers, () => this._destroyed);
+    }
+
     _refresh() {
-        // Dropping the request while busy meant a vendor change *during* a
-        // fetch never started one for the new vendor: the in-flight result for
-        // the OLD vendor was applied and stayed on the panel until the next
-        // timer tick. Remember that a refresh was asked for and run it as soon
+        // The vendor is fixed per indicator; a change to the `vendor` setting
+        // rebuilds the indicators instead (AiUsageBarExtension._place).
+        // `_run` remembers a refresh asked for while busy and runs it as soon
         // as the current one settles.
-        if (this._busy) {
-            this._refreshPending = true;
-            return;
-        }
-        this._busy = true;
-        const token = ++this._refreshToken;
-
-        const bin = resolveBinary(this._settings);
-        // Captured for THIS attempt: the setting can change while we wait, and
-        // a late result must not be rendered as if it belonged to the vendor
-        // now selected.
-        const vendor = this._settings.get_string('vendor') || 'anthropic';
-        const argv = [bin, '--vendor', vendor, '--format', FORMAT];
-        const cancellable = new Gio.Cancellable();
-        this._refreshCancellable = cancellable;
-
-        let proc;
-        try {
-            proc = new Gio.Subprocess({
-                argv,
-                flags: Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
-            });
-            proc.init(cancellable);
-        } catch (e) {
-            this._busy = false;
-            this._refreshCancellable = null;
-            this._refreshPending = false;
-            this._setError(`could not run "${bin}"`, String(e));
-            return;
-        }
-        this._refreshProc = proc;
-
-        let timedOut = false;
-        const timeoutId = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REFRESH_TIMEOUT_SECS, () => {
-            timedOut = true;
-            if (this._refreshTimeoutId === timeoutId)
-                this._refreshTimeoutId = 0;
-            try {
-                proc.force_exit();
-            } catch (e) {}
-            cancellable.cancel();
-            if (this._refreshToken === token) {
-                this._busy = false;
-                this._setError('ai-usagebar took too long', `timed out after ${REFRESH_TIMEOUT_SECS}s`);
-                // Do not strand a request that arrived while this one hung.
-                if (this._refreshPending) {
-                    this._refreshPending = false;
-                    this._refresh();
+        const argv = [resolveBinary(this._settings), '--vendor', this._vendor, '--format', FORMAT];
+        this._run(this._panelJob, argv, {
+            again: () => this._refresh(),
+            failed: (short, detail) => this._setError(short, detail),
+            done: (out, err, ok) => {
+                if (!out.trim() && !ok) {
+                    this._setError('ai-usagebar failed', err);
+                    return;
                 }
-            }
-            return GLib.SOURCE_REMOVE;
+                this._consume(out);
+            },
         });
-        this._refreshTimeoutId = timeoutId;
+    }
 
-        const cleanup = () => {
-            if (this._refreshTimeoutId === timeoutId) {
-                GLib.source_remove(timeoutId);
-                this._refreshTimeoutId = 0;
-            }
-            if (this._refreshCancellable === cancellable)
-                this._refreshCancellable = null;
-            if (this._refreshProc === proc)
-                this._refreshProc = null;
-        };
-
-        proc.communicate_utf8_async(null, cancellable, (p, res) => {
-            const current = this._refreshToken === token;
-            if (current)
-                this._busy = false;
-            try {
-                const [, out, err] = p.communicate_utf8_finish(res);
-                cleanup();
-                if (timedOut)
-                    return;
-                // A superseded attempt must not paint the panel: its numbers
-                // belong to whatever vendor was selected when it started.
-                if (!current)
-                    return;
-                // The selection may have changed while this ran even without a
-                // newer attempt (the change is queued as `_refreshPending`).
-                if ((this._settings.get_string('vendor') || 'anthropic') !== vendor)
-                    return;
-                if ((!out || !out.trim()) && !p.get_successful()) {
-                    this._setError('ai-usagebar falhou', err || '');
+    _refreshReport() {
+        const binary = resolveBinary(this._settings);
+        const trend = this.menu.isOpen && this._trendUnsupportedFor !== binary;
+        const argv = [binary, 'usage', '--json'];
+        if (trend)
+            argv.push('--trend');
+        this._run(this._reportJob, argv, {
+            again: () => this._refreshReport(),
+            failed: (short, detail) =>
+                this._showReport({ok: false, error: errorLine(short, detail), entries: []}),
+            done: (out, err, ok) => {
+                // A separately installed extension can outlive the binary,
+                // so older versions keep their ordinary report menu.
+                if (trend && !ok && !out.trim() && trendUnsupported(err)) {
+                    this._trendUnsupportedFor = binary;
+                    this._refreshReport();
                     return;
                 }
-                this._consume(out || '');
-            } catch (e) {
-                cleanup();
-                if (current && !(e instanceof GLib.Error &&
-                      e.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED)) && !timedOut)
-                    this._setError('could not read the output', String(e));
-            } finally {
-                // Run whatever was requested while we were busy.
-                if (current && this._refreshPending) {
-                    this._refreshPending = false;
-                    this._refresh();
-                }
-            }
+                this._showReport(!out.trim() && !ok ? commandFailure(err) : parseReport(out));
+            },
         });
+    }
+
+    _showReport(report) {
+        this._report = report;
+        if (report?.ok)
+            this._reportAt = Date.now();
+        this._paintReport(report);
     }
 
     _consume(stdout) {
@@ -322,22 +268,28 @@ class AiUsageBarIndicator extends PanelMenu.Button {
             this._setError('invalid output', stdout);
             return;
         }
+        // The command answered, so a reason left over from a failed run no
+        // longer describes the top bar.
+        if (this._panelError) {
+            this._panelError = '';
+            this._paintReport(this._report);
+        }
         const raw = plainTextFromPango(data.text);
         const f = splitFormatOutput(raw);
         if (f.length <= FIELD.extraLimit) {
             // Loading… / ⚠ — show the binary's own text.
             this._data = null;
-            this._label.clutter_text.set_markup(`<span foreground="${FG}">${esc(raw) || '…'}</span>`);
+            this._setPanelMarkup(`<span foreground="${FG}">${esc(raw) || '…'}</span>`);
             return;
         }
+        // Only what the top bar draws. The click menu reads `usage --json`.
         this._data = {
-            plan: field(f[FIELD.plan]),
             hasUsageWindows: hasUsageWindows(f[FIELD.vendorShort]),
             grouped: isGrouped(f[FIELD.sessionModel]),
-            session: {pct: integer(f[FIELD.sessionPct]), reset: field(f[FIELD.sessionReset]),
+            session: {pct: integer(f[FIELD.sessionPct]),
                 model: field(f[FIELD.sessionModel]),
                 elapsed: markerElapsed(field(f[FIELD.sessionReset]), integer(f[FIELD.sessionElapsed]))},
-            weekly: {pct: integer(f[FIELD.weeklyPct]), reset: field(f[FIELD.weeklyReset]),
+            weekly: {pct: integer(f[FIELD.weeklyPct]),
                 model: field(f[FIELD.weeklyModel]),
                 elapsed: markerElapsed(field(f[FIELD.weeklyReset]), integer(f[FIELD.weeklyElapsed]))},
             // Per-model weekly bar: a non-empty scoped model is the presence
@@ -348,21 +300,18 @@ class AiUsageBarIndicator extends PanelMenu.Button {
                 if (scopedModel) {
                     const scopedPct = integer(f[FIELD.scopedPct]);
                     if (scopedPct != null && scopedPct >= 0 && scopedPct <= 100)
-                        return {pct: scopedPct, reset: field(f[FIELD.scopedReset]) || '—',
-                            model: scopedModel, label: scopedModel,
+                        return {pct: scopedPct, model: scopedModel,
                             elapsed: markerElapsed(field(f[FIELD.scopedReset]), integer(f[FIELD.scopedElapsed]))};
                     // A scoped model with malformed data is unavailable; do
                     // not fall back to a potentially unrelated Sonnet window.
-                    return {pct: null, reset: '—', model: scopedModel, label: scopedModel, elapsed: null};
+                    return {pct: null, model: scopedModel, elapsed: null};
                 }
-                return {pct: integer(f[FIELD.sonnetPct]), reset: field(f[FIELD.sonnetReset]),
-                    model: '', label: 'Sonnet only', elapsed: null};
+                return {pct: integer(f[FIELD.sonnetPct]), model: '', elapsed: null};
             })(),
             // A named extra window (model + reset) renders as a percentage bar;
             // without a name the slot stays a spent/limit money budget.
             extra: {pct: integer(f[FIELD.extraPct]), spent: field(f[FIELD.extraSpent]),
                 limit: field(f[FIELD.extraLimit]), model: field(f[FIELD.extraModel]),
-                reset: field(f[FIELD.extraReset]),
                 elapsed: markerElapsed(field(f[FIELD.extraReset]), integer(f[FIELD.extraElapsed]))},
         };
         this._render();
@@ -370,27 +319,29 @@ class AiUsageBarIndicator extends PanelMenu.Button {
 
     // Redraw both the panel and the dropdown from cached data + settings.
     _render() {
-        const d = this._data;
-        if (!d)
-            return;
-        const colors = this._colors();
-        this._renderPanel(d, colors);
-        this._renderDropdown(d, colors);
+        if (this._data)
+            this._renderPanel(this._data, this._colors());
+        this._paintReport(this._report);
     }
 
     _renderPanel(d, colors) {
         const w = Math.max(4, Math.min(20, this._settings.get_int('bar-width')));
         const showPct = this._settings.get_boolean('show-percent');
         const showBars = this._settings.get_boolean('show-bars');
+        const showPace = !showBars && this._settings.get_boolean('show-pace');
 
         const seg = (tag, pct, valueText, elapsed) => {
+            // Pace mode: without bars there is no pace marker, so the value
+            // carries the pace instead, colored by usage minus elapsed, with
+            // its arrow.
+            const paced = showPace && Number.isFinite(elapsed);
+            const color = paced ? colorForDelta(pct - elapsed, colors) : colorForPct(pct, colors);
+            const text = paced ? `${valueText}${paceGlyph(pct - elapsed)}` : valueText;
             const toks = [`<span foreground="${DIM}">${tag}</span>`];
-            if (showPct)
-                toks.push(`<span foreground="${colorForPct(pct, colors)}">${esc(valueText)}</span>`);
+            if (showPct || !showBars) // never render an empty segment
+                toks.push(`<span foreground="${color}">${esc(text)}</span>`);
             if (showBars)
                 toks.push(barMarkup(pct, w, colors, elapsed));
-            if (!showPct && !showBars) // never render an empty segment
-                toks.push(`<span foreground="${colorForPct(pct, colors)}">${esc(valueText)}</span>`);
             return toks.join(' ');
         };
 
@@ -423,7 +374,23 @@ class AiUsageBarIndicator extends PanelMenu.Button {
         }
 
         const gap = `<span foreground="${DIM}">   </span>`;
-        this._label.clutter_text.set_markup(parts.join(gap) || ' ');
+        this._setPanelMarkup(parts.join(gap));
+    }
+
+    // Every top-bar write goes through here. Empty markup, e.g. both windows
+    // switched off, hides the label; what stays visible is decided below.
+    _setPanelMarkup(markup) {
+        const empty = !markup;
+        // The brand mark is already prepended in _init, so assigning it to
+        // _icon as well would draw the same mark twice. The icon slot is the
+        // stand-in — keeping the indicator from collapsing — only when the
+        // vendor has no mark file, falling back to the generic icon.
+        const standIn = empty && !this._markIcon(this._vendor);
+        if (standIn)
+            this._icon.icon_name = 'application-x-executable-symbolic';
+        this._icon.visible = standIn;
+        this._label.visible = !empty;
+        this._label.clutter_text.set_markup(markup);
     }
 
     // The pools the panel should draw, tagged and in display order. Primary is
@@ -448,67 +415,19 @@ class AiUsageBarIndicator extends PanelMenu.Button {
             .map(name => pools[name]);
     }
 
-    _renderDropdown(d, colors) {
-        // Switching vendors can flip the layout; rebuild once when it does.
-        if (!!d.grouped !== !!this._grouped)
-            this._buildMenu(d.grouped);
-
-        this._planLabel.text = d.plan || 'AI Usage';
-
-        const upd = (key, pct, valueText, reset, visible, elapsed) => {
-            const r = this._rows[key];
-            r.item.visible = visible;
-            if (!visible)
-                return;
-            r.valL.text = valueText;
-            r.barL.clutter_text.set_markup(barMarkup(pct ?? 0, 18, colors, elapsed));
-            if (reset) {
-                r.resetL.text = `↺ resets in ${reset}`;
-                r.resetL.visible = true;
-            } else {
-                r.resetL.visible = false;
-            }
-        };
-
-        // Under a group heading the row is named by its pool, not by the window.
-        this._rows.session.nameL.text = d.session.model || 'Session';
-        this._rows.weekly.nameL.text = d.weekly.model || 'Weekly';
-        upd('session', d.session.pct, `${d.session.pct ?? 0}%`, d.session.reset,
-            d.hasUsageWindows && d.session.pct != null, d.session.elapsed);
-        upd('weekly', d.weekly.pct, `${d.weekly.pct ?? 0}%`, d.weekly.reset,
-            d.hasUsageWindows && d.weekly.pct != null, d.weekly.elapsed);
-        this._rows.sonnet.nameL.text = d.sonnet.label || 'Sonnet only';
-        upd('sonnet', d.sonnet.pct, `${d.sonnet.pct ?? 0}%`, d.sonnet.reset, d.sonnet.pct != null, d.sonnet.elapsed);
-        if (d.extra.model) {
-            // Named quota window (e.g. Antigravity's "Claude & GPT OSS (weekly)").
-            this._rows.extra.nameL.text = d.extra.model;
-            upd('extra', d.extra.pct, `${d.extra.pct}%`, d.extra.reset || '—',
-                d.extra.pct != null, d.extra.elapsed);
-        } else {
-            this._rows.extra.nameL.text = 'Extra Usage';
-            upd('extra', d.extra.pct, `${d.extra.spent} / ${d.extra.limit}`, null,
-                d.extra.pct != null && !!d.extra.spent && !!d.extra.limit, null); // $ budget → no meta
-        }
-    }
-
     _setError(short, detail) {
         this._data = null;
-        this._label.clutter_text.set_markup(`<span foreground="${RED}">⚠ ai</span>`);
-        const msg = detail ? `${short}\n${esc(detail).slice(0, 300)}` : short;
-        this._planLabel.clutter_text.set_markup(`<span foreground="${FG}">${esc(msg)}</span>`);
-        for (const r of Object.values(this._rows))
-            r.item.visible = false;
+        // The top bar stays a compact ⚠; the reason is the menu's first line.
+        this._setPanelMarkup(`<span foreground="${RED}">⚠ ai</span>`);
+        this._panelError = errorLine(short, detail);
+        this._paintReport(this._report);
     }
 
     _openTui() {
         const tui = GLib.find_program_in_path('ai-usagebar-tui') ||
             `${GLib.get_home_dir()}/.cargo/bin/ai-usagebar-tui`;
-        const candidates = [
-            ['kgx', '--', tui],
-            ['gnome-terminal', '--', tui],
-            ['xterm', '-e', tui],
-        ];
-        for (const argv of candidates) {
+        const line = `export PATH="$HOME/.local/bin:$PATH" && ${GLib.shell_quote(tui)}`;
+        for (const argv of terminalCandidates(line)) {
             if (!GLib.find_program_in_path(argv[0]))
                 continue;
             try {
@@ -518,26 +437,17 @@ class AiUsageBarIndicator extends PanelMenu.Button {
                 // try the next terminal
             }
         }
-        Main.notify('AI Usage Bar', 'No terminal found (kgx / gnome-terminal / xterm).');
+        Main.notify('AI Usage Bar', 'No terminal found (ptyxis / kgx / gnome-terminal / xterm).');
     }
 
     destroy() {
+        this._destroyed = true;
         if (this._timer) {
             GLib.source_remove(this._timer);
             this._timer = 0;
         }
-        if (this._refreshTimeoutId) {
-            GLib.source_remove(this._refreshTimeoutId);
-            this._refreshTimeoutId = 0;
-        }
-        if (this._refreshCancellable)
-            this._refreshCancellable.cancel();
-        if (this._refreshProc) {
-            try {
-                this._refreshProc.force_exit();
-            } catch (e) {}
-            this._refreshProc = null;
-        }
+        stopJob(this._panelJob);
+        stopJob(this._reportJob);
         for (const id of this._viewIds ?? [])
             this._settings.disconnect(id);
         for (const id of this._sourceIds ?? [])
@@ -553,34 +463,68 @@ class AiUsageBarIndicator extends PanelMenu.Button {
 export default class AiUsageBarExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
+        this._indicators = [];
+        this._widget = null;
         this._place();
+        this._syncWidget();
         this._placeIds = [
             this._settings.connect('changed::panel-box', () => this._place()),
             this._settings.connect('changed::panel-index', () => this._place()),
+            this._settings.connect('changed::vendor', () => this._place()),
+            this._settings.connect('changed::show-desktop-widget', () => this._syncWidget()),
         ];
     }
 
+    // `vendor` takes a comma-separated list ("anthropic,openai"): one
+    // indicator per provider, side by side in the order given. An empty list
+    // (every vendor switch off in prefs) means NO indicator — the panel must
+    // agree with prefs rather than silently defaulting to one provider.
+    _vendors() {
+        const list = this._settings.get_string('vendor').split(',')
+            .map(v => v.trim()).filter(Boolean);
+        return [...new Set(list)];
+    }
+
     _place() {
-        const existing = Main.panel.statusArea[ROLE];
-        if (existing) {
-            existing.destroy();
-            delete Main.panel.statusArea[ROLE];
-        }
-        this._indicator = new Indicator(this._settings, () => this.openPreferences());
+        this._clear();
         const box = this._settings.get_string('panel-box') || 'right';
         const index = Math.max(0, this._settings.get_int('panel-index'));
-        Main.panel.addToStatusArea(ROLE, this._indicator, index, box);
+        this._vendors().forEach((vendor, i) => {
+            const indicator = new Indicator(this._settings, () => this.openPreferences(),
+                this.dir.get_child('icons'), vendor);
+            Main.panel.addToStatusArea(`${ROLE}:${vendor}`, indicator, index + i, box);
+            this._indicators.push({role: `${ROLE}:${vendor}`, indicator});
+        });
+    }
+
+    // The desktop widget is independent of the top bar: it also works with
+    // every top-bar provider switched off.
+    _syncWidget() {
+        const wanted = this._settings.get_boolean('show-desktop-widget');
+        if (wanted && !this._widget) {
+            this._widget = new DesktopWidget(this._settings, () => this.openPreferences(),
+                this.dir.get_child('icons'));
+        } else if (!wanted && this._widget) {
+            this._widget.destroy();
+            this._widget = null;
+        }
+    }
+
+    _clear() {
+        for (const {role, indicator} of this._indicators) {
+            indicator.destroy();
+            delete Main.panel.statusArea[role];
+        }
+        this._indicators = [];
     }
 
     disable() {
         for (const id of this._placeIds ?? [])
             this._settings.disconnect(id);
         this._placeIds = null;
-        if (this._indicator) {
-            this._indicator.destroy();
-            this._indicator = null;
-        }
-        delete Main.panel.statusArea[ROLE];
+        this._clear();
+        this._widget?.destroy();
+        this._widget = null;
         this._settings = null;
     }
 }

@@ -35,6 +35,22 @@ pub struct Probes<'a> {
     /// which is why it is injected and asked only once Claude's credential
     /// file has already been ruled out.
     pub keychain_has_claude: &'a dyn Fn() -> bool,
+    /// Whether the macOS login Keychain holds Claude Code's OAuth blob for a
+    /// specific account's `CLAUDE_CONFIG_DIR`. Always `false` off macOS;
+    /// consulted only once the account's credentials file is ruled out.
+    pub keychain_has_claude_for: &'a dyn Fn(&Path) -> bool,
+    /// Whether one of Command Code's auth files holds a live credential. Its
+    /// search list includes pi's shared keystore, which exists whenever the
+    /// user signed pi into any provider, so existence alone cannot mean
+    /// "signed in" the way the provider-owned files above can.
+    pub commandcode_signed_in: &'a dyn Fn(&[PathBuf]) -> bool,
+    /// Whether an OpenCode Go store holds a usable key or access token.
+    /// Existence alone cannot mean "signed in": legacy JSON holds multiple
+    /// providers, and the v2 database can contain inactive or expired logins.
+    /// The shared reader selects the `opencode` entry or active database row.
+    pub opencode_go_signed_in: &'a dyn Fn(&[PathBuf]) -> bool,
+    /// Whether one of Cline's auth files holds a live credential.
+    pub cline_signed_in: &'a dyn Fn(&[PathBuf]) -> bool,
 }
 
 /// One provider's row in the catalog.
@@ -70,6 +86,26 @@ pub fn statuses(cfg: &Config) -> Vec<VendorStatus> {
         env_set: &|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()),
         exists: &|path| path.exists(),
         keychain_has_claude: &keychain_has_claude,
+        // Status only: an unreadable Keychain reads as "not configured" here;
+        // the fetch itself reports the Keychain error.
+        keychain_has_claude_for: &|dir| {
+            crate::anthropic::creds::keychain_has_claude_for(dir).unwrap_or(false)
+        },
+        commandcode_signed_in: &|paths| {
+            paths
+                .iter()
+                .any(|path| crate::commandcode::creds::read_from(path).is_some())
+        },
+        opencode_go_signed_in: &|paths| {
+            paths
+                .iter()
+                .any(|path| crate::opencode_go::creds::read_key_from(path).is_some())
+        },
+        cline_signed_in: &|paths| {
+            paths
+                .iter()
+                .any(|path| crate::cline::creds::read_from(path).is_some())
+        },
     };
     statuses_with(cfg, &probes)
 }
@@ -104,6 +140,15 @@ pub fn statuses_with(cfg: &Config, probes: &Probes) -> Vec<VendorStatus> {
 /// included, where it is the headless override — and then by an inline
 /// `api_key`, and only then by its own login artifact.
 fn credential_present(cfg: &Config, id: VendorId, probes: &Probes) -> bool {
+    if id == VendorId::Fireworks
+        && cfg
+            .fireworks
+            .account_id
+            .as_deref()
+            .is_none_or(|account| crate::fireworks::validate_account_id(account).is_err())
+    {
+        return false;
+    }
     let env = cfg.api_key_env_for(id);
     if !env.is_empty() && (probes.env_set)(env) {
         return true;
@@ -111,22 +156,80 @@ fn credential_present(cfg: &Config, id: VendorId, probes: &Probes) -> bool {
     if cfg.inline_api_key(id).is_some() {
         return true;
     }
+    if cfg.api_key_accounts(id).is_some_and(|accounts| {
+        accounts.iter().any(|account| {
+            account
+                .api_key_env
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .is_some_and(|name| (probes.env_set)(name))
+                || account.api_key.as_deref().is_some_and(|k| !k.is_empty())
+        })
+    }) {
+        return true;
+    }
+    // On macOS a declared `[keychain]` entry counts as a credential. The item
+    // is deliberately left unread here, because a read spawns `security` and
+    // this runs at every frontend start. If the item is missing, the Keychain
+    // is locked or access is denied, the fetch reports an error that names
+    // the service. Off macOS the entry is never read, so it does not count.
+    if crate::keychain::SUPPORTED
+        && (cfg.keychain_entry(id, None).is_some()
+            || cfg.api_key_accounts(id).is_some_and(|accounts| {
+                accounts
+                    .iter()
+                    .any(|account| cfg.keychain_entry(id, Some(&account.label)).is_some())
+            }))
+    {
+        return true;
+    }
     match id {
         // A Keychain-only login is what Claude Code leaves on macOS when no
         // `.credentials.json` was written, so the file alone would report a
         // signed-in user as unconfigured.
         VendorId::Anthropic => {
-            any_exists(probes, [crate::anthropic::creds::default_path()])
-                || (probes.keychain_has_claude)()
+            let default_or_explicit = any_exists(probes, [anthropic_credentials_path(cfg)]);
+            let keychain =
+                cfg.anthropic.credentials_path.is_none() && (probes.keychain_has_claude)();
+            default_or_explicit
+                || keychain
+                || cfg.anthropic.all_accounts().iter().any(|account| {
+                    (probes.exists)(&account.credentials_path)
+                        || (probes.keychain_has_claude_for)(&account.config_dir())
+                })
         }
-        VendorId::Openai => any_exists(probes, [crate::openai::creds::default_path()]),
+        VendorId::Openai => {
+            any_exists(probes, [cfg.openai.resolve_auth_path(None)])
+                || cfg
+                    .openai
+                    .accounts
+                    .iter()
+                    .any(|account| (probes.exists)(&account.codex_auth_path))
+        }
         VendorId::Copilot => {
             any_exists(probes, [crate::copilot::credentials::default_hosts_path()])
         }
-        VendorId::CommandCode => match crate::commandcode::creds::default_paths() {
-            Ok(paths) => paths.iter().any(|path| (probes.exists)(path)),
-            Err(_) => false,
-        },
+        VendorId::CommandCode => {
+            match crate::commandcode::creds::effective_paths(cfg.commandcode.auth_paths.as_deref())
+            {
+                Ok(paths) => (probes.commandcode_signed_in)(&paths),
+                Err(_) => false,
+            }
+        }
+        VendorId::Cline => {
+            let paths = match cfg.cline.auth_paths.as_deref() {
+                Some(paths) if !paths.is_empty() => paths.to_vec(),
+                _ => crate::cline::creds::default_paths().unwrap_or_default(),
+            };
+            (probes.cline_signed_in)(&paths)
+        }
+        VendorId::OpenCodeGo => {
+            match crate::opencode_go::creds::effective_paths(cfg.opencode_go.auth_paths.as_deref())
+            {
+                Ok(paths) => (probes.opencode_go_signed_in)(&paths),
+                Err(_) => false,
+            }
+        }
         VendorId::NousResearch => {
             (probes.exists)(&crate::nous::credentials::default_credentials_path())
         }
@@ -157,6 +260,22 @@ fn credential_present(cfg: &Config, id: VendorId, probes: &Probes) -> bool {
         // SuperGrok rides the Grok Build CLI's own login; its executable is the
         // only local artifact, and config pins the trusted path.
         VendorId::Supergrok => (probes.exists)(&cfg.supergrok.grok_binary),
+        // The Grok Bot desktop app's own credential file is the login.
+        VendorId::Grokbot => any_exists(probes, [crate::grokbot::secrets_path(&cfg.grokbot)]),
+        // The `bl` CLI's own console-login file is the login.
+        VendorId::ModelStudio => {
+            any_exists(probes, [crate::modelstudio::config_path(&cfg.modelstudio)])
+        }
+        VendorId::Devin => {
+            any_exists(probes, [crate::devin::credentials_path(&cfg.devin)])
+                || cfg
+                    .devin
+                    .accounts
+                    .iter()
+                    .any(|a| (probes.exists)(&a.credentials_path))
+        }
+        VendorId::Droid => any_exists(probes, [crate::droid::keyring_path()]),
+        VendorId::MuseCode => any_exists(probes, [crate::muse::creds::path(&cfg.muse)]),
         // Nothing to check: handled by `needs_credential`, never reached.
         VendorId::Antigravity => true,
         // Key-only providers: the environment and inline checks above are the
@@ -165,22 +284,39 @@ fn credential_present(cfg: &Config, id: VendorId, probes: &Probes) -> bool {
         | VendorId::Zai
         | VendorId::Openrouter
         | VendorId::Deepseek
+        | VendorId::Deepinfra
         | VendorId::Kilo
         | VendorId::Novita
+        | VendorId::Synthetic
+        | VendorId::DeepRelay
         | VendorId::Moonshot
         | VendorId::Grok
         | VendorId::Minimax
-        | VendorId::OpenCodeGo
         | VendorId::Ollama
+        | VendorId::OrcaRouter
+        | VendorId::Lyceum
+        | VendorId::ExperientialLabs
+        | VendorId::MartLlm
+        | VendorId::Fireworks
+        | VendorId::Mistral
         | VendorId::Venice => false,
+    }
+}
+
+fn anthropic_credentials_path(cfg: &Config) -> crate::error::Result<PathBuf> {
+    match &cfg.anthropic.credentials_path {
+        Some(path) => Ok(path.clone()),
+        None => crate::anthropic::creds::default_path(),
     }
 }
 
 fn kimi_credentials_path(cfg: &Config) -> crate::error::Result<PathBuf> {
     match &cfg.kimi.credentials_path {
         Some(path) => Ok(path.clone()),
+        // The kimi-code home (`~/.kimi-code`), not the user's: the CLI keeps
+        // its login under its own directory.
         None => Ok(crate::kimi::oauth::credentials_path_in(
-            &crate::cache::home_dir()?,
+            &crate::kimi::oauth::default_home()?,
         )),
     }
 }
@@ -203,6 +339,13 @@ fn keychain_has_claude() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn keychain_has_claude() -> bool {
     false
+}
+
+/// `vendors --json`: the catalog as one JSON document.
+pub fn collect_json() -> Result<String, String> {
+    let cfg = Config::load().map_err(|error| error.user_message())?;
+    serde_json::to_string(&serde_json::json!({"vendors": statuses(&cfg)}))
+        .map_err(|error| error.to_string())
 }
 
 /// `vendors --json`: the catalog as one JSON document.
@@ -245,16 +388,35 @@ mod tests {
 
     /// Every probe answers "no", so a row is configured only because config
     /// says so. Nothing here reads a real `$HOME`, variable or Keychain.
-    fn probes<'a>(env: &'a dyn Fn(&str) -> bool, exists: &'a dyn Fn(&Path) -> bool) -> Probes<'a> {
+    fn probes<'a>(
+        env: &'a dyn Fn(&str) -> bool,
+        exists: &'a dyn Fn(&Path) -> bool,
+        commandcode_signed_in: &'a dyn Fn(&[PathBuf]) -> bool,
+    ) -> Probes<'a> {
+        probes_full(env, exists, commandcode_signed_in, &|_| false)
+    }
+
+    /// [`probes`] with the OpenCode Go file probe supplied, for the tests
+    /// that exercise the CLI credential path.
+    fn probes_full<'a>(
+        env: &'a dyn Fn(&str) -> bool,
+        exists: &'a dyn Fn(&Path) -> bool,
+        commandcode_signed_in: &'a dyn Fn(&[PathBuf]) -> bool,
+        opencode_go_signed_in: &'a dyn Fn(&[PathBuf]) -> bool,
+    ) -> Probes<'a> {
         Probes {
             env_set: env,
             exists,
             keychain_has_claude: &|| false,
+            keychain_has_claude_for: &|_| false,
+            commandcode_signed_in,
+            opencode_go_signed_in,
+            cline_signed_in: &|_| false,
         }
     }
 
     fn bare<'a>() -> Probes<'a> {
-        probes(&|_| false, &|_| false)
+        probes(&|_| false, &|_| false, &|_| false)
     }
 
     fn row(rows: &[VendorStatus], id: &str) -> VendorStatus {
@@ -280,7 +442,7 @@ mod tests {
     fn a_key_vendor_is_configured_by_its_environment_variable() {
         let cfg = Config::default();
         let set = |name: &str| name == "ZAI_API_KEY";
-        let rows = statuses_with(&cfg, &probes(&set, &|_| false));
+        let rows = statuses_with(&cfg, &probes(&set, &|_| false, &|_| false));
         assert!(row(&rows, "zai").configured);
         assert!(!row(&rows, "deepseek").configured);
     }
@@ -290,7 +452,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.zai.api_key_env = "WORK_ZAI_KEY".to_string();
         let set = |name: &str| name == "WORK_ZAI_KEY";
-        let rows = statuses_with(&cfg, &probes(&set, &|_| false));
+        let rows = statuses_with(&cfg, &probes(&set, &|_| false, &|_| false));
         let zai = row(&rows, "zai");
         assert_eq!(
             zai.env, "WORK_ZAI_KEY",
@@ -300,8 +462,29 @@ mod tests {
 
         // The default name must no longer count once overridden.
         let stale = |name: &str| name == "ZAI_API_KEY";
-        let rows = statuses_with(&cfg, &probes(&stale, &|_| false));
+        let rows = statuses_with(&cfg, &probes(&stale, &|_| false, &|_| false));
         assert!(!row(&rows, "zai").configured);
+    }
+
+    /// Cline's section carries the same `api_key_env` field, but the shared
+    /// resolver answered its fixed default, so a key held under another name
+    /// configured the fetch while this row kept asking for `CLINE_API_KEY`.
+    #[test]
+    fn a_cline_api_key_env_override_is_the_variable_both_reported_and_read() {
+        let mut cfg = Config::default();
+        cfg.cline.api_key_env = "WORK_CLINE_KEY".to_string();
+        let set = |name: &str| name == "WORK_CLINE_KEY";
+        let rows = statuses_with(&cfg, &probes(&set, &|_| false, &|_| false));
+        let cline = row(&rows, "cline");
+        assert_eq!(
+            cline.env, "WORK_CLINE_KEY",
+            "the row names the effective variable"
+        );
+        assert!(cline.configured, "and is satisfied by it, not the CLI");
+
+        let stale = |name: &str| name == "CLINE_API_KEY";
+        let rows = statuses_with(&cfg, &probes(&stale, &|_| false, &|_| false));
+        assert!(!row(&rows, "cline").configured);
     }
 
     #[test]
@@ -317,6 +500,37 @@ mod tests {
         let mut cfg = Config::default();
         cfg.zai.api_key = Some(String::new());
         let rows = statuses_with(&cfg, &bare());
+        assert!(!row(&rows, "zai").configured);
+    }
+
+    #[test]
+    fn a_named_api_key_account_counts_as_configured() {
+        let mut cfg = Config::default();
+        cfg.openrouter.accounts.push(crate::config::ApiKeyAccount {
+            label: "work".into(),
+            api_key_env: None,
+            api_key: Some("sk-named".into()),
+            management_api_key_env: None,
+            monthly_limit: None,
+        });
+        let rows = statuses_with(&cfg, &bare());
+        assert!(row(&rows, "openrouter").configured);
+        assert!(!row(&rows, "deepseek").configured);
+    }
+
+    #[test]
+    fn a_named_api_key_account_with_env_counts_as_configured() {
+        let mut cfg = Config::default();
+        cfg.deepseek.accounts.push(crate::config::ApiKeyAccount {
+            label: "work".into(),
+            api_key_env: Some("DEEPSEEK_WORK_API_KEY".into()),
+            api_key: None,
+            management_api_key_env: None,
+            monthly_limit: None,
+        });
+        let set = |name: &str| name == "DEEPSEEK_WORK_API_KEY";
+        let rows = statuses_with(&cfg, &probes(&set, &|_| false, &|_| false));
+        assert!(row(&rows, "deepseek").configured);
         assert!(!row(&rows, "zai").configured);
     }
 
@@ -343,8 +557,70 @@ mod tests {
             env_set: &|_| false,
             exists: &|_| false,
             keychain_has_claude: &|| true,
+            keychain_has_claude_for: &|_| false,
+            commandcode_signed_in: &|_| false,
+            opencode_go_signed_in: &|_| false,
+            cline_signed_in: &|_| false,
         };
         assert!(row(&statuses_with(&cfg, &with_keychain), "anthropic").configured);
+        assert!(!row(&statuses_with(&cfg, &bare()), "anthropic").configured);
+    }
+
+    #[test]
+    fn an_anthropic_credentials_path_override_counts_as_configured() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/custom/anthropic/.credentials.json");
+        cfg.anthropic.credentials_path = Some(custom.clone());
+        let exists = |path: &Path| path == custom;
+        let rows = statuses_with(&cfg, &probes(&|_| false, &exists, &|_| false));
+        assert!(row(&rows, "anthropic").configured);
+    }
+
+    #[test]
+    fn the_kimi_code_cli_login_counts_under_its_own_home() {
+        // `kimi login` writes `~/.kimi-code/credentials/kimi-code.json`; the
+        // row read `~/credentials/…`, so a signed-in CLI still asked for a
+        // sign-in. Only the path's tail is pinned: the probe touches no disk.
+        let exists = |path: &Path| path.ends_with(".kimi-code/credentials/kimi-code.json");
+        let rows = statuses_with(&Config::default(), &probes(&|_| false, &exists, &|_| false));
+        assert!(row(&rows, "kimi").configured);
+    }
+
+    #[test]
+    fn an_anthropic_named_account_counts_as_configured() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/accounts/work/.credentials.json");
+        cfg.anthropic
+            .accounts
+            .push(crate::config::AnthropicAccount {
+                label: "work".into(),
+                credentials_path: custom.clone(),
+            });
+        let exists = |path: &Path| path == custom;
+        let rows = statuses_with(&cfg, &probes(&|_| false, &exists, &|_| false));
+        assert!(row(&rows, "anthropic").configured);
+    }
+
+    #[test]
+    fn a_keychain_only_anthropic_named_account_counts_as_configured() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/accounts/work/.credentials.json");
+        cfg.anthropic
+            .accounts
+            .push(crate::config::AnthropicAccount {
+                label: "work".into(),
+                credentials_path: custom,
+            });
+        let with_named_keychain = Probes {
+            env_set: &|_| false,
+            exists: &|_| false,
+            keychain_has_claude: &|| false,
+            keychain_has_claude_for: &|dir| dir == Path::new("/accounts/work"),
+            commandcode_signed_in: &|_| false,
+            opencode_go_signed_in: &|_| false,
+            cline_signed_in: &|_| false,
+        };
+        assert!(row(&statuses_with(&cfg, &with_named_keychain), "anthropic").configured);
         assert!(!row(&statuses_with(&cfg, &bare()), "anthropic").configured);
     }
 
@@ -357,6 +633,76 @@ mod tests {
         assert_eq!(codex.login, "codex login");
     }
 
+    #[test]
+    fn opencode_go_cli_auth_file_counts_as_configured() {
+        let mut cfg = Config::default();
+        cfg.opencode_go
+            .auth_paths
+            .replace(vec![PathBuf::from("/custom/opencode/auth.json")]);
+        let signed_in = |paths: &[PathBuf]| {
+            paths
+                .iter()
+                .any(|path| path.ends_with("opencode/auth.json"))
+        };
+        let rows = statuses_with(
+            &cfg,
+            &probes_full(&|_| false, &|_| false, &|_| false, &signed_in),
+        );
+        assert!(row(&rows, "opencode-go").configured);
+        assert!(!row(&statuses_with(&cfg, &bare()), "opencode-go").configured);
+    }
+
+    #[test]
+    fn devin_catalog_row_uses_only_its_configured_local_credential_file() {
+        let mut cfg = Config::default();
+        let path = PathBuf::from("/fixture/devin/credentials.toml");
+        cfg.devin.credentials_path = Some(path.clone());
+        let exists = |candidate: &Path| candidate == path;
+        let rows = statuses_with(&cfg, &probes(&|_| false, &exists, &|_| false));
+        let devin = row(&rows, "devin");
+        assert_eq!(devin.kind, AuthKind::Local);
+        assert!(devin.needs_credential);
+        assert!(devin.configured);
+        assert_eq!(devin.env, "");
+        assert_eq!(devin.login, "");
+    }
+
+    #[test]
+    fn an_openai_codex_auth_path_override_counts_as_configured() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/custom/openai/auth.json");
+        cfg.openai.codex_auth_path = Some(custom.clone());
+        let exists = |path: &Path| path == custom;
+        let rows = statuses_with(&cfg, &probes(&|_| false, &exists, &|_| false));
+        assert!(row(&rows, "openai").configured);
+    }
+
+    #[test]
+    fn an_openai_named_account_counts_as_configured() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/accounts/work/auth.json");
+        cfg.openai.accounts.push(crate::config::OpenAiAccount {
+            label: "work".into(),
+            codex_auth_path: custom.clone(),
+        });
+        let exists = |path: &Path| path == custom;
+        let rows = statuses_with(&cfg, &probes(&|_| false, &exists, &|_| false));
+        assert!(row(&rows, "openai").configured);
+    }
+
+    #[test]
+    fn a_devin_named_account_counts_as_configured() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/accounts/work/devin-credentials.toml");
+        cfg.devin.accounts.push(crate::config::DevinAccount {
+            label: "work".into(),
+            credentials_path: custom.clone(),
+        });
+        let exists = |path: &Path| path == custom;
+        let rows = statuses_with(&cfg, &probes(&|_| false, &exists, &|_| false));
+        assert!(row(&rows, "devin").configured);
+    }
+
     /// A provider is only ever fetched when config has it on, and `enabled` is
     /// the one fact `usage --json` cannot report for the rows it omits.
     #[test]
@@ -364,9 +710,77 @@ mod tests {
         let mut cfg = Config::default();
         cfg.zai.enabled = false;
         let set = |name: &str| name == "ZAI_API_KEY";
-        let zai = row(&statuses_with(&cfg, &probes(&set, &|_| false)), "zai");
+        let zai = row(
+            &statuses_with(&cfg, &probes(&set, &|_| false, &|_| false)),
+            "zai",
+        );
         assert!(!zai.enabled, "switched off in config");
         assert!(zai.configured, "but its key is still there");
+    }
+
+    /// Command Code's search list includes pi's shared keystore, which exists
+    /// whenever the user signed pi into any provider. Existence of that file is
+    /// not a Command Code login — only a live credential inside it is, the same
+    /// answer the fetch's own resolver gives.
+    #[test]
+    fn a_shared_harness_keystore_is_not_a_commandcode_login() {
+        let mut cfg = Config::default();
+        cfg.commandcode.auth_paths = Some(vec![PathBuf::from("/home/x/.pi/agent/auth.json")]);
+
+        let keystore_only = statuses_with(&cfg, &probes(&|_| false, &|_| true, &|_| false));
+        assert!(
+            !row(&keystore_only, "commandcode").configured,
+            "a pi login for another provider is not a Command Code login"
+        );
+
+        let signed_in = statuses_with(&cfg, &probes(&|_| false, &|_| true, &|_| true));
+        assert!(row(&signed_in, "commandcode").configured);
+    }
+
+    /// A custom `auth_paths` install is configured by its own files, not by the
+    /// platform defaults.
+    #[test]
+    fn commandcode_configuration_follows_the_configured_auth_paths() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/opt/commandcode/auth.json");
+        cfg.commandcode.auth_paths = Some(vec![custom.clone()]);
+
+        let rows = statuses_with(
+            &cfg,
+            &probes(&|_| false, &|_| false, &|paths| paths == [custom.clone()]),
+        );
+        assert!(row(&rows, "commandcode").configured);
+    }
+
+    /// Cline's credential file path is checked via the injected probe so
+    /// catalog status never hits the disk or $HOME during tests.
+    #[test]
+    fn cline_cli_auth_file_counts_as_configured() {
+        let mut cfg = Config::default();
+        let custom = PathBuf::from("/opt/cline/auth.json");
+        cfg.cline.auth_paths = Some(vec![custom.clone()]);
+
+        let signed_in = Probes {
+            env_set: &|_| false,
+            exists: &|_| false,
+            keychain_has_claude: &|| false,
+            keychain_has_claude_for: &|_| false,
+            commandcode_signed_in: &|_| false,
+            opencode_go_signed_in: &|_| false,
+            cline_signed_in: &|paths| paths == [custom.clone()],
+        };
+        assert!(row(&statuses_with(&cfg, &signed_in), "cline").configured);
+        assert!(!row(&statuses_with(&cfg, &bare()), "cline").configured);
+    }
+
+    /// Mistral is key-only: only an env var or inline key counts as
+    /// configured, never a credential store it did not own.
+    #[test]
+    fn mistral_is_configured_only_by_an_explicit_key() {
+        let mut cfg = Config::default();
+        assert!(!row(&statuses_with(&cfg, &bare()), "mistral").configured);
+        cfg.mistral.api_key = Some("mst-test".into());
+        assert!(row(&statuses_with(&cfg, &bare()), "mistral").configured);
     }
 
     /// Auth metadata has to be usable, not merely present: a key provider that

@@ -4,12 +4,15 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::Utc;
+use ratatui::layout::Rect;
 use reqwest::Client;
 
 use crate::cache::DEFAULT_TTL;
-use crate::config::{Config, CustomProviderConfig};
+use crate::config::{Config, CustomProviderConfig, RuntimeConfig, RuntimePreferences};
 use crate::error::{AppError, Result};
+use crate::outcome::fetch_api_keyed;
 use crate::theme::Theme;
+use crate::tui::settings::SettingsRow;
 use crate::vendor::{VendorId, VendorOutcome};
 
 /// What we display per vendor — raw snapshot + fetch metadata for native
@@ -40,6 +43,12 @@ pub struct ReadyTab {
     /// timestamp stays stable across redraws instead of drifting with the
     /// passing wall clock.
     pub fetched_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Bar-number settings this vendor was configured with — the tank size a
+    /// prepaid balance is metered against, and which of the two numbers goes on
+    /// the bar. Resolved from config at fetch time rather than stored in the
+    /// snapshot, so editing config.toml takes effect on the next redraw instead
+    /// of waiting for the cache to expire.
+    pub display: crate::balance::DisplayPrefs,
 }
 
 /// Where a tab's usage comes from: a built-in vendor, or a user-declared
@@ -131,7 +140,7 @@ impl TabId {
                 name: spec.name.clone(),
                 short_name: spec.short_name.clone(),
             },
-            account: None,
+            account: spec.account.clone(),
             desktop: false,
         }
     }
@@ -148,21 +157,77 @@ impl TabId {
 
 /// Expand enabled vendors into the tab list. Claude, OpenRouter, and Codex
 /// (OpenAI) yield their default account followed by configured named accounts;
-/// every other vendor is a single tab. With no extra accounts the result equals
-/// `config.enabled_vendors()`, preserving the historical tab set and order.
+/// every other vendor is a single tab. With no extra accounts and
+/// `overview_vendors` unset, the result equals `config.enabled_vendors()` in
+/// canonical order. When the list is set, listed vendors lead and unlisted
+/// enabled vendors follow in that same canonical order. Accounts named in
+/// `[ui] hidden_accounts` are left out.
 ///
 /// Config-only and pure — no Desktop profiles. Production uses
 /// [`tabs_with_desktop`]; this stays for the hermetic unit tests and any caller
 /// that only wants configured accounts.
 pub fn tabs_from_config(config: &Config) -> Vec<TabId> {
-    build_tabs(config, &[])
+    without_hidden_accounts(config, all_tabs_from_config(config))
 }
 
 /// The production aggregate-view tab list: configured accounts plus every saved
-/// Claude Desktop profile that has usable credentials. Desktop discovery is
-/// best-effort and macOS-only; anywhere else this equals [`tabs_from_config`].
+/// Claude Desktop profile that has usable credentials, minus the accounts named
+/// in `[ui] hidden_accounts`. Desktop discovery is best-effort and macOS-only;
+/// anywhere else this equals [`tabs_from_config`].
 pub fn tabs_with_desktop(config: &Config) -> Vec<TabId> {
+    without_hidden_accounts(config, all_tabs_with_desktop(config))
+}
+
+/// [`tabs_from_config`] before `[ui] hidden_accounts` is applied. The Settings
+/// overlay lists accounts from this, so one that is off can be turned on again.
+pub fn all_tabs_from_config(config: &Config) -> Vec<TabId> {
+    build_tabs(config, &[])
+}
+
+/// [`tabs_with_desktop`] before `[ui] hidden_accounts` is applied. Callers use
+/// it to tell "nothing is enabled" from "everything enabled is hidden", and
+/// the report starts from it because a status-line session gets its id only
+/// after this list is expanded.
+pub fn all_tabs_with_desktop(config: &Config) -> Vec<TabId> {
     build_tabs(config, &desktop_profile_labels(config))
+}
+
+/// Drop the tabs `[ui] hidden_accounts` names. Applied to the finished list,
+/// after the default-account rules in [`build_tabs`], so hiding every named
+/// account does not bring back a default one that `show_default_account =
+/// false` suppressed: a provider whose accounts are all hidden has no tab.
+fn without_hidden_accounts(config: &Config, tabs: Vec<TabId>) -> Vec<TabId> {
+    if config.ui.hidden_accounts.is_empty() {
+        return tabs;
+    }
+    tabs.into_iter()
+        .filter(|tab| {
+            !config
+                .ui
+                .is_account_hidden(&crate::report::tab_report_id(config, tab))
+        })
+        .collect()
+}
+
+/// Enabled vendors in `[ui] overview_vendors` order. Unlisted vendors keep
+/// the canonical order and follow the listed ones. Unset means canonical.
+fn vendors_for_tabs(config: &Config) -> Vec<VendorId> {
+    let enabled = config.enabled_vendors();
+    let Some(wanted) = config.ui.overview_vendors.as_ref() else {
+        return enabled;
+    };
+    let mut ordered = Vec::with_capacity(enabled.len());
+    for vendor in wanted {
+        if enabled.contains(vendor) && !ordered.contains(vendor) {
+            ordered.push(*vendor);
+        }
+    }
+    for vendor in enabled {
+        if !ordered.contains(&vendor) {
+            ordered.push(vendor);
+        }
+    }
+    ordered
 }
 
 /// Core expansion, parameterized on the Desktop account labels so it stays pure
@@ -177,10 +242,10 @@ pub fn tabs_with_desktop(config: &Config) -> Vec<TabId> {
 /// authenticates but reports another account's (often zero) usage, which no
 /// credential-health check can catch. The app-maintained Desktop token is the
 /// one source that avoids both the rotation war and that silent misattribution.
-fn build_tabs(config: &Config, desktop_labels: &[String]) -> Vec<TabId> {
+pub(crate) fn build_tabs(config: &Config, desktop_labels: &[String]) -> Vec<TabId> {
     let desktop_set: HashSet<&str> = desktop_labels.iter().map(String::as_str).collect();
     let mut tabs = Vec::new();
-    for vendor in config.enabled_vendors() {
+    for vendor in vendors_for_tabs(config) {
         if vendor == VendorId::Anthropic {
             let accounts: Vec<_> = config
                 .anthropic
@@ -202,16 +267,32 @@ fn build_tabs(config: &Config, desktop_labels: &[String]) -> Vec<TabId> {
             for label in desktop_labels {
                 tabs.push(TabId::desktop_account(label.clone()));
             }
-        } else if vendor == VendorId::Openrouter {
-            if config.openrouter.show_default_account || config.openrouter.accounts.is_empty() {
+        } else if let Some(accounts) = config.api_key_accounts(vendor) {
+            if config.show_default_api_key_account(vendor) || accounts.is_empty() {
                 tabs.push(TabId::vendor(vendor));
             }
-            for account in &config.openrouter.accounts {
+            for account in accounts {
                 tabs.push(TabId::account_for(vendor, account.label.clone()));
             }
         } else if vendor == VendorId::Openai {
-            tabs.push(TabId::vendor(vendor));
+            if config.openai.show_default_account || config.openai.accounts.is_empty() {
+                tabs.push(TabId::vendor(vendor));
+            }
             for account in &config.openai.accounts {
+                tabs.push(TabId::account_for(vendor, account.label.clone()));
+            }
+        } else if vendor == VendorId::Copilot {
+            if config.copilot.show_default_account || config.copilot.accounts.is_empty() {
+                tabs.push(TabId::vendor(vendor));
+            }
+            for account in &config.copilot.accounts {
+                tabs.push(TabId::account_for(vendor, account.label.clone()));
+            }
+        } else if vendor == VendorId::Devin {
+            if config.devin.show_default_account || config.devin.accounts.is_empty() {
+                tabs.push(TabId::vendor(vendor));
+            }
+            for account in &config.devin.accounts {
                 tabs.push(TabId::account_for(vendor, account.label.clone()));
             }
         } else {
@@ -229,7 +310,7 @@ fn build_tabs(config: &Config, desktop_labels: &[String]) -> Vec<TabId> {
 /// (elsewhere there is no Desktop app); best-effort, so an unreadable profile
 /// store just yields none rather than failing the whole tab list.
 #[cfg(target_os = "macos")]
-fn desktop_profile_labels(config: &Config) -> Vec<String> {
+pub(crate) fn desktop_profile_labels(config: &Config) -> Vec<String> {
     let Ok(paths) = crate::claude_desktop::Paths::resolve(&config.anthropic) else {
         return Vec::new();
     };
@@ -244,8 +325,39 @@ fn desktop_profile_labels(config: &Config) -> Vec<String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn desktop_profile_labels(_config: &Config) -> Vec<String> {
+pub(crate) fn desktop_profile_labels(_config: &Config) -> Vec<String> {
     Vec::new()
+}
+
+/// Mouse hit-test surface recorded by the last draw and consumed by the event
+/// loop. Draw is the single source of truth for where things are on screen, so
+/// the render pass records the interactive rects here instead of the input
+/// handler re-deriving layout.
+#[derive(Debug, Default, Clone)]
+pub struct HitTargets {
+    /// Vendor navigation entries: Overview first, then each tab by index.
+    pub nav_entries: Vec<(NavTarget, Rect)>,
+    /// Footer actions with a mouse-accessible keyboard equivalent.
+    pub footer_actions: Vec<(FooterAction, Rect)>,
+    /// Settings overlay interactive rows: the primary selector, key fields,
+    /// and save row.
+    pub settings_rows: Vec<(SettingsRow, Rect)>,
+}
+
+/// What a click in the vendor navigation selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavTarget {
+    Overview,
+    Tab(usize),
+}
+
+/// What a click in the footer invokes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FooterAction {
+    Refresh,
+    RefreshAll,
+    Settings,
+    Quit,
 }
 
 #[derive(Debug)]
@@ -253,6 +365,9 @@ pub struct App {
     pub tabs_meta: Vec<TabId>,
     pub active: usize,
     pub tabs: Vec<TabState>,
+    /// Each tab's provider incident, parallel to `tabs`; `None` when the
+    /// status page reports none or could not be reached.
+    pub incidents: Vec<Option<crate::incident::IncidentBanner>>,
     /// Tab identities with a request currently in flight. Kept separate from
     /// `tabs` so a successful snapshot remains visible while it is refreshed.
     refreshing_tabs: HashSet<TabId>,
@@ -279,19 +394,24 @@ pub struct App {
     pub context: Option<crate::tui::context::ContextState>,
     /// Presentation style for the vendor navigation box (`[ui] vendor_box`).
     pub vendor_box: crate::config::VendorBoxStyle,
+    /// `[anthropic] default_label`: shown in place of the unnamed Claude
+    /// account's name. Display only; never used to select credentials or cache.
+    pub anthropic_default_label: Option<String>,
+    /// Interactive rects from the most recent draw, for mouse hit-testing.
+    pub hit: std::rc::Rc<std::cell::RefCell<HitTargets>>,
 }
 
 impl App {
     pub fn new(tabs_meta: Vec<TabId>) -> Self {
         // Production: resolve the palette from the environment (Omarchy theme
         // if present, else One Dark).
-        Self::with_theme(tabs_meta, Theme::default().merged_with_omarchy())
+        Self::with_theme(tabs_meta, crate::tui::style::active_theme())
     }
 
     /// Like [`App::new`] but with an explicit theme. Lets tests build an `App`
     /// without reading the real Omarchy theme file
-    /// (`$HOME/.config/omarchy/current/theme/colors.toml`) — `new` resolves
-    /// that path and the `$HOME` env var via `merged_with_omarchy`, which is
+    /// (`~/.local/state/omarchy/current/theme/colors.toml`) — `new` resolves
+    /// that path and the `$HOME` env var via `active_theme`, which is
     /// not hermetic. Production code uses `new`/`new_with_primary`.
     pub fn with_theme(tabs_meta: Vec<TabId>, theme: Theme) -> Self {
         let n = tabs_meta.len();
@@ -299,6 +419,7 @@ impl App {
             tabs_meta,
             active: 0,
             tabs: vec![TabState::Loading; n],
+            incidents: vec![None; n],
             refreshing_tabs: HashSet::new(),
             tab_generation: 0,
             overview: false,
@@ -310,6 +431,8 @@ impl App {
             context_generation: 0,
             context: None,
             vendor_box: crate::config::VendorBoxStyle::Sidebar,
+            anthropic_default_label: None,
+            hit: std::rc::Rc::new(std::cell::RefCell::new(HitTargets::default())),
         }
     }
 
@@ -351,6 +474,7 @@ impl App {
             .and_then(|tab| tabs_meta.iter().position(|candidate| candidate == tab))
             .unwrap_or(fallback);
         self.tabs = vec![TabState::Loading; tabs_meta.len()];
+        self.incidents = vec![None; tabs_meta.len()];
         self.tabs_meta = tabs_meta;
         self.refreshing_tabs.clear();
     }
@@ -392,20 +516,34 @@ impl App {
         let Some(index) = self.tabs_meta.iter().position(|current| current == tab) else {
             return false;
         };
-        let was_refreshing = self.refreshing_tabs.remove(tab);
-        // If revalidation fails after a successful snapshot, preserve the
-        // useful data but make the failure explicit. Initial failures still
-        // become the normal Error state because there is no data to preserve.
-        if was_refreshing
-            && let TabState::Ready(ready) = &mut self.tabs[index]
-            && let TabState::Error { message, .. } = state
-        {
-            ready.stale = true;
-            ready.last_error = Some((0, message));
-        } else {
-            self.tabs[index] = state;
-        }
+        self.refreshing_tabs.remove(tab);
+        // The provider decides whether cached usage can still be displayed.
+        // It returns a stale Ready state when fallback is allowed.
+        self.tabs[index] = state;
         true
+    }
+
+    /// Record `tab`'s provider incident from a finished refresh. A result from
+    /// a previous tab set is dropped, like [`App::apply_refresh`] does.
+    pub fn set_incident(
+        &mut self,
+        generation: u64,
+        tab: &TabId,
+        incident: Option<crate::incident::IncidentBanner>,
+    ) {
+        if generation != self.tab_generation {
+            return;
+        }
+        if let Some(index) = self.tabs_meta.iter().position(|current| current == tab)
+            && let Some(slot) = self.incidents.get_mut(index)
+        {
+            *slot = incident;
+        }
+    }
+
+    /// The incident recorded for the tab at `index`, if any.
+    pub fn tab_incident(&self, index: usize) -> Option<&crate::incident::IncidentBanner> {
+        self.incidents.get(index).and_then(Option::as_ref)
     }
 
     /// Move to the first tab of `primary`'s vendor (the default account tab,
@@ -447,47 +585,149 @@ impl App {
         }
     }
 
+    /// Select the Overview pane (mouse click on the first nav entry).
+    pub fn select_overview(&mut self) {
+        self.overview = true;
+    }
+
+    /// Select a vendor tab by index (mouse click on a nav entry).
+    pub fn select_tab(&mut self, index: usize) {
+        if index < self.tabs_meta.len() {
+            self.active = index;
+            self.overview = false;
+        }
+    }
+
+    /// Apply a mouse click on a vendor-navigation entry.
+    pub fn nav_from_target(&mut self, target: NavTarget) {
+        match target {
+            NavTarget::Overview => self.select_overview(),
+            NavTarget::Tab(index) => self.select_tab(index),
+        }
+    }
+
     /// Tabs the Overview should list: `overview_vendors` filtered against the
     /// live tab set (preserving the config order), or all tabs when unset.
     /// The filter names built-in vendors only, so a configured list excludes
-    /// every custom provider tab; the unset default includes them.
+    /// every custom provider tab; the unset default includes them. A repeated
+    /// vendor is listed once, at its first occurrence.
     pub fn overview_tabs(&self) -> Vec<usize> {
         match &self.overview_vendors {
             None => (0..self.tabs_meta.len()).collect(),
-            Some(wanted) => wanted
-                .iter()
-                .flat_map(|v| {
-                    self.tabs_meta
-                        .iter()
-                        .enumerate()
-                        .filter(move |(_, t)| t.vendor_id() == Some(*v))
-                        .map(|(i, _)| i)
-                })
-                .collect(),
+            Some(wanted) => {
+                let mut seen = HashSet::new();
+                wanted
+                    .iter()
+                    .filter(|vendor| seen.insert(**vendor))
+                    .flat_map(|v| {
+                        self.tabs_meta
+                            .iter()
+                            .enumerate()
+                            .filter(move |(_, t)| t.vendor_id() == Some(*v))
+                            .map(|(i, _)| i)
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+/// How fresh a tab's snapshot may be.
+///
+/// `Cached` is the catalog's ordinary read: a payload inside the default
+/// TTL answers without the network. `Wire` is the key check's read, where
+/// a payload left by another producer — a refresh that started under a
+/// different key — is not an answer about the key just written, so the
+/// TTL is zero and no cached payload is ever "fresh", even a same-millisecond
+/// one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    Cached,
+    Wire,
+}
+
+impl Freshness {
+    /// The cache TTL this mode grants: zero for `Wire`, which the cache's
+    /// pre-network hook treats as "never fresh" in every branch.
+    pub fn ttl(self) -> Duration {
+        match self {
+            Freshness::Cached => DEFAULT_TTL,
+            Freshness::Wire => Duration::ZERO,
         }
     }
 }
 
 /// Fetch and render one tab — returns a `TabState`.
-pub async fn refresh_one(client: &Client, config: &Config, tab: &TabId) -> TabState {
-    match build_outcome(client, config, tab).await {
+pub async fn refresh_one(
+    client: &Client,
+    config: &Config,
+    tab: &TabId,
+    freshness: Freshness,
+) -> TabState {
+    refresh_one_with_preferences(
+        client,
+        config,
+        tab,
+        freshness,
+        &RuntimePreferences::default(),
+    )
+    .await
+}
+
+/// Fetch and render one tab using the preferences in the loaded config file.
+pub async fn refresh_one_with_config(
+    client: &Client,
+    config: &RuntimeConfig,
+    tab: &TabId,
+    freshness: Freshness,
+) -> TabState {
+    refresh_one_with_preferences(client, config, tab, freshness, &config.preferences).await
+}
+
+async fn refresh_one_with_preferences(
+    client: &Client,
+    config: &Config,
+    tab: &TabId,
+    freshness: Freshness,
+    preferences: &RuntimePreferences,
+) -> TabState {
+    match build_outcome(client, config, tab, freshness, preferences).await {
         Ok(outcome) => {
             // Resolve the cache age (a duration from "now" at fetch time) into an
             // absolute instant ONCE. Without this, sections_for would recompute
             // `Utc::now() - cache_age` on every draw and the displayed time would
             // tick upward in real time instead of holding at the last refresh.
             let now = Utc::now();
+            let off_the_wire = outcome.off_the_wire();
             let fetched_at = outcome
                 .cache_age
                 .map(|age| now - chrono::Duration::from_std(age).unwrap_or_default());
-            TabState::Ready(Box::new(ReadyTab {
+            let state = TabState::Ready(Box::new(ReadyTab {
                 snapshot: outcome.snapshot,
                 stale: outcome.stale,
                 last_error: outcome.last_error.map(|(code, message)| {
                     (code, crate::display::sanitize_untrusted_field(&message))
                 }),
                 fetched_at,
-            }))
+                display: match &tab.source {
+                    TabSource::Builtin(vendor) => config.display_prefs(*vendor),
+                    // A `[[custom]]` provider states its own percentages; it has
+                    // no balance to meter and no headline to choose.
+                    TabSource::Custom { .. } => crate::balance::DisplayPrefs::default(),
+                },
+            }));
+            // The single notification hook every frontend shares: TUI, `usage`
+            // report, tray, and the GNOME/KDE/Omarchy frontends all land here.
+            // Wire-fresh outcomes only — never cached, stale, or failed ones —
+            // and best-effort by construction: `run` returns nothing and cannot
+            // change this function's result or the caller's exit code.
+            if off_the_wire
+                && config.notifications.enabled
+                && let Some(input) = crate::notify::RefreshInput::from_tab(tab, &state, now)
+            {
+                let _ = crate::notify::run(input, config.notifications.threshold).await;
+            }
+            state
         }
         Err(e) => TabState::error_with_plan(
             crate::display::sanitize_untrusted_field(&e.user_message()),
@@ -496,7 +736,61 @@ pub async fn refresh_one(client: &Client, config: &Config, tab: &TabId) -> TabSt
     }
 }
 
-async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<VendorOutcome> {
+/// Key and cache for an API-key vendor tab: a named account's key with its own
+/// `<slug>/<label>` cache, or the default key with the vendor-root cache, whose
+/// path never moves (issue #14).
+fn api_key_and_cache(
+    config: &Config,
+    vendor: VendorId,
+    account: Option<&str>,
+) -> Result<(String, crate::cache::Cache)> {
+    let api_key = config.resolve_account_api_key_for(vendor, account)?;
+    let cache = match account {
+        Some(label) => crate::cache::Cache::for_vendor_account(vendor.slug(), label)?,
+        None => crate::cache::Cache::for_vendor(vendor.slug())?,
+    }
+    // The fetch goes out with this key and a provider's answer can quote it
+    // back: the cache redacts it at the first point of writing, so the key
+    // never reaches `.last_error` (nor the pair the fetch returns with it).
+    .redacting(&api_key);
+    Ok((api_key, cache))
+}
+
+// The key-based vendors' fetch wrap is `crate::outcome::fetch_api_keyed`,
+// shared with the widget/CLI; the cache side is attached by `api_key_and_cache`.
+
+/// Fetch a `[[custom]]` provider with its API key attached to both the cache
+/// and the bubbling error path, matching built-in key-based vendors.
+async fn fetch_custom_outcome(
+    client: &Client,
+    spec: &CustomProviderConfig,
+    scales: &crate::config::CustomRowScales,
+    api_key: &str,
+    cache: crate::cache::Cache,
+) -> Result<VendorOutcome> {
+    let cache = cache.redacting(api_key);
+    let outcome = fetch_api_keyed(
+        crate::custom::fetch_snapshot_scaled(
+            client,
+            spec,
+            scales,
+            api_key,
+            &cache,
+            spec.cache_ttl(),
+        ),
+        api_key,
+    )
+    .await?;
+    Ok(outcome.into())
+}
+
+async fn build_outcome(
+    client: &Client,
+    config: &Config,
+    tab: &TabId,
+    freshness: Freshness,
+    preferences: &RuntimePreferences,
+) -> Result<VendorOutcome> {
     let vendor = match &tab.source {
         TabSource::Builtin(vendor) => *vendor,
         TabSource::Custom { id, .. } => {
@@ -507,16 +801,19 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             })?;
             let api_key = spec.resolve_api_key()?;
             let cache = crate::cache::Cache::for_vendor_account("custom", id)?;
-            let outcome =
-                crate::custom::fetch_snapshot(client, spec, &api_key, &cache, spec.cache_ttl())
-                    .await?;
-            return Ok(outcome.into());
+            let scales = preferences.custom_scales.for_provider(id);
+            return fetch_custom_outcome(client, spec, scales, &api_key, cache).await;
         }
     };
+    // The built-in vendors share one TTL; a wire-only read (the key check)
+    // grants none. A vendor that owns its TTL (the custom branch above) is
+    // already out of this match.
+    let ttl = freshness.ttl();
     match vendor {
         VendorId::Anthropic => {
-            // A named account resolves to its own file + `anthropic/<label>`
-            // cache, shared with the widget via `account_target` (#14/#17).
+            // A named account resolves to its own credential slot (file or
+            // macOS Keychain item) + `anthropic/<label>` cache, shared with the
+            // widget via `account_target` (#14/#17).
             // The default tab keeps the pre-existing resolution: config
             // `credentials_path` is an explicit strict read, and only the
             // platform default gets the macOS Keychain fallback.
@@ -525,81 +822,80 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                     crate::anthropic::desktop_creds::account_target(config, label)?
                 }
                 Some(label) => config.anthropic.account_target(label)?,
-                None => {
-                    let target = match config.anthropic.credentials_path.clone() {
-                        Some(p) => crate::anthropic::creds::CredsTarget::Explicit(p),
-                        None => crate::anthropic::creds::CredsTarget::Default(
-                            crate::anthropic::creds::default_path().unwrap_or_default(),
-                        ),
-                    };
-                    (target, crate::cache::Cache::for_vendor("anthropic")?)
-                }
+                None => (
+                    config.anthropic.default_creds_target(),
+                    crate::cache::Cache::for_vendor("anthropic")?,
+                ),
             };
             let endpoints = crate::anthropic::fetch::Endpoints::default();
-            let outcome = crate::anthropic::fetch_snapshot(
-                client,
-                &creds_target,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
-            )
-            .await?;
+            let outcome =
+                crate::anthropic::fetch_snapshot(client, &creds_target, &cache, &endpoints, ttl)
+                    .await?;
             Ok(outcome.map(crate::usage::VendorSnapshot::Anthropic))
         }
         VendorId::AnthropicApi => {
-            let key = crate::config::resolve_api_key(
-                "Anthropic_API",
-                &config.anthropic_api.api_key_env,
-                config.anthropic_api.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("anthropic_api")?;
+            let (key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             let endpoints = crate::anthropic_api::fetch::Endpoints::default();
-            let outcome = crate::anthropic_api::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::anthropic_api::fetch_snapshot(
+                        client,
+                        &key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        config.anthropic_api_monthly_limit(tab.account.as_deref()),
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &key,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
-                config.anthropic_api.monthly_limit,
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
         VendorId::Openrouter => {
-            let api_key = config.openrouter.resolve_api_key(tab.account.as_deref())?;
-            let cache = match tab.account.as_deref() {
-                Some(label) => crate::cache::Cache::for_vendor_account("openrouter", label)?,
-                None => crate::cache::Cache::for_vendor("openrouter")?,
-            };
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let management_key = config.openrouter_management_key(tab.account.as_deref());
             let endpoints = crate::openrouter::fetch::Endpoints::default();
-            let outcome = crate::openrouter::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::openrouter::fetch_snapshot(
+                        client,
+                        &api_key,
+                        management_key.as_deref(),
+                        &cache,
+                        &endpoints,
+                        ttl,
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &api_key,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
         VendorId::Zai => {
-            let api_key = crate::config::resolve_api_key(
-                "Zai",
-                &config.zai.api_key_env,
-                config.zai.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("zai")?;
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             let endpoints = crate::zai::fetch::Endpoints::default();
-            let outcome = crate::zai::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::zai::fetch_snapshot(
+                        client,
+                        &api_key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        config.zai.plan_tier.as_deref(),
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &api_key,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
-                config.zai.plan_tier.as_deref(),
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
         VendorId::Openai => {
             let label = tab.account.as_deref();
@@ -607,118 +903,245 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 Some(label) => crate::cache::Cache::for_vendor_account("openai", label)?,
                 None => crate::cache::Cache::for_vendor("openai")?,
             };
-            let creds_path = config.openai.resolve_auth_path(label)?;
+            let route = || config.openai.fetch_auth_path(label);
             let endpoints = crate::openai::fetch::Endpoints::default();
             let outcome =
-                crate::openai::fetch_snapshot(client, &creds_path, &cache, &endpoints, DEFAULT_TTL)
+                crate::openai::fetch_snapshot_routed(client, route, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
         }
         VendorId::Copilot => {
-            let token = config.copilot.resolve_token()?;
-            let cache = crate::cache::Cache::for_vendor("copilot")?;
+            let label = tab.account.as_deref();
+            let token = config.copilot.resolve_token_async(label).await?;
+            let cache = match label {
+                Some(label) => crate::cache::Cache::for_vendor_account("copilot", label)?,
+                None => crate::cache::Cache::for_vendor("copilot")?,
+            };
             let endpoints = crate::copilot::fetch::Endpoints::default();
             let outcome =
-                crate::copilot::fetch_snapshot(client, &token, &cache, &endpoints, DEFAULT_TTL)
-                    .await?;
+                crate::copilot::fetch_snapshot(client, &token, &cache, &endpoints, ttl).await?;
             Ok(outcome.into())
         }
         VendorId::Deepseek => {
-            let api_key = crate::config::resolve_api_key(
-                "DeepSeek",
-                &config.deepseek.api_key_env,
-                config.deepseek.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("deepseek")?;
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             let endpoints = crate::deepseek::fetch::Endpoints::default();
-            let outcome =
-                crate::deepseek::fetch_snapshot(client, &api_key, &cache, &endpoints, DEFAULT_TTL)
-                    .await?;
-            Ok(outcome.into())
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::deepseek::fetch::fetch_configured_snapshot(
+                        client,
+                        &api_key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        preferences.deepseek_currency,
+                    )
+                    .await
+                    .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
+        }
+        VendorId::Deepinfra => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let endpoints = crate::deepinfra::fetch::Endpoints::default();
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::deepinfra::fetch::fetch_snapshot(
+                        client, &api_key, &cache, &endpoints, ttl,
+                    )
+                    .await
+                    .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
         }
         VendorId::Kimi => {
             let (auth, endpoints) = crate::kimi::resolve_auth(&config.kimi)?;
-            let cache = crate::cache::Cache::for_vendor("kimi")?;
-            let outcome = crate::kimi::fetch::fetch_snapshot_with_auth(
-                client,
-                &auth,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
+            // The API key is the value the user entered and the only one a
+            // provider answer could echo back. The Kimi Code CLI's OAuth
+            // token is not exposed by `Auth` — `bearer_token` resolves it at
+            // fetch time and refreshes rotate it — so that variant carries
+            // an empty (no-op) secret.
+            let secret = match &auth {
+                crate::kimi::fetch::Auth::ApiKey(key) => key.clone(),
+                crate::kimi::fetch::Auth::KimiCode(_) => String::new(),
+            };
+            let cache = crate::cache::Cache::for_vendor("kimi")?.redacting(&secret);
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::kimi::fetch::fetch_snapshot_with_auth(
+                        client, &auth, &cache, &endpoints, ttl,
+                    )
+                    .await
+                    .map(Into::into)
+                },
+                &secret,
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
         VendorId::Kilo => {
-            let api_key = crate::config::resolve_api_key(
-                "Kilo",
-                &config.kilo.api_key_env,
-                config.kilo.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("kilo")?;
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             let endpoints = crate::kilo::fetch::Endpoints::default();
-            let outcome = crate::kilo::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::kilo::fetch_snapshot(
+                        client,
+                        &api_key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        config.kilo.organization_id.as_deref(),
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &api_key,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
-                config.kilo.organization_id.as_deref(),
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
         VendorId::Novita => {
-            let api_key = crate::config::resolve_api_key(
-                "Novita",
-                &config.novita.api_key_env,
-                config.novita.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("novita")?;
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             let endpoints = crate::novita::fetch::Endpoints::default();
-            let outcome =
-                crate::novita::fetch_snapshot(client, &api_key, &cache, &endpoints, DEFAULT_TTL)
-                    .await?;
-            Ok(outcome.into())
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::novita::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
+                        .await
+                        .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
+        }
+        VendorId::Synthetic => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let endpoints = crate::synthetic::fetch::Endpoints::default();
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::synthetic::fetch_snapshot(
+                        client,
+                        &api_key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        config.synthetic.plan_tier.as_deref(),
+                    )
+                    .await
+                    .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
+        }
+        VendorId::DeepRelay => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let endpoints = crate::deeprelay::fetch::Endpoints::default();
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::deeprelay::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
+                        .await
+                        .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
+        }
+        VendorId::ExperientialLabs => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            fetch_api_keyed(
+                crate::explabs::fetch_snapshot(client, &api_key, &cache, ttl),
+                &api_key,
+            )
+            .await
+            .map(Into::into)
+        }
+        VendorId::MartLlm => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            fetch_api_keyed(
+                crate::martllm::fetch_snapshot(client, &api_key, &cache, ttl),
+                &api_key,
+            )
+            .await
+            .map(Into::into)
+        }
+        VendorId::Venice => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            fetch_api_keyed(
+                crate::venice::fetch_snapshot(client, &api_key, &cache, ttl),
+                &api_key,
+            )
+            .await
+            .map(Into::into)
+        }
+        VendorId::Fireworks => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let account = config.fireworks.account_id.as_deref().unwrap_or_default();
+            fetch_api_keyed(
+                crate::fireworks::fetch_snapshot(client, &api_key, account, &cache, ttl),
+                &api_key,
+            )
+            .await
+            .map(Into::into)
+        }
+        VendorId::Mistral => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let endpoints = crate::mistral::fetch::Endpoints::default();
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::mistral::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
+                        .await
+                        .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
         }
         VendorId::Moonshot => {
-            let api_key = crate::config::resolve_api_key(
-                "Moonshot",
-                &config.moonshot.api_key_env,
-                config.moonshot.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("moonshot")?;
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             let (endpoints, currency) =
                 crate::moonshot::fetch::Endpoints::for_region(&config.moonshot.region);
-            let outcome = crate::moonshot::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::moonshot::fetch_snapshot(
+                        client, &api_key, &cache, &endpoints, ttl, currency,
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &api_key,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
-                currency,
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
         VendorId::Grok => {
-            let key = crate::config::resolve_api_key(
-                "Grok",
-                &config.grok.api_key_env,
-                config.grok.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("grok")?;
+            let (key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             let endpoints = crate::grok::fetch::Endpoints::default();
-            let outcome = crate::grok::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::grok::fetch_snapshot(
+                        client,
+                        &key,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                        config.grok.team_id.as_deref(),
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &key,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
-                config.grok.team_id.as_deref(),
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
         VendorId::Supergrok => {
             let cache = crate::cache::Cache::for_vendor("supergrok")?;
@@ -730,36 +1153,95 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &config.supergrok.grok_binary,
                 &scope_paths,
                 &cache,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
         }
         VendorId::Antigravity => {
             // No API key: the local Antigravity server is the source, and the
-            // saved Google session stands in while nothing is running.
+            // saved Google session is only used directly if explicitly enabled.
             let cache = crate::cache::Cache::for_vendor("antigravity")?;
             let oauth = crate::antigravity::cloud::OauthClient::from_config(
                 config.antigravity.oauth_client_id.as_deref(),
                 config.antigravity.oauth_client_secret.as_deref(),
             );
+            let outcome = crate::antigravity::fetch::fetch_snapshot_with_policy(
+                client,
+                &cache,
+                ttl,
+                oauth.as_ref(),
+                config.antigravity.agy_binary.as_deref(),
+                config.antigravity.ide_language_server,
+                config.antigravity.oauth_fallback,
+            )
+            .await?;
+            Ok(outcome.into())
+        }
+        VendorId::Grokbot => {
+            // The desktop app's own session is the login; refreshed pairs
+            // persist only inside the vendor cache.
+            let creds = crate::grokbot::resolve_credentials(&config.grokbot)?;
+            let cache = crate::cache::Cache::for_vendor("grokbot")?;
+            let endpoints = crate::grokbot::fetch::Endpoints::default();
             let outcome =
-                crate::antigravity::fetch_snapshot(client, &cache, DEFAULT_TTL, oauth.as_ref())
+                crate::grokbot::fetch::fetch_snapshot_with(client, &creds, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
         }
-        VendorId::Minimax => {
-            let api_key = crate::config::resolve_api_key(
-                "MiniMax",
-                &config.minimax.api_key_env,
-                config.minimax.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("minimax")?;
-            let endpoints = crate::minimax::fetch::Endpoints::for_region(&config.minimax.region);
+        VendorId::ModelStudio => {
+            // The bl CLI's own console session is the login; its region/site
+            // pair picks the gateway, and only a token fingerprint persists.
+            let creds = crate::modelstudio::resolve_credentials(&config.modelstudio)?;
+            let cache = crate::cache::Cache::for_vendor("modelstudio")?;
+            let endpoints =
+                crate::modelstudio::fetch::Endpoints::for_gateway(creds.region, creds.site);
             let outcome =
-                crate::minimax::fetch_snapshot(client, &api_key, &cache, &endpoints, DEFAULT_TTL)
+                crate::modelstudio::fetch_snapshot_with(client, &creds, &cache, &endpoints, ttl)
                     .await?;
             Ok(outcome.into())
+        }
+        VendorId::MuseCode => {
+            let cache = crate::cache::Cache::for_vendor("muse-code")?;
+            Ok(crate::muse::fetch::fetch_snapshot(&config.muse, &cache)
+                .await?
+                .into())
+        }
+        VendorId::Devin => {
+            let (creds_cfg, cache) = match tab.account.as_deref() {
+                Some(label) => {
+                    let creds_path = config.devin.resolve_credentials_path(Some(label))?;
+                    let mut acct_cfg = config.devin.clone();
+                    acct_cfg.credentials_path = Some(creds_path);
+                    let cache = crate::cache::Cache::for_vendor_account("devin", label)?;
+                    (acct_cfg, cache)
+                }
+                None => (
+                    config.devin.clone(),
+                    crate::cache::Cache::for_vendor("devin")?,
+                ),
+            };
+            let outcome = crate::devin::fetch::fetch_snapshot(&creds_cfg, &cache, ttl).await?;
+            Ok(outcome.into())
+        }
+        VendorId::Droid => {
+            let cache = crate::cache::Cache::for_vendor("droid")?;
+            let outcome = crate::droid::fetch::fetch_snapshot(&config.droid, &cache, ttl).await?;
+            Ok(outcome.into())
+        }
+        VendorId::Minimax => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let endpoints = crate::minimax::fetch::Endpoints::for_region(&config.minimax.region);
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::minimax::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
+                        .await
+                        .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
         }
         VendorId::Cursor => {
             let cache = crate::cache::Cache::for_vendor("cursor")?;
@@ -782,7 +1264,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &agent_auth_path,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -795,8 +1277,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 .clone()
                 .map(Ok)
                 .unwrap_or_else(crate::kiro::db::default_db_path)?;
-            let outcome =
-                crate::kiro::fetch_snapshot(client, &db_path, &cache, DEFAULT_TTL).await?;
+            let outcome = crate::kiro::fetch_snapshot(client, &db_path, &cache, ttl).await?;
             Ok(outcome.into())
         }
         VendorId::NousResearch => {
@@ -815,19 +1296,41 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
             ))
         }
         VendorId::OpenCodeGo => {
-            let api_key = crate::config::resolve_api_key(
-                "OpenCode Go",
+            let api_key = crate::opencode_go::creds::resolve_key(
                 &config.opencode_go.api_key_env,
                 config.opencode_go.api_key.as_deref(),
+                config.opencode_go.auth_paths.as_deref(),
             )?;
-            let cache = crate::cache::Cache::for_vendor("opencode-go")?;
+            let cache = crate::cache::Cache::for_vendor("opencode-go")?.redacting(&api_key);
             let endpoints = crate::opencode_go::fetch::Endpoints::default();
-            let outcome = crate::opencode_go::fetch::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::opencode_go::fetch::fetch_snapshot(
+                        client, &api_key, &cache, &endpoints, ttl,
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &api_key,
+            )
+            .await?;
+            Ok(outcome)
+        }
+        VendorId::Cline => {
+            let credential = crate::cline::creds::resolve(
+                config.cline.auth_paths.as_deref(),
+                &config.cline.api_key_env,
+                config.cline.api_key.as_deref(),
+            )?;
+            let cache = crate::cache::Cache::for_vendor("cline")?;
+            let endpoints = crate::cline::fetch::Endpoints::default();
+            let outcome = crate::cline::fetch::fetch_snapshot(
+                client,
+                &credential,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
+                Utc::now(),
             )
             .await?;
             Ok(outcome.into())
@@ -842,7 +1345,7 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &credential.token,
                 &cache,
                 &endpoints,
-                DEFAULT_TTL,
+                ttl,
             )
             .await?;
             Ok(outcome.into())
@@ -853,36 +1356,52 @@ async fn build_outcome(client: &Client, config: &Config, tab: &TabId) -> Result<
                 &config.ollama.api_key_env,
                 config.ollama.api_key.as_deref(),
             )?;
-            let cache = crate::cache::Cache::for_vendor("ollama")?;
+            let cache = crate::cache::Cache::for_vendor("ollama")?.redacting(&api_key);
             let endpoints = crate::ollama::fetch::Endpoints::default();
-            let outcome = crate::ollama::fetch_snapshot(
-                client,
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::ollama::fetch_snapshot(
+                        client,
+                        &api_key,
+                        &config.ollama.plan,
+                        &cache,
+                        &endpoints,
+                        ttl,
+                    )
+                    .await
+                    .map(Into::into)
+                },
                 &api_key,
-                &config.ollama.plan,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
         }
-        VendorId::Venice => {
-            let api_key = crate::config::resolve_api_key(
-                "Venice",
-                &config.venice.api_key_env,
-                config.venice.api_key.as_deref(),
-            )?;
-            let cache = crate::cache::Cache::for_vendor("venice")?;
-            let endpoints = crate::venice::fetch::Endpoints::default();
-            let outcome = crate::venice::fetch::fetch_snapshot(
-                client,
+        VendorId::OrcaRouter => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let endpoints = crate::orcarouter::fetch::Endpoints::default();
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::orcarouter::fetch_snapshot(client, &api_key, &cache, &endpoints, ttl)
+                        .await
+                        .map(Into::into)
+                },
                 &api_key,
-                &cache,
-                &endpoints,
-                DEFAULT_TTL,
             )
             .await?;
-            Ok(outcome.into())
+            Ok(outcome)
+        }
+        VendorId::Lyceum => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            let outcome = fetch_api_keyed(
+                async {
+                    crate::lyceum::fetch::fetch_snapshot(client, &api_key, &cache, ttl)
+                        .await
+                        .map(Into::into)
+                },
+                &api_key,
+            )
+            .await?;
+            Ok(outcome)
         }
     }
 }
@@ -1013,6 +1532,34 @@ mod tests {
     }
 
     #[test]
+    fn mouse_nav_targets_select_overview_and_tabs() {
+        let mut app = App::with_theme(
+            vec![
+                TabId::vendor(VendorId::Anthropic),
+                TabId::vendor(VendorId::Openai),
+            ],
+            Theme::default(),
+        );
+        app.overview = true;
+        app.nav_from_target(NavTarget::Tab(1));
+        assert!(!app.overview);
+        assert_eq!(app.active, 1);
+        app.nav_from_target(NavTarget::Overview);
+        assert!(app.overview);
+        // Out-of-range tab indices are ignored.
+        app.nav_from_target(NavTarget::Tab(99));
+        assert!(app.overview);
+    }
+
+    #[test]
+    fn hit_targets_default_to_empty() {
+        let app = App::with_theme(Vec::new(), Theme::default());
+        assert!(app.hit.borrow().nav_entries.is_empty());
+        assert!(app.hit.borrow().footer_actions.is_empty());
+        assert!(app.hit.borrow().settings_rows.is_empty());
+    }
+
+    #[test]
     fn overview_tabs_defaults_to_all_and_honors_the_config_filter() {
         let mut app = App::with_theme(
             vec![
@@ -1031,6 +1578,10 @@ mod tests {
         // A listed-but-absent vendor is simply skipped.
         app.overview_vendors = Some(vec![VendorId::Grok, VendorId::Openai]);
         assert_eq!(app.overview_tabs(), vec![1]);
+
+        // A repeated vendor is listed once, at its first occurrence.
+        app.overview_vendors = Some(vec![VendorId::Anthropic, VendorId::Anthropic]);
+        assert_eq!(app.overview_tabs(), vec![0]);
     }
 
     fn config_with_accounts(labels: &[&str]) -> Config {
@@ -1040,6 +1591,7 @@ mod tests {
         config.openai.enabled = false;
         config.zai.enabled = false;
         config.openrouter.enabled = false;
+        config.commandcode.enabled = false;
         config.anthropic.accounts = labels
             .iter()
             .map(|l| crate::config::AnthropicAccount {
@@ -1067,6 +1619,7 @@ mod tests {
         empty.openai.enabled = false;
         empty.zai.enabled = false;
         empty.openrouter.enabled = false;
+        empty.commandcode.enabled = false;
         empty.anthropic.show_default_account = false;
         assert_eq!(
             tabs_from_config(&empty),
@@ -1089,6 +1642,42 @@ mod tests {
     }
 
     #[test]
+    fn tabs_follow_overview_vendors_and_keep_the_rest() {
+        let mut config = Config::default();
+        config.zai.enabled = false;
+        config.openrouter.enabled = false;
+        config.commandcode.enabled = false;
+        config.supergrok.enabled = true;
+        config.antigravity.enabled = true;
+        config.opencode_go.enabled = true;
+        config.copilot.enabled = true;
+        config.ui.overview_vendors = Some(vec![
+            VendorId::Anthropic,
+            VendorId::Zai,
+            VendorId::Openai,
+            VendorId::Anthropic,
+            VendorId::Supergrok,
+            VendorId::OpenCodeGo,
+            VendorId::Antigravity,
+        ]);
+        let vendors: Vec<VendorId> = tabs_from_config(&config)
+            .iter()
+            .filter_map(TabId::vendor_id)
+            .collect();
+        assert_eq!(
+            vendors,
+            vec![
+                VendorId::Anthropic,
+                VendorId::Openai,
+                VendorId::Supergrok,
+                VendorId::OpenCodeGo,
+                VendorId::Antigravity,
+                VendorId::Copilot,
+            ]
+        );
+    }
+
+    #[test]
     fn tabs_without_accounts_are_just_enabled_vendors() {
         // No [[anthropic.accounts]] → one tab per enabled vendor, unchanged.
         let config = Config::default();
@@ -1104,16 +1693,21 @@ mod tests {
         config.anthropic.enabled = false;
         config.openai.enabled = false;
         config.zai.enabled = false;
+        config.commandcode.enabled = false;
         config.openrouter.accounts = vec![
-            crate::config::OpenRouterAccount {
+            crate::config::ApiKeyAccount {
                 label: "work".into(),
                 api_key_env: Some("OPENROUTER_WORK_API_KEY".into()),
                 api_key: None,
+                management_api_key_env: None,
+                monthly_limit: None,
             },
-            crate::config::OpenRouterAccount {
+            crate::config::ApiKeyAccount {
                 label: "personal".into(),
                 api_key_env: None,
                 api_key: Some("personal-key".into()),
+                management_api_key_env: None,
+                monthly_limit: None,
             },
         ];
         assert_eq!(
@@ -1132,6 +1726,7 @@ mod tests {
         config.anthropic.enabled = false;
         config.zai.enabled = false;
         config.openrouter.enabled = false;
+        config.commandcode.enabled = false;
         config.openai.accounts.push(crate::config::OpenAiAccount {
             label: "work".into(),
             codex_auth_path: "/tmp/codex-work/auth.json".into(),
@@ -1146,11 +1741,126 @@ mod tests {
     }
 
     #[test]
+    fn copilot_named_accounts_get_their_own_tabs_and_can_hide_the_default() {
+        let base = || {
+            let mut config = Config::default();
+            config.anthropic.enabled = false;
+            config.openai.enabled = false;
+            config.zai.enabled = false;
+            config.openrouter.enabled = false;
+            config.commandcode.enabled = false;
+            config.copilot.enabled = true;
+            config
+        };
+
+        // No accounts: exactly the pre-#378 single tab.
+        assert_eq!(
+            tabs_from_config(&base()),
+            vec![TabId::vendor(VendorId::Copilot)]
+        );
+
+        // Named accounts follow the default, in config order.
+        let mut config = base();
+        config.copilot.accounts.push(crate::config::CopilotAccount {
+            label: "work".into(),
+            user: "octocat-work".into(),
+        });
+        config.copilot.accounts.push(crate::config::CopilotAccount {
+            label: "personal".into(),
+            user: "octocat".into(),
+        });
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![
+                TabId::vendor(VendorId::Copilot),
+                TabId::account_for(VendorId::Copilot, "work"),
+                TabId::account_for(VendorId::Copilot, "personal"),
+            ]
+        );
+
+        // The ambient active-gh tab is suppressible once every account is named.
+        config.copilot.show_default_account = false;
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![
+                TabId::account_for(VendorId::Copilot, "work"),
+                TabId::account_for(VendorId::Copilot, "personal"),
+            ]
+        );
+
+        // But never when it would leave Copilot with no tab at all.
+        let mut empty = base();
+        empty.copilot.show_default_account = false;
+        assert_eq!(
+            tabs_from_config(&empty),
+            vec![TabId::vendor(VendorId::Copilot)]
+        );
+    }
+
+    #[test]
+    fn devin_named_accounts_get_their_own_tabs_and_can_hide_the_default() {
+        let base = || {
+            let mut config = Config::default();
+            config.anthropic.enabled = false;
+            config.openai.enabled = false;
+            config.zai.enabled = false;
+            config.openrouter.enabled = false;
+            config.commandcode.enabled = false;
+            config.devin.enabled = true;
+            config
+        };
+
+        // No accounts: exactly the single default tab.
+        assert_eq!(
+            tabs_from_config(&base()),
+            vec![TabId::vendor(VendorId::Devin)]
+        );
+
+        // Named accounts follow the default, in config order.
+        let mut config = base();
+        config.devin.accounts.push(crate::config::DevinAccount {
+            label: "work".into(),
+            credentials_path: "/tmp/devin-work/credentials.toml".into(),
+        });
+        config.devin.accounts.push(crate::config::DevinAccount {
+            label: "personal".into(),
+            credentials_path: "/tmp/devin-personal/credentials.toml".into(),
+        });
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![
+                TabId::vendor(VendorId::Devin),
+                TabId::account_for(VendorId::Devin, "work"),
+                TabId::account_for(VendorId::Devin, "personal"),
+            ]
+        );
+
+        // Hiding the default tab leaves only the named ones.
+        config.devin.show_default_account = false;
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![
+                TabId::account_for(VendorId::Devin, "work"),
+                TabId::account_for(VendorId::Devin, "personal"),
+            ]
+        );
+
+        // But never when it would leave Devin with no tab at all.
+        let mut empty = base();
+        empty.devin.show_default_account = false;
+        assert_eq!(
+            tabs_from_config(&empty),
+            vec![TabId::vendor(VendorId::Devin)]
+        );
+    }
+
+    #[test]
     fn openrouter_can_hide_default_only_when_named_accounts_exist() {
         let mut config = Config::default();
         config.anthropic.enabled = false;
         config.openai.enabled = false;
         config.zai.enabled = false;
+        config.commandcode.enabled = false;
         config.openrouter.show_default_account = false;
         assert_eq!(
             tabs_from_config(&config),
@@ -1160,14 +1870,79 @@ mod tests {
         config
             .openrouter
             .accounts
-            .push(crate::config::OpenRouterAccount {
+            .push(crate::config::ApiKeyAccount {
                 label: "work".into(),
                 api_key_env: Some("OPENROUTER_WORK_API_KEY".into()),
                 api_key: None,
+                management_api_key_env: None,
+                monthly_limit: None,
             });
         assert_eq!(
             tabs_from_config(&config),
             vec![TabId::account_for(VendorId::Openrouter, "work")]
+        );
+    }
+
+    #[test]
+    fn every_api_key_account_vendor_fans_out_like_openrouter() {
+        let config_for = |vendor: VendorId, show_default: bool| -> Config {
+            let section = vendor.config_section();
+            // Switch off the vendors that are on by default, so the tab list
+            // is this vendor's alone.
+            let mut text: String = ["anthropic", "openai", "commandcode", "zai", "openrouter"]
+                .into_iter()
+                .filter(|other| *other != section)
+                .map(|other| format!("[{other}]\nenabled = false\n"))
+                .collect();
+            text.push_str(&format!(
+                "[{section}]\nenabled = true\nshow_default_account = {show_default}\n\
+                 [[{section}.accounts]]\nlabel = \"work\"\napi_key = \"k1\"\n\
+                 [[{section}.accounts]]\nlabel = \"personal\"\napi_key = \"k2\"\n"
+            ));
+            let config: Config = toml::from_str(&text).unwrap();
+            config.validate().unwrap();
+            config
+        };
+        for vendor in Config::API_KEY_ACCOUNT_VENDORS {
+            let named = vec![
+                TabId::account_for(vendor, "work"),
+                TabId::account_for(vendor, "personal"),
+            ];
+            let mut with_default = vec![TabId::vendor(vendor)];
+            with_default.extend(named.clone());
+            assert_eq!(
+                tabs_from_config(&config_for(vendor, true)),
+                with_default,
+                "{vendor:?}"
+            );
+            assert_eq!(
+                tabs_from_config(&config_for(vendor, false)),
+                named,
+                "{vendor:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn codex_can_hide_default_only_when_named_accounts_exist() {
+        let mut config = Config::default();
+        config.anthropic.enabled = false;
+        config.zai.enabled = false;
+        config.openrouter.enabled = false;
+        config.commandcode.enabled = false;
+        config.openai.show_default_account = false;
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![TabId::vendor(VendorId::Openai)]
+        );
+
+        config.openai.accounts.push(crate::config::OpenAiAccount {
+            label: "work".into(),
+            codex_auth_path: "/tmp/codex-work/auth.json".into(),
+        });
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![TabId::account_for(VendorId::Openai, "work")]
         );
     }
 
@@ -1185,6 +1960,7 @@ mod tests {
         config.openai.enabled = false;
         config.zai.enabled = false;
         config.openrouter.enabled = false;
+        config.commandcode.enabled = false;
         config.anthropic.accounts_dir = Some(td.path().to_path_buf());
 
         let tabs = tabs_from_config(&config);
@@ -1353,10 +2129,12 @@ mod tests {
                 is_free_tier: false,
                 limit: None,
                 limit_remaining: None,
+                recent_models: Vec::new(),
             }),
             stale: false,
             last_error: None,
             fetched_at: Some(fetched_at),
+            display: Default::default(),
         }))
     }
 
@@ -1413,29 +2191,42 @@ mod tests {
     }
 
     #[test]
-    fn failed_revalidation_preserves_snapshot_with_visible_warning() {
+    fn completed_refresh_error_replaces_the_snapshot_but_in_flight_keeps_it() {
         let tab = TabId::vendor(VendorId::Openrouter);
         let fetched_at = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
         let mut app = App::with_theme(vec![tab.clone()], Theme::default());
         app.tabs[0] = ready_at(fetched_at);
 
         assert!(app.begin_refresh(&tab));
-        assert!(app.apply_refresh(app.tab_generation, &tab, TabState::error("refresh failed"),));
+        assert!(matches!(&app.tabs[0], TabState::Ready(ready)
+            if ready.fetched_at == Some(fetched_at)));
+
+        let failed = TabState::error_with_plan("refresh failed", Some("Pro".into()));
+        assert!(app.apply_refresh(app.tab_generation, &tab, failed));
         assert!(!app.is_refreshing(&tab));
-        match &app.tabs[0] {
-            TabState::Ready(ready) => {
-                assert_eq!(ready.fetched_at, Some(fetched_at));
-                assert!(ready.stale);
-                assert_eq!(ready.last_error, Some((0, "refresh failed".into())));
-            }
-            other => panic!("last successful snapshot was lost: {other:?}"),
-        }
-        let sections = crate::tui::panels::sections_for(&app.tabs[0], Utc::now(), 5);
-        assert!(sections.iter().any(|section| matches!(
-            section,
-            crate::tui::panels::Section::Text { label, value }
-                if label == "Warning" && value == "refresh failed"
-        )));
+        assert!(matches!(&app.tabs[0], TabState::Error { message, plan }
+            if message == "refresh failed" && plan.as_deref() == Some("Pro")));
+    }
+
+    #[test]
+    fn backend_approved_stale_snapshot_still_replaces_in_flight_state() {
+        let tab = TabId::vendor(VendorId::Openrouter);
+        let earlier = Utc.with_ymd_and_hms(2026, 5, 23, 12, 0, 0).unwrap();
+        let cached = Utc.with_ymd_and_hms(2026, 5, 23, 12, 1, 0).unwrap();
+        let mut app = App::with_theme(vec![tab.clone()], Theme::default());
+        app.tabs[0] = ready_at(earlier);
+        assert!(app.begin_refresh(&tab));
+
+        let TabState::Ready(mut ready) = ready_at(cached) else {
+            unreachable!();
+        };
+        ready.stale = true;
+        ready.last_error = Some((401, crate::error::AUTH_FAILURE_MESSAGE.into()));
+        assert!(app.apply_refresh(app.tab_generation, &tab, TabState::Ready(ready)));
+        assert!(!app.is_refreshing(&tab));
+        assert!(matches!(&app.tabs[0], TabState::Ready(ready)
+            if ready.stale && ready.fetched_at == Some(cached)
+                && ready.last_error.as_ref().map(|(status, _)| *status) == Some(401)));
     }
 
     #[test]
@@ -1582,5 +2373,192 @@ mod tests {
             refresh_stagger(&tabs, step),
             vec![Duration::ZERO, Duration::ZERO, step]
         );
+    }
+
+    #[test]
+    fn hidden_accounts_leave_the_tab_list_and_only_they_do() {
+        let mut config = config_with_accounts(&["work", "personal"]);
+        let all = vec![
+            TabId::vendor(VendorId::Anthropic),
+            TabId::account("work"),
+            TabId::account("personal"),
+        ];
+        assert_eq!(
+            tabs_from_config(&config),
+            all,
+            "nothing listed, nothing hidden"
+        );
+
+        // An id that matches no account is ignored, not an error.
+        config.ui.hidden_accounts = vec!["anthropic@personal".into(), "anthropic@gone".into()];
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![TabId::vendor(VendorId::Anthropic), TabId::account("work")]
+        );
+        // The unfiltered list still has it, which is how Settings shows a row
+        // to turn it on again.
+        assert_eq!(all_tabs_from_config(&config), all);
+    }
+
+    #[test]
+    fn hiding_every_account_of_a_provider_leaves_it_without_a_tab() {
+        // The last visible account can be hidden like any other: the list is
+        // literal. In particular the default account that
+        // `show_default_account = false` suppressed does not come back to
+        // fill the gap, which would fetch an account the user turned off.
+        let mut config = config_with_accounts(&["work", "personal"]);
+        config.anthropic.show_default_account = false;
+        config.ui.hidden_accounts = vec!["anthropic@work".into(), "anthropic@personal".into()];
+        assert!(tabs_from_config(&config).is_empty());
+        assert_eq!(
+            all_tabs_from_config(&config),
+            vec![TabId::account("work"), TabId::account("personal")]
+        );
+    }
+
+    #[test]
+    fn a_grouped_custom_account_is_hidden_by_its_report_id() {
+        let grouped = |id: &str, account: &str| CustomProviderConfig {
+            group: Some("example".into()),
+            account: Some(account.into()),
+            ..custom_spec(id, true)
+        };
+        let mut config = config_with_accounts(&[]);
+        config.anthropic.enabled = false;
+        config.custom = vec![
+            grouped("example_work", "work"),
+            grouped("example_personal", "personal"),
+        ];
+        config.ui.hidden_accounts = vec!["custom:example@work".into()];
+        assert_eq!(
+            tabs_from_config(&config),
+            vec![TabId::custom(&config.custom[1])]
+        );
+    }
+
+    fn custom_fetch_spec(url: String) -> CustomProviderConfig {
+        CustomProviderConfig {
+            id: "mytool".into(),
+            name: "My Tool".into(),
+            short_name: "myt".into(),
+            enabled: true,
+            url,
+            allow_http: true,
+            plan_path: Some("/plan".into()),
+            metrics: vec![crate::config::CustomMetricSpec {
+                label: "Requests".into(),
+                used: Some("/requests/used".into()),
+                limit: Some("/requests/limit".into()),
+                ..crate::config::CustomMetricSpec::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_error_quoting_api_key_is_redacted_in_cache_and_error() {
+        use crate::cache::Cache;
+
+        let key = "sk-custom-secret-987654";
+        let prefix = &key[..10];
+        let client = Client::new();
+
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/v1/usage")
+            .with_status(500)
+            .with_body(format!("rejected key {key}"))
+            .create_async()
+            .await;
+
+        let td = tempfile::TempDir::new().unwrap();
+        let c = Cache::at(td.path().join("custom").join("mytool"));
+        let error_path = c.last_error_path();
+        let spec = custom_fetch_spec(format!("{}/v1/usage", server.url()));
+        let err = fetch_custom_outcome(&client, &spec, &Default::default(), key, c)
+            .await
+            .unwrap_err();
+        let rendered = err.user_message();
+        assert!(!rendered.contains(key), "{rendered}");
+        assert!(rendered.contains("[key]"), "{rendered}");
+        let persisted = std::fs::read_to_string(&error_path).unwrap();
+        assert!(!persisted.contains(key), "{persisted}");
+        assert!(persisted.contains("[key]"), "{persisted}");
+
+        let mut ok_server = mockito::Server::new_async().await;
+        ok_server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(r#"{"plan":"Pro","requests":{"used":1,"limit":10}}"#)
+            .create_async()
+            .await;
+        let td2 = tempfile::TempDir::new().unwrap();
+        let dir = td2.path().join("custom").join("mytool");
+        let ok_spec = CustomProviderConfig {
+            cache_ttl_secs: 0,
+            ..custom_fetch_spec(format!("{}/v1/usage", ok_server.url()))
+        };
+        let c = Cache::at(dir.clone());
+        let warm = fetch_custom_outcome(&client, &ok_spec, &Default::default(), key, c)
+            .await
+            .unwrap();
+        assert!(!warm.stale);
+
+        let mut fail_server = mockito::Server::new_async().await;
+        fail_server
+            .mock("GET", "/v1/usage")
+            .with_status(500)
+            .with_body(format!("bad prefix {prefix}"))
+            .create_async()
+            .await;
+        let fail_spec = CustomProviderConfig {
+            cache_ttl_secs: 0,
+            ..custom_fetch_spec(format!("{}/v1/usage", fail_server.url()))
+        };
+        let c = Cache::at(dir.clone());
+        let stale = fetch_custom_outcome(&client, &fail_spec, &Default::default(), key, c)
+            .await
+            .unwrap();
+        let (_, warm_msg) = stale.last_error.expect("500 must record last_error");
+        assert!(!warm_msg.contains(&key[..8]), "{warm_msg}");
+        let warm_persisted = std::fs::read_to_string(dir.join(".last_error")).unwrap();
+        assert!(!warm_persisted.contains(&key[..8]), "{warm_persisted}");
+
+        let td3 = tempfile::TempDir::new().unwrap();
+        let c = Cache::at(td3.path().join("custom").join("mytool"));
+        let cold_error_path = c.last_error_path();
+        let cold_err = fetch_custom_outcome(&client, &fail_spec, &Default::default(), key, c)
+            .await
+            .unwrap_err();
+        let cold_rendered = cold_err.user_message();
+        assert!(!cold_rendered.contains(&key[..8]), "{cold_rendered}");
+        let cold_persisted = std::fs::read_to_string(&cold_error_path).unwrap();
+        assert!(!cold_persisted.contains(&key[..8]), "{cold_persisted}");
+    }
+
+    #[tokio::test]
+    async fn custom_success_quoting_api_key_is_redacted_in_cached_payload() {
+        use crate::cache::Cache;
+
+        let key = "sk-custom-secret-987654";
+        let body = format!(r#"{{"plan":"token {key}","requests":{{"used":1,"limit":10}}}}"#);
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(body)
+            .create_async()
+            .await;
+
+        let td = tempfile::TempDir::new().unwrap();
+        let c = Cache::at(td.path().join("custom").join("mytool"));
+        let payload_path = c.payload_path();
+        let spec = custom_fetch_spec(format!("{}/v1/usage", server.url()));
+        fetch_custom_outcome(&Client::new(), &spec, &Default::default(), key, c)
+            .await
+            .unwrap();
+        let persisted = std::fs::read_to_string(&payload_path).unwrap();
+        assert!(!persisted.contains(key), "{persisted}");
+        assert!(persisted.contains("[key]"), "{persisted}");
     }
 }

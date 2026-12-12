@@ -5,27 +5,179 @@
     padding: 0 4px;
 }
 
-/* Dropdown rows — native St layout, font-independent alignment. */
+.aiub-metric {
+    spacing: 6px;
+}
+
+.aiub-heading {
+    font-weight: bold;
+}
+
+.aiub-detail {
+    font-size: 0.9em;
+}
+
+.aiub-track {
+    background-color: rgba(128, 128, 128, 0.3);
+    border-radius: 3px;
+}
+
+/* Tabbed provider panel. */
+.aiub-panel {
+    width: 360px;
+    padding: 6px 8px;
+    spacing: 12px;
+}
+
+.aiub-panel.aiub-compact {
+    padding: 3px 6px;
+    spacing: 7px;
+}
+
+.aiub-panel.aiub-compact .aiub-body {
+    spacing: 8px;
+}
+
+.aiub-panel.aiub-compact .aiub-metric {
+    spacing: 3px;
+}
+
 .aiub-header {
+    spacing: 10px;
+}
+
+.aiub-title {
     font-weight: bold;
-    padding: 4px 12px 2px 12px;
+    font-size: 1.15em;
 }
 
-.aiub-row {
-    spacing: 2px;
-    padding: 3px 12px;
-    min-width: 240px;
+.aiub-plan {
+    font-size: 0.75em;
+    letter-spacing: 2px;
+    color: #8b93a1;
 }
 
-.aiub-row-name {
-    font-weight: bold;
+.aiub-pill {
+    font-family: monospace;
+    padding: 2px 8px;
+    border: 1px solid rgba(128, 128, 128, 0.6);
+    border-radius: 4px;
 }
 
-.aiub-row-bar {
+.aiub-icon-button {
+    padding: 4px;
+    border-radius: 6px;
+}
+
+.aiub-icon-button:hover,
+.aiub-icon-button:focus {
+    background-color: rgba(128, 128, 128, 0.25);
+}
+
+.aiub-tabs {
+    spacing: 6px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.aiub-tab {
+    padding: 4px 10px;
+    border: 1px solid rgba(128, 128, 128, 0.5);
+    border-radius: 3px;
     font-family: monospace;
 }
 
-.aiub-row-reset {
-    font-size: 0.85em;
-    color: #888888;
+.aiub-tab:hover,
+.aiub-tab:focus {
+    background-color: rgba(128, 128, 128, 0.2);
+}
+
+.aiub-tab-active {
+    background-color: rgba(128, 128, 128, 0.35);
+    border-color: rgba(200, 200, 200, 0.8);
+}
+
+.aiub-body {
+    spacing: 14px;
+}
+
+.aiub-section {
+    font-size: 0.8em;
+    letter-spacing: 2px;
+    color: #8b93a1;
+}
+
+.aiub-value {
+    font-family: monospace;
+    font-feature-settings: "tnum";
+}
+
+.aiub-footer {
+    font-size: 0.8em;
+    color: #8b93a1;
+}
+
+.aiub-trend {
+    spacing: 8px;
+}
+
+.aiub-trend-label {
+    font-size: 0.75em;
+    color: #8b93a1;
+}
+
+.aiub-spark {
+    height: 18px;
+}
+
+.aiub-projected {
+    font-size: 0.8em;
+    color: #8b93a1;
+}
+
+/* Desktop widget: the menu gets its background from the Shell theme, the
+ * desktop has none, so the card brings its own. It is also denser than the
+ * menu, because it stays on screen. */
+.aiub-panel.aiub-desktop {
+    width: 280px;
+    background-color: rgba(24, 24, 28, 0.82);
+    color: #f2f2f2;
+    border-radius: 16px;
+    padding: 14px;
+    spacing: 10px;
+    font-size: 0.9em;
+}
+
+.aiub-panel.aiub-desktop.aiub-compact {
+    padding: 10px;
+    spacing: 6px;
+}
+
+.aiub-desktop .aiub-tabs {
+    padding-bottom: 6px;
+}
+
+.aiub-desktop-list {
+    spacing: 10px;
+}
+
+.aiub-desktop.aiub-compact .aiub-desktop-list {
+    spacing: 6px;
+}
+
+.aiub-desktop-separator {
+    height: 1px;
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+.aiub-desktop .aiub-tab {
+    padding: 2px 8px;
+}
+
+.aiub-desktop .aiub-body {
+    spacing: 12px;
+}
+
+.aiub-desktop .aiub-metric {
+    spacing: 5px;
 }

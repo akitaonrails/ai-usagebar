@@ -8,8 +8,9 @@
 //!
 //! Each exposes a CSRF-guarded JSON-RPC surface on a **dynamically assigned**
 //! loopback port (`--https_server_port 0`), so the port cannot be hardcoded.
-//! Quota lives behind `RetrieveUserQuotaSummary`, which reports two model groups
-//! — Gemini, and Claude/GPT — each holding a 5-hour and a weekly bucket.
+//! Quota lives behind `RetrieveUserQuotaSummary`, which reports two shared model
+//! groups — Gemini, and Claude/GPT — each holding a 5-hour and a weekly bucket,
+//! plus plan-dependent per-model pools such as Gemini 4 Argon.
 //! `GetUserStatus` carries only the plan name; its per-model `quotaInfo` mirrors
 //! whichever bucket is scarcest and must not be read as a window in its own
 //! right.
@@ -21,6 +22,27 @@
 //! its undiscoverable CSRF token is required. Every other local rejection — a
 //! server that is signed out or answering on the wrong protocol — keeps its
 //! own diagnosis.
+//!
+//! The fallback asks `agy` before Google when `agy` is installed: its
+//! `-p "/quota"` reading is what its own Models & Quota page shows, which the
+//! Cloud Code request cannot reproduce for an `agy` account (#450). Only when
+//! `agy` cannot answer does the saved session go to the Cloud Code API.
+//!
+//! `agy` not answering *now* is not the same as having nothing of its own to
+//! show. A cold `agy` start runs past the reading's timeout, and the failure
+//! holds the next attempt off for ten minutes; the Cloud Code figure that
+//! filled that gap is the other tracker — an untouched week, 0% used — shown
+//! as current. So while `agy` is installed, a reading it gave earlier is kept,
+//! stale, for as long as the cache would serve it anyway, and the Cloud Code
+//! API answers only when there is no reading of `agy`'s own to keep.
+//!
+//! That ranking has one sharp edge (#405): a signed-out product's 401/403 is
+//! actionable, so it outranks the `agy` answer that would unlock the fallback
+//! — the running product masks a working saved session. When that product is
+//! the IDE and the user signs it in separately, `[antigravity]
+//! ide_language_server = false` removes the IDE's language server from
+//! discovery, leaving `agy` (and the fallback) to answer as if the IDE were
+//! closed.
 
 use std::time::Duration;
 
@@ -30,10 +52,12 @@ use super::cloud;
 use super::credential::{self, StoredToken};
 use crate::cache::{Cache, acquire_lock_async};
 use crate::error::{AppError, Result};
-use crate::usage::{AntigravitySnapshot, AntigravitySource, UsageWindow};
+use crate::usage::{AntigravitySnapshot, AntigravitySource, ModelPoolWindow, UsageWindow};
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
+const ACCOUNT_CHANGED_DURING_QUOTA: &str =
+    "Antigravity's sign-in changed while reading quota; refresh to read the current account";
 
 const QUOTA_RPC: &str = "exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
 const STATUS_RPC: &str = "exa.language_server_pb.LanguageServerService/GetUserStatus";
@@ -76,6 +100,9 @@ pub enum SavedCredential<'a> {
     Keyring,
     /// Use this raw blob.
     Blob(&'a str),
+    /// Read the blob from this file each time, so a test can model a
+    /// credential that another program rewrites between two reads.
+    File(&'a std::path::Path),
     /// Behave as if the keyring held nothing.
     Absent,
 }
@@ -84,32 +111,232 @@ pub enum SavedCredential<'a> {
 /// [`RemoteOverride::default`], which reads the OS keyring, talks to Google,
 /// and probes the local ports discovery finds; a test supplies each of those
 /// instead so it never touches the real keyring, the network, or `/proc`.
-#[derive(Default)]
 pub struct RemoteOverride<'a> {
     /// Where the saved Google session comes from.
     pub credential: SavedCredential<'a>,
     /// Cloud Code endpoints, in place of [`cloud::Endpoints::default`].
     pub endpoints: Option<&'a cloud::Endpoints>,
-    /// Local base URLs to probe, in place of discovery. `Some(vec![])` means
+    /// Local candidates to probe, in place of discovery. `Some(vec![])` means
     /// "no local server", which is what sends the fetch down the remote path.
-    pub local_bases: Option<Vec<String>>,
+    /// `pid` marks which process owns each listener; tests that model one
+    /// product's two listeners give them the same pid.
+    pub local_bases: Option<Vec<Candidate>>,
+    /// How an expired session is renewed through the `agy` CLI. Off by
+    /// default, so only [`fetch_snapshot`] — which asks for discovery — ever
+    /// runs the real one.
+    pub agy: super::agy::AgyCommand,
+    /// Probe the Antigravity IDE's language server as a candidate. Production
+    /// passes `[antigravity] ide_language_server`; the default keeps it,
+    /// preserving discovery as it has always been.
+    pub ide_language_server: bool,
+    /// Fall back to Google's Cloud Code API with the saved OAuth session when
+    /// local sources cannot answer. Production passes `[antigravity]
+    /// oauth_fallback` (default `false`); tests that exercise the opted-in
+    /// Cloud Code path set this to `true`.
+    pub oauth_fallback: bool,
 }
 
+impl Default for RemoteOverride<'_> {
+    fn default() -> Self {
+        Self {
+            credential: SavedCredential::default(),
+            endpoints: None,
+            local_bases: None,
+            agy: super::agy::AgyCommand::default(),
+            ide_language_server: true,
+            oauth_fallback: false,
+        }
+    }
+}
+
+/// One probe target: the listener's base URL and, when it came from
+/// discovery, the process that owns it. A `missing CSRF` answer spares the
+/// *same process's* remaining listeners and can supersede an ambiguous 401
+/// from one of its auxiliary listeners.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Candidate {
+    /// Normalized `scheme://authority` URL the RPC paths are appended to.
+    pub base: String,
+    /// Owning pid when the listener was discovered; `None` for a bare test
+    /// seam or an override whose port discovery did not see.
+    pub pid: Option<u32>,
+    /// The Antigravity IDE's language server, which [`open_session`] never
+    /// probes. A signed-out IDE answers an actionable 401/403 that outranks a
+    /// working `agy` session (#405), so a user who signs the IDE in
+    /// separately skips it. Discovery sets this only when `[antigravity]
+    /// ide_language_server` is false; an explicit `ANTIGRAVITY_LS_ADDRESS`
+    /// stays a candidate regardless.
+    pub ide: bool,
+}
+
+impl From<String> for Candidate {
+    fn from(base: String) -> Self {
+        Self {
+            base,
+            pid: None,
+            ide: false,
+        }
+    }
+}
+
+/// `[antigravity] ide_language_server`: probe the IDE's language server as a
+/// candidate (`true`, the default) or leave it out of discovery entirely.
+/// This entry point never uses saved credentials for direct Cloud Code calls.
 pub async fn fetch_snapshot(
     client: &reqwest::Client,
     cache: &Cache,
     cache_ttl: Duration,
     oauth: Option<&cloud::OauthClient>,
+    agy_binary: Option<&std::path::Path>,
+    ide_language_server: bool,
+) -> Result<FetchOutcome> {
+    fetch_snapshot_with_policy(
+        client,
+        cache,
+        cache_ttl,
+        oauth,
+        agy_binary,
+        ide_language_server,
+        false,
+    )
+    .await
+}
+
+/// `[antigravity] oauth_fallback`: allow falling back to Google's Cloud Code
+/// API with the saved OAuth session (`false`, the default — opt-in) or restrict
+/// to local/official sources (`language_server` loopback RPC and
+/// `agy -p "/quota"`).
+pub(crate) async fn fetch_snapshot_with_policy(
+    client: &reqwest::Client,
+    cache: &Cache,
+    cache_ttl: Duration,
+    oauth: Option<&cloud::OauthClient>,
+    agy_binary: Option<&std::path::Path>,
+    ide_language_server: bool,
+    oauth_fallback: bool,
 ) -> Result<FetchOutcome> {
     fetch_snapshot_at(
         client,
         cache,
         cache_ttl,
         oauth,
-        RemoteOverride::default(),
+        RemoteOverride {
+            agy: agy_binary.map_or(super::agy::AgyCommand::Discover, |path| {
+                super::agy::AgyCommand::At(path.to_path_buf())
+            }),
+            ide_language_server,
+            oauth_fallback,
+            ..Default::default()
+        },
         Utc::now(),
     )
     .await
+}
+
+/// Refresh one status-line account. Local RPC identifies itself; the `agy`
+/// fallback must match the CLI's saved ID-token email before and after the
+/// reading. Its credential fingerprint continues to scope the shared cache.
+pub(crate) async fn fetch_account_snapshot(
+    client: &reqwest::Client,
+    cache: &Cache,
+    cache_ttl: Duration,
+    account: &str,
+    agy_binary: Option<&std::path::Path>,
+    ide_language_server: bool,
+    oauth_fallback: bool,
+) -> Result<FetchOutcome> {
+    fetch_account_snapshot_at(
+        client,
+        cache,
+        cache_ttl,
+        account,
+        RemoteOverride {
+            agy: agy_binary.map_or(super::agy::AgyCommand::Discover, |path| {
+                super::agy::AgyCommand::At(path.to_path_buf())
+            }),
+            ide_language_server,
+            oauth_fallback,
+            ..Default::default()
+        },
+        Utc::now(),
+    )
+    .await
+}
+
+async fn fetch_account_snapshot_at(
+    client: &reqwest::Client,
+    cache: &Cache,
+    cache_ttl: Duration,
+    account: &str,
+    mut remote: RemoteOverride<'_>,
+    now: DateTime<Utc>,
+) -> Result<FetchOutcome> {
+    let local = fetch_snapshot_at(
+        client,
+        cache,
+        cache_ttl,
+        None,
+        RemoteOverride {
+            credential: SavedCredential::Absent,
+            local_bases: remote.local_bases.clone(),
+            ide_language_server: remote.ide_language_server,
+            ..Default::default()
+        },
+        now,
+    )
+    .await;
+    let account_key = format!("acct:{account}");
+    if local.as_ref().is_ok_and(|reading| {
+        !reading.stale
+            && reading.snapshot.source == AntigravitySource::Local
+            && reading.snapshot.account == account_key
+    }) {
+        return local;
+    }
+    if local.as_ref().is_err_and(is_auth_rejection) {
+        return local;
+    }
+
+    if !remote.agy.is_available() {
+        return local;
+    }
+    let credential = remote.credential;
+    let Ok(before) = saved_session(
+        credential,
+        RemoteFallbackReason::NoLocalServer,
+        remote.oauth_fallback,
+    ) else {
+        return local;
+    };
+    if before.account_hash.as_deref() != Some(account) {
+        return local;
+    }
+    // A local server for another account must not block this account's CLI.
+    remote.local_bases = Some(Vec::new());
+    let cli_cache = Cache::at(cache.dir().join("agy").join(&before.fingerprint));
+    let mut reading =
+        match fetch_snapshot_inner(client, &cli_cache, cache_ttl, None, remote, now, true).await {
+            Ok(reading) => reading,
+            Err(AppError::Credentials(message)) if message == ACCOUNT_CHANGED_DURING_QUOTA => {
+                return Err(AppError::Credentials(message));
+            }
+            Err(_) => return local,
+        };
+    let Ok(after) = saved_session(credential, RemoteFallbackReason::NoLocalServer, false) else {
+        return Err(AppError::Credentials(ACCOUNT_CHANGED_DURING_QUOTA.into()));
+    };
+    if after.fingerprint != before.fingerprint || after.account_hash.as_deref() != Some(account) {
+        return Err(AppError::Credentials(ACCOUNT_CHANGED_DURING_QUOTA.into()));
+    }
+    if reading.snapshot.source != AntigravitySource::Agy
+        || reading.snapshot.account != remote_account(&before.fingerprint)
+    {
+        return local;
+    }
+    // Only the returned reading gets the session identity. Persisted quota
+    // and OAuth caches retain their existing credential-bound fingerprint.
+    reading.snapshot.account = account_key;
+    Ok(reading)
 }
 
 /// Clock seam for [`fetch_snapshot`], so window expiry can be exercised at
@@ -123,6 +350,18 @@ pub async fn fetch_snapshot_at(
     remote: RemoteOverride<'_>,
     now: DateTime<Utc>,
 ) -> Result<FetchOutcome> {
+    fetch_snapshot_inner(client, cache, cache_ttl, oauth, remote, now, false).await
+}
+
+async fn fetch_snapshot_inner(
+    client: &reqwest::Client,
+    cache: &Cache,
+    cache_ttl: Duration,
+    oauth: Option<&cloud::OauthClient>,
+    remote: RemoteOverride<'_>,
+    now: DateTime<Utc>,
+    agy_only: bool,
+) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
@@ -135,17 +374,43 @@ pub async fn fetch_snapshot_at(
     // account just as cheaply: reading the keyring is local, and only the
     // quota call itself goes to the network — after the fresh-cache check,
     // like the local RPC.
-    let origin = match open_session(client, remote.local_bases.as_deref()).await {
+    let origin = match open_session(
+        client,
+        remote.local_bases.as_deref(),
+        remote.ide_language_server,
+    )
+    .await
+    {
         Ok(session) => Origin::Local(Ok(session)),
         Err(error) => match remote_fallback_reason(&error) {
-            Some(reason) => Origin::Remote(saved_session(remote.credential, reason)),
+            Some(reason) if remote.agy.is_available() || (!agy_only && remote.oauth_fallback) => {
+                Origin::Fallback(saved_session(
+                    remote.credential,
+                    reason,
+                    remote.oauth_fallback,
+                ))
+            }
+            Some(reason) => Origin::Unavailable(oauth_fallback_disabled(reason)),
             None => Origin::Local(Err(error)),
         },
     };
     let account = origin.account();
 
-    if let Some(bytes) = cache.fresh_payload(cache_ttl)?
+    // The fallback path starts `agy` when there is one; see
+    // [`super::agy::QUOTA_INTERVAL`] for why it is not run on every TTL.
+    let cache_ttl = match origin {
+        Origin::Fallback(Ok(_)) if remote.agy.is_available() => {
+            cache_ttl.max(super::agy::QUOTA_INTERVAL)
+        }
+        _ => cache_ttl,
+    };
+    let auth_rejected = matches!(&origin, Origin::Local(Err(e)) if is_auth_rejection(e));
+    if !auth_rejected
+        && !matches!(origin, Origin::Unavailable(_))
+        && let Some(bytes) = cache.fresh_payload(cache_ttl)?
         && let Ok(outcome) = reuse_cache(bytes, cache, false, account.as_deref(), now)
+        && (remote.oauth_fallback && !agy_only
+            || outcome.snapshot.source != AntigravitySource::Remote)
     {
         return Ok(outcome);
     }
@@ -154,7 +419,29 @@ pub async fn fetch_snapshot_at(
     let endpoints = remote.endpoints.unwrap_or(&default_endpoints);
     let live = match origin {
         Origin::Local(session) => fetch_live(client, session).await,
-        Origin::Remote(token) => fetch_remote(client, cache, oauth, endpoints, token, now).await,
+        Origin::Unavailable(err) => Err(err),
+        Origin::Fallback(token) => {
+            let fallback = FallbackContext {
+                agy: &remote.agy,
+                credential: remote.credential,
+                oauth_fallback: remote.oauth_fallback,
+                agy_only,
+            };
+            match fetch_fallback(client, cache, oauth, endpoints, token, fallback, now).await {
+                Ok(FallbackReading::Live(snap)) => Ok(snap),
+                Ok(FallbackReading::Kept(outcome)) => return Ok(outcome),
+                Ok(FallbackReading::Backoff(remaining)) => {
+                    return Err(AppError::Http {
+                        status: 429,
+                        body: format!(
+                            "rate limited; next attempt in {}",
+                            crate::cache::human_backoff(remaining)
+                        ),
+                    });
+                }
+                Err(e) => Err(e),
+            }
+        }
     };
 
     match live {
@@ -163,7 +450,16 @@ pub async fn fetch_snapshot_at(
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
+        Err(AppError::Credentials(message)) if message == ACCOUNT_CHANGED_DURING_QUOTA => {
+            cache.mark_stale();
+            Err(AppError::Credentials(message))
+        }
         Err(e) if e.is_transient() => fallback_silent(cache, now, e),
+        Err(AppError::Http { status, body }) if matches!(status, 401 | 403) => {
+            cache.mark_stale();
+            let _ = cache.write_last_error(status, &body);
+            Err(AppError::Http { status, body })
+        }
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
@@ -190,8 +486,13 @@ struct Session {
 /// Which source this fetch will draw on, decided before the cache is consulted
 /// so a fresh payload can be checked against the right account.
 enum Origin {
+    /// Local loopback `language_server` RPC.
     Local(Result<Session>),
-    Remote(Result<StoredToken>),
+    /// Post-RPC fallback: `agy -p "/quota"` and (when `oauth_fallback` is
+    /// enabled) the Cloud Code API.
+    Fallback(Result<StoredToken>),
+    /// No local server, no `agy` CLI, and `oauth_fallback` is disabled.
+    Unavailable(AppError),
 }
 
 impl Origin {
@@ -199,14 +500,18 @@ impl Origin {
     fn account(&self) -> Option<String> {
         match self {
             Origin::Local(Ok(session)) => Some(session.account.clone()),
-            Origin::Remote(Ok(token)) => Some(remote_account(&token.fingerprint)),
-            Origin::Local(Err(_)) | Origin::Remote(Err(_)) => None,
+            Origin::Fallback(Ok(token)) => Some(remote_account(&token.fingerprint)),
+            Origin::Local(Err(_)) | Origin::Fallback(Err(_)) | Origin::Unavailable(_) => None,
         }
     }
 }
 
 fn no_local_server() -> AppError {
     AppError::Credentials(NO_LOCAL_SERVER.into())
+}
+
+fn oauth_fallback_disabled(reason: RemoteFallbackReason) -> AppError {
+    AppError::Credentials(format!("{} (oauth_fallback is disabled)", reason.message()))
 }
 
 #[derive(Clone, Copy)]
@@ -225,8 +530,10 @@ impl RemoteFallbackReason {
 }
 
 /// Local failures the saved Google session is allowed to answer. The `agy`
-/// response is matched structurally and exactly; an arbitrary local `401`
-/// remains a signed-out diagnosis and never triggers remote traffic.
+/// CSRF refusal is matched on status, code, and the `missing CSRF token`
+/// wording (including the `unauthenticated:` prefix `agy` 1.3.1 added). An
+/// arbitrary local `401` remains a signed-out diagnosis and never triggers
+/// remote traffic.
 fn remote_fallback_reason(error: &AppError) -> Option<RemoteFallbackReason> {
     if matches!(error, AppError::Credentials(message) if message == NO_LOCAL_SERVER) {
         Some(RemoteFallbackReason::NoLocalServer)
@@ -237,33 +544,105 @@ fn remote_fallback_reason(error: &AppError) -> Option<RemoteFallbackReason> {
     }
 }
 
+/// A failure can be superseded only if it was a bare 401, sent without a
+/// discovered CSRF token to a loopback listener with a known owner.
+struct ProbeError {
+    auxiliary_401_pid: Option<u32>,
+    error: AppError,
+}
+
+struct ProbePlan {
+    candidates: Vec<Candidate>,
+    // A configured address keeps its precedence even if discovery saw it
+    // too, associated it with a PID, and deduplicated the discovered entry.
+    explicit_base: Option<String>,
+}
+
 /// Walk every candidate language server until one identifies itself. A machine
 /// can host more than one — the desktop app, the IDE and an interactive `agy`
 /// session each run their own — and only some of them are signed in.
 ///
 /// `bases` replaces discovery when given; see [`RemoteOverride::local_bases`].
-async fn open_session(client: &reqwest::Client, bases: Option<&[String]>) -> Result<Session> {
-    let bases = bases.map_or_else(candidate_bases, <[String]>::to_vec);
-    if bases.is_empty() {
+/// Candidates marked as the IDE's language server are excluded before
+/// anything is probed, so an IDE-only machine with `[antigravity]
+/// ide_language_server = false` falls through to the saved session exactly as
+/// if the IDE were closed — its signed-out 401/403 must not mask a working
+/// `agy` session (#405).
+async fn open_session(
+    client: &reqwest::Client,
+    bases: Option<&[Candidate]>,
+    ide_language_server: bool,
+) -> Result<Session> {
+    let plan = bases.map_or_else(
+        || candidate_bases(ide_language_server),
+        |bases| ProbePlan {
+            candidates: bases.to_vec(),
+            explicit_base: None,
+        },
+    );
+    probe_session(client, plan).await
+}
+
+async fn probe_session(client: &reqwest::Client, plan: ProbePlan) -> Result<Session> {
+    let candidates: Vec<Candidate> = plan.candidates.into_iter().filter(|c| !c.ide).collect();
+    if candidates.is_empty() {
         return Err(no_local_server());
     }
 
-    let mut errors = Vec::new();
-    for base in bases {
-        let csrf = fetch_csrf(client, &base).await;
-        match post_rpc(client, &base, csrf.as_deref(), STATUS_RPC).await {
+    let mut errors: Vec<ProbeError> = Vec::new();
+    // Products already proved unusable. Skipping *their* remaining ports —
+    // not the whole list — is what keeps a second product's RPC listener
+    // reachable: the candidates are flattened rank by rank, so the port after
+    // an `agy` answer can belong to a different process.
+    let mut blocked_pids = std::collections::HashSet::new();
+    for candidate in candidates {
+        if candidate.pid.is_some_and(|pid| blocked_pids.contains(&pid)) {
+            continue;
+        }
+        let csrf = fetch_csrf(client, &candidate.base).await;
+        match post_rpc(client, &candidate.base, csrf.as_deref(), STATUS_RPC).await {
             Ok(v) => {
                 return Ok(Session {
-                    base,
+                    base: candidate.base,
                     csrf,
                     plan: plan_from_status(&v),
                     account: account_key(&v),
                 });
             }
-            Err(e) => errors.push(e),
+            Err(e) => {
+                // `agy` — and Antigravity 2.0 when authenticated UI bootstrap
+                // omits `csrfToken` — require a CSRF token we cannot discover.
+                // The configured endpoint never participates in error
+                // supersession, even if discovery attributed its port to a
+                // known PID. It can still spare that PID's remaining probes.
+                let sibling_pid = candidate
+                    .pid
+                    .filter(|_| plan.explicit_base.as_deref() != Some(candidate.base.as_str()));
+                if is_missing_csrf(&e) {
+                    if let Some(pid) = candidate.pid {
+                        blocked_pids.insert(pid);
+                    }
+                    if csrf.is_none()
+                        && let Some(pid) = sibling_pid
+                    {
+                        errors.retain(|entry| entry.auxiliary_401_pid != Some(pid));
+                    }
+                }
+                let auxiliary_401_pid = sibling_pid.filter(|_| {
+                    csrf.is_none()
+                        && matches!(&e, AppError::Http { status: 401, body }
+                            if body.trim_ascii().eq_ignore_ascii_case("unauthorized"))
+                });
+                errors.push(ProbeError {
+                    auxiliary_401_pid,
+                    error: e,
+                });
+            }
         }
     }
-    Err(select_probe_error(errors))
+    Err(select_probe_error(
+        errors.into_iter().map(|entry| entry.error),
+    ))
 }
 
 /// Which failure to report when no candidate answered.
@@ -282,7 +661,7 @@ async fn open_session(client: &reqwest::Client, bases: Option<&[String]>) -> Res
 /// tie-breaking — see [`is_tls_echo`]. Being an `Http`, it is not transient, so
 /// letting it stand as "the last failure" turns a product that simply is not
 /// serving RPC into a visible error about a protocol the user never chose.
-fn select_probe_error(errors: Vec<AppError>) -> AppError {
+fn select_probe_error(errors: impl IntoIterator<Item = AppError>) -> AppError {
     let mut actionable = None;
     let mut missing_csrf = None;
     let mut last = None;
@@ -309,8 +688,9 @@ fn select_probe_error(errors: Vec<AppError>) -> AppError {
 
 /// `agy` currently serves no page containing its CSRF token, then returns this
 /// structured response from the status RPC. Matching the status, code, and
-/// message avoids treating an unrelated local service or a genuinely
-/// signed-out Antigravity product as permission to use the cloud fallback.
+/// the `missing CSRF token` wording avoids treating an unrelated local service
+/// or a genuinely signed-out Antigravity product as permission to use the
+/// cloud fallback. `agy` 1.3.1 prefixes that wording with `unauthenticated:`.
 fn is_missing_csrf(error: &AppError) -> bool {
     let AppError::Http { status: 401, body } = error else {
         return false;
@@ -322,8 +702,17 @@ fn is_missing_csrf(error: &AppError) -> bool {
         (body["code"].as_str(), body["message"].as_str()),
         (Some(code), Some(message))
             if code.eq_ignore_ascii_case("unauthenticated")
-                && message.trim().eq_ignore_ascii_case("missing CSRF token")
+                && is_missing_csrf_message(message)
     )
+}
+
+/// Historical wording, or that wording as the last colon-separated field so
+/// `agy` 1.3.1's `unauthenticated: missing CSRF token` still matches.
+fn is_missing_csrf_message(message: &str) -> bool {
+    message
+        .rsplit(':')
+        .next()
+        .is_some_and(|part| part.trim().eq_ignore_ascii_case("missing CSRF token"))
 }
 
 /// An error the user can do something about, as opposed to "that product is not
@@ -377,17 +766,23 @@ async fn fetch_live(
 fn saved_session(
     credential: SavedCredential<'_>,
     reason: RemoteFallbackReason,
+    oauth_fallback: bool,
 ) -> Result<StoredToken> {
     let raw = match credential {
         SavedCredential::Keyring => credential::read()?,
         SavedCredential::Blob(blob) => Some(blob.to_string()),
+        SavedCredential::File(path) => std::fs::read_to_string(path).ok(),
         SavedCredential::Absent => None,
     };
     let Some(raw) = raw else {
-        return Err(AppError::Credentials(format!(
-            "{} {NO_SAVED_SESSION}",
-            reason.message()
-        )));
+        return if oauth_fallback {
+            Err(AppError::Credentials(format!(
+                "{} {NO_SAVED_SESSION}",
+                reason.message()
+            )))
+        } else {
+            Err(oauth_fallback_disabled(reason))
+        };
     };
     credential::parse_keyring_blob(&raw)
 }
@@ -409,7 +804,7 @@ fn session_expired() -> AppError {
 fn refresh_unconfigured() -> AppError {
     AppError::Credentials(
         "Antigravity's saved Google session expired and ai-usagebar has no OAuth client to \
-         refresh it; open Antigravity to sign in again, or set [antigravity] oauth_client_id \
+         refresh it; open Antigravity (or run `agy`) to sign in again, or set [antigravity] oauth_client_id \
          and oauth_client_secret in config.toml"
             .into(),
     )
@@ -433,10 +828,27 @@ struct AccessToken {
     just_refreshed: bool,
 }
 
-/// Pick the freshest usable access token without going to the network: the
-/// one this program persisted after its last refresh, if it outlives the
+/// The freshest usable access token there is without going to the network:
+/// the one this program persisted after its last refresh, if it outlives the
 /// keyring's and is not about to expire; else the keyring's own while it
-/// lasts. Only when both are spent does this refresh.
+/// lasts.
+fn current_access_token(
+    oauth_path: &std::path::Path,
+    token: &StoredToken,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    if let Some(persisted) = cloud::read_persisted(oauth_path, &token.fingerprint)
+        && token
+            .expires_at
+            .is_none_or(|keyring| persisted.expires_at > keyring)
+        && !cloud::needs_refresh(Some(persisted.expires_at), now)
+    {
+        return Some(persisted.access_token);
+    }
+    (!cloud::needs_refresh(token.expires_at, now)).then(|| token.access_token.clone())
+}
+
+/// [`current_access_token`], and only when both are spent, a refresh.
 async fn resolve_access_token(
     client: &reqwest::Client,
     oauth: Option<&cloud::OauthClient>,
@@ -445,20 +857,9 @@ async fn resolve_access_token(
     token: &StoredToken,
     now: DateTime<Utc>,
 ) -> Result<AccessToken> {
-    if let Some(persisted) = cloud::read_persisted(oauth_path, &token.fingerprint)
-        && token
-            .expires_at
-            .is_none_or(|keyring| persisted.expires_at > keyring)
-        && !cloud::needs_refresh(Some(persisted.expires_at), now)
-    {
+    if let Some(value) = current_access_token(oauth_path, token, now) {
         return Ok(AccessToken {
-            value: persisted.access_token,
-            just_refreshed: false,
-        });
-    }
-    if !cloud::needs_refresh(token.expires_at, now) {
-        return Ok(AccessToken {
-            value: token.access_token.clone(),
+            value,
             just_refreshed: false,
         });
     }
@@ -496,32 +897,198 @@ async fn refresh_and_persist(
     })
 }
 
-/// Quota through the Cloud Code API, as the signed-in Google account.
-///
-/// A rejected token gets one refresh and one retry, unless it was refreshed a
-/// moment ago — then the rejection is Google's verdict on the session, and
-/// the user has to sign in again. The plan name is best-effort: the summary is
-/// the figure, and a missing name must not cost it.
-async fn fetch_remote(
+/// Inputs shared by the post-RPC fallback tiers: the `agy` CLI command, where
+/// to re-read the saved credential after `agy` runs, whether direct Google
+/// OAuth / Cloud Code requests are opted in, and whether this caller restricts
+/// quota to `agy` only (`fetch_account_snapshot_at`).
+struct FallbackContext<'a> {
+    agy: &'a super::agy::AgyCommand,
+    credential: SavedCredential<'a>,
+    oauth_fallback: bool,
+    agy_only: bool,
+}
+
+impl FallbackContext<'_> {
+    /// Run `agy` to renew the saved session, then read it again. `None` when
+    /// `agy` did not run or left nothing readable, so the caller keeps the
+    /// error that sent it here.
+    async fn renew_session(&self, cache: &Cache, now: DateTime<Utc>) -> Option<StoredToken> {
+        if !super::agy::renew_session(self.agy, cache, now).await {
+            return None;
+        }
+        let raw = match self.credential {
+            SavedCredential::Keyring => credential::read().ok().flatten()?,
+            SavedCredential::Blob(blob) => blob.to_string(),
+            SavedCredential::File(path) => std::fs::read_to_string(path).ok()?,
+            SavedCredential::Absent => return None,
+        };
+        credential::parse_keyring_blob(&raw).ok()
+    }
+}
+
+/// What the post-RPC fallback produced: a reading taken on this poll, to be
+/// cached as fresh, or `agy`'s earlier one served in place of a Cloud Code
+/// figure, already an outcome because it is stale by construction.
+enum FallbackReading {
+    Live(AntigravitySnapshot),
+    Kept(FetchOutcome),
+    /// A pre-network refusal, not a failed request: do not record it as a new
+    /// HTTP error or extend the backoff that is already counting down.
+    Backoff(Duration),
+}
+
+/// Post-RPC fallback cascade: try the official `agy -p "/quota"` CLI first
+/// (keeping its last cached reading while valid), and only fall back to direct
+/// Cloud Code OAuth requests when `oauth_fallback` is opted in and this caller
+/// is not `agy_only`.
+async fn fetch_fallback(
     client: &reqwest::Client,
     cache: &Cache,
     oauth: Option<&cloud::OauthClient>,
     endpoints: &cloud::Endpoints,
     token: Result<StoredToken>,
+    fallback: FallbackContext<'_>,
     now: DateTime<Utc>,
-) -> Result<AntigravitySnapshot> {
+) -> Result<FallbackReading> {
     let token = token?;
+
+    // Tier 2: official `agy -p "/quota"` CLI (or its last cached reading).
+    if let Some(reading) = fetch_via_agy(client, cache, endpoints, &token, &fallback, now).await? {
+        return Ok(reading);
+    }
+
+    // Tier 3: direct Cloud Code API with the saved OAuth session (opt-in).
+    if !fallback.oauth_fallback {
+        return Err(AppError::Other(
+            "Antigravity: `agy` did not return a quota reading (oauth_fallback is disabled)".into(),
+        ));
+    }
+    if fallback.agy_only {
+        return Err(AppError::Other(
+            "Antigravity: `agy` did not return a quota reading".into(),
+        ));
+    }
+
+    fetch_via_cloud_code(client, cache, oauth, endpoints, token, &fallback, now).await
+}
+
+/// Tier 2: ask `agy -p "/quota"` directly (#450), or keep its last reading
+/// stale when `agy` is installed but temporarily fails.
+///
+/// `agy` output names no plan; when `oauth_fallback` is enabled, a plan is
+/// looked up only with a token that is still good, never at the price of a
+/// refresh. When `oauth_fallback` is disabled, no Cloud Code request is sent
+/// and [`DEFAULT_PLAN`] is used.
+async fn fetch_via_agy(
+    client: &reqwest::Client,
+    cache: &Cache,
+    endpoints: &cloud::Endpoints,
+    token: &StoredToken,
+    fallback: &FallbackContext<'_>,
+    now: DateTime<Utc>,
+) -> Result<Option<FallbackReading>> {
     let oauth_path = cloud::oauth_cache_path(cache);
+    match super::agy::quota_snapshot(fallback.agy, cache, now).await {
+        Some(mut snap) => {
+            snap.plan = if fallback.oauth_fallback && !fallback.agy_only {
+                let access = current_access_token(&oauth_path, token, now)
+                    .filter(|_| cache.backoff_remaining().is_none());
+                match access {
+                    Some(access) => cloud::fetch_plan(client, endpoints, &access).await,
+                    None => None,
+                }
+            } else {
+                None
+            }
+            .unwrap_or_else(|| DEFAULT_PLAN.to_string());
+            // The CLI can switch or renew a sign-in while it runs. Verify
+            // its binding under the fetch lock, before this payload can be
+            // persisted or replace a known-good reading.
+            let current = saved_session(
+                fallback.credential,
+                RemoteFallbackReason::NoLocalServer,
+                false,
+            );
+            if !current.is_ok_and(|current| {
+                current.fingerprint == token.fingerprint
+                    && current.account_hash == token.account_hash
+            }) {
+                return Err(AppError::Credentials(ACCOUNT_CHANGED_DURING_QUOTA.into()));
+            }
+            snap.account = remote_account(&token.fingerprint);
+            snap.source = AntigravitySource::Agy;
+            Ok(Some(FallbackReading::Live(snap)))
+        }
+        None if fallback.agy.is_available() => {
+            Ok(
+                kept_agy_reading(cache, &remote_account(&token.fingerprint), now)
+                    .map(FallbackReading::Kept),
+            )
+        }
+        None => Ok(None),
+    }
+}
+
+/// Tier 3 (opt-in via `oauth_fallback = true`): query Google's Cloud Code API
+/// directly with the saved OAuth session.
+///
+/// A rejected token gets one refresh and one retry, unless it was refreshed a
+/// moment ago — then the rejection is Google's verdict on the session, and the
+/// user has to sign in again. A plan-verdict 403 (`SUBSCRIPTION_REQUIRED`,
+/// #405) is passed through untouched, without spending a refresh or an `agy`
+/// run on a session that is fine. The plan name is best-effort: the summary is
+/// the figure, and a missing name must not cost it.
+async fn fetch_via_cloud_code(
+    client: &reqwest::Client,
+    cache: &Cache,
+    oauth: Option<&cloud::OauthClient>,
+    endpoints: &cloud::Endpoints,
+    mut token: StoredToken,
+    fallback: &FallbackContext<'_>,
+    now: DateTime<Utc>,
+) -> Result<FallbackReading> {
+    let oauth_path = cloud::oauth_cache_path(cache);
+    // Local RPC and `agy` can still answer after a cached window expires.
+    // Once neither has a figure, honor the shared backoff before any OAuth
+    // refresh or Cloud Code request; rejected cache bytes cannot bypass it.
+    if let Some(remaining) = cache.backoff_remaining() {
+        return Ok(FallbackReading::Backoff(remaining));
+    }
     let mut access =
-        resolve_access_token(client, oauth, endpoints, &oauth_path, &token, now).await?;
+        match resolve_access_token(client, oauth, endpoints, &oauth_path, &token, now).await {
+            Ok(access) => access,
+            // Without an OAuth client this program cannot renew the session
+            // itself, but the `agy` CLI can.
+            Err(e) if oauth.is_none() => {
+                let Some(renewed) = fallback.renew_session(cache, now).await else {
+                    return Err(e);
+                };
+                token = renewed;
+                resolve_access_token(client, oauth, endpoints, &oauth_path, &token, now).await?
+            }
+            Err(e) => return Err(e),
+        };
 
     let quota = match cloud::fetch_quota(client, endpoints, &access.value).await {
+        // The plan is the problem, not the session: refreshing or running
+        // `agy` would only repeat the same verdict.
+        Err(e) if cloud::is_no_plan_quota(&e) => return Err(e),
         Err(e) if is_auth_rejection(&e) && !access.just_refreshed => {
-            access = refresh_and_persist(client, oauth, endpoints, &oauth_path, &token).await?;
+            access = if oauth.is_none() {
+                let Some(renewed) = fallback.renew_session(cache, now).await else {
+                    return Err(refresh_unconfigured());
+                };
+                token = renewed;
+                resolve_access_token(client, oauth, endpoints, &oauth_path, &token, now).await?
+            } else {
+                refresh_and_persist(client, oauth, endpoints, &oauth_path, &token).await?
+            };
             cloud::fetch_quota(client, endpoints, &access.value)
                 .await
                 .map_err(|e| {
-                    if is_auth_rejection(&e) {
+                    if cloud::is_no_plan_quota(&e) {
+                        e
+                    } else if is_auth_rejection(&e) {
                         session_expired()
                     } else {
                         e
@@ -538,7 +1105,26 @@ async fn fetch_remote(
     let mut snap = parse_quota_summary(&quota, plan)?;
     snap.account = remote_account(&token.fingerprint);
     snap.source = AntigravitySource::Remote;
-    Ok(snap)
+    Ok(FallbackReading::Live(snap))
+}
+
+/// `agy`'s last reading for `account`, served stale, or `None` when the cache
+/// holds nothing of the kind: no payload, one past [`MAX_STALE`], another
+/// account's, one whose window has rolled over, or a Cloud Code figure — the
+/// very thing this exists not to repeat. The caller then goes on to the Cloud
+/// Code API as before, so the error this hands the shared policy is never
+/// shown; it only names the branch.
+///
+/// [`MAX_STALE`]: crate::cache::MAX_STALE
+fn kept_agy_reading(cache: &Cache, account: &str, now: DateTime<Utc>) -> Option<FetchOutcome> {
+    let not_agys = || AppError::Other("Antigravity: no reading of `agy`'s own to keep".into());
+    crate::outcome::fallback(cache, None, not_agys(), |bytes| {
+        let snap = parse_cache_at(bytes, Some(account), now)?;
+        (snap.source == AntigravitySource::Agy)
+            .then_some(snap)
+            .ok_or_else(not_agys)
+    })
+    .ok()
 }
 
 /// Identity of the signed-in account, fingerprinted rather than stored in
@@ -548,13 +1134,11 @@ async fn fetch_remote(
 fn account_key(user_status: &serde_json::Value) -> String {
     let email = user_status["userStatus"]["email"]
         .as_str()
+        .map(str::trim)
         .filter(|s| !s.is_empty());
     match email {
         Some(e) => {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            e.hash(&mut h);
-            format!("acct:{:016x}", h.finish())
+            format!("acct:{}", super::account_hash(e))
         }
         None => "acct:unknown".to_string(),
     }
@@ -628,7 +1212,8 @@ pub fn plan_from_status(v: &serde_json::Value) -> String {
 ///
 /// Buckets are keyed by `bucketId` (`gemini-5h`, `gemini-weekly`, `3p-5h`,
 /// `3p-weekly`), falling back to the group display name plus the `window`
-/// discriminator so a renamed bucket id still lands in the right slot.
+/// discriminator so a renamed bucket id still lands in the right slot. The
+/// fallback only runs when no canonical id arrived at all.
 /// One bucket, named the way the response named it.
 fn describe_bucket(group_name: &str, id: &str, window: Option<&str>) -> String {
     let id = if id.is_empty() { "<unnamed>" } else { id };
@@ -669,10 +1254,35 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
         .or_else(|| v["groups"].as_array())
         .ok_or_else(|| AppError::Other("antigravity: quota summary has no groups".into()))?;
 
-    let mut gemini_5h = None;
-    let mut gemini_weekly = None;
-    let mut tp_5h = None;
-    let mut tp_weekly = None;
+    // Slot order: Gemini 5h, Gemini weekly, Claude/GPT 5h, Claude/GPT weekly.
+    const SLOT_NAMES: [&str; 4] = [
+        "Gemini 5h",
+        "Gemini weekly",
+        "Claude/GPT 5h",
+        "Claude/GPT weekly",
+    ];
+    const CANONICAL_IDS: [&str; 4] = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
+    let is_canonical = |bucket: &serde_json::Value| {
+        CANONICAL_IDS.contains(&bucket["bucketId"].as_str().unwrap_or_default())
+    };
+    let shares_a_slot = |group: &serde_json::Value| {
+        group["buckets"]
+            .as_array()
+            .is_some_and(|buckets| buckets.iter().any(is_canonical))
+    };
+    // Besides the two shared groups, the summary carries pools of their own,
+    // such as "Gemini 4 Argon" (`gemini-argon-wtu-weekly`), whose ids look like
+    // a shared bucket to the prefix/suffix heuristic. While any canonical id is
+    // present, a group holding none of them is such a pool and is shown under
+    // its own name. Only when no canonical id arrived at all — the ids were
+    // renamed — are slots inferred from id prefixes and group names.
+    let renamed = !groups.iter().any(shares_a_slot);
+
+    // Per slot, the buckets whose id is the canonical one and the buckets that
+    // only look like it. A canonical id always wins.
+    let mut exact: [Vec<&serde_json::Value>; 4] = Default::default();
+    let mut inferred: [Vec<&serde_json::Value>; 4] = Default::default();
+    let mut pools: Vec<(&str, &serde_json::Value, bool)> = Vec::new();
     // What the response actually offered, so a summary we cannot use says so
     // instead of only naming what it wanted. Bucket ids and group names are
     // quota vocabulary, not account data.
@@ -683,9 +1293,14 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
         let Some(buckets) = group["buckets"].as_array() else {
             continue;
         };
+        let own_pool = !renamed && !shares_a_slot(group);
         for bucket in buckets {
             let id = bucket["bucketId"].as_str().unwrap_or_default();
             seen.push(describe_bucket(group_name, id, bucket["window"].as_str()));
+            if let Some(slot) = CANONICAL_IDS.iter().position(|c| *c == id) {
+                exact[slot].push(bucket);
+                continue;
+            }
             let window = bucket["window"].as_str().unwrap_or_default();
             let is_weekly = if id.ends_with("weekly") || window == "weekly" {
                 true
@@ -696,6 +1311,15 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
                 // so it cannot overwrite a known slot.
                 continue;
             };
+            if own_pool {
+                pools.push((group_name, bucket, is_weekly));
+                continue;
+            }
+            // A noncanonical bucket inside a shared group cannot supply a
+            // missing shared window, even when its prefix and cadence match.
+            if !renamed {
+                continue;
+            }
             let is_gemini = if id.starts_with("gemini") {
                 true
             } else if id.starts_with("3p") {
@@ -705,30 +1329,63 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
             } else if group_name.contains("Claude") || group_name.contains("GPT") {
                 false
             } else {
-                // Likewise, an unrelated future group is not implicitly the
-                // third-party pool.
+                // An unrelated group is not implicitly the third-party pool;
+                // it is one of its own.
+                pools.push((group_name, bucket, is_weekly));
                 continue;
             };
 
-            let (slot, slot_name) = match (is_gemini, is_weekly) {
-                (true, false) => (&mut gemini_5h, "Gemini 5h"),
-                (true, true) => (&mut gemini_weekly, "Gemini weekly"),
-                (false, false) => (&mut tp_5h, "Claude/GPT 5h"),
-                (false, true) => (&mut tp_weekly, "Claude/GPT weekly"),
-            };
-            let parsed = usage_window(bucket, is_weekly)?;
-            if slot.replace(parsed).is_some() {
+            let slot = usize::from(!is_gemini) * 2 + usize::from(is_weekly);
+            inferred[slot].push(bucket);
+        }
+    }
+
+    // Infer slots only when the whole response has no canonical ids. Two
+    // candidates at the same rank cannot be told apart, so that is an error
+    // rather than a guess.
+    let mut slots: [Option<UsageWindow>; 4] = Default::default();
+    for slot in 0..4 {
+        let candidates = if renamed {
+            &inferred[slot]
+        } else {
+            &exact[slot]
+        };
+        match candidates.as_slice() {
+            [] => {}
+            [bucket] => slots[slot] = Some(usage_window(bucket, slot % 2 == 1)?),
+            _ => {
                 return Err(AppError::Schema(format!(
-                    "antigravity: duplicate {slot_name} bucket"
+                    "antigravity: duplicate {} bucket",
+                    SLOT_NAMES[slot]
                 )));
             }
         }
     }
+    let [gemini_5h, gemini_weekly, tp_5h, tp_weekly] = slots;
+
+    // A pool that will not parse is left out rather than failing the parse:
+    // it must not take the shared windows down with it, and showing nothing
+    // for it is not showing a figure that did not arrive.
+    let model_pools: Vec<ModelPoolWindow> = pools
+        .into_iter()
+        .filter_map(|(group_name, bucket, is_weekly)| {
+            let window = usage_window(bucket, is_weekly).ok()?;
+            Some(ModelPoolWindow {
+                name: pool_name(group_name, bucket),
+                window,
+            })
+        })
+        .collect();
 
     // Not every product offers every window: Antigravity CLI 1.1.22 returns
     // weekly buckets only. One recognised window is enough to render — what
     // must never happen is showing a figure for a window that did not arrive.
-    if gemini_5h.is_none() && gemini_weekly.is_none() && tp_5h.is_none() && tp_weekly.is_none() {
+    if gemini_5h.is_none()
+        && gemini_weekly.is_none()
+        && tp_5h.is_none()
+        && tp_weekly.is_none()
+        && model_pools.is_empty()
+    {
         return Err(no_usable_bucket(&seen));
     }
 
@@ -742,7 +1399,23 @@ pub fn parse_quota_summary(v: &serde_json::Value, plan: String) -> Result<Antigr
         weekly: gemini_weekly,
         third_party_session: tp_5h,
         third_party_weekly: tp_weekly,
+        model_pools,
     })
+}
+
+/// A pool's label: the group's display name, as Antigravity's own Model Quota
+/// screen shows it, else the bucket's, else its id. It is API text bound for
+/// every frontend, so control and bidi characters are stripped here.
+fn pool_name(group_name: &str, bucket: &serde_json::Value) -> String {
+    [
+        group_name,
+        bucket["displayName"].as_str().unwrap_or_default(),
+        bucket["bucketId"].as_str().unwrap_or_default(),
+    ]
+    .into_iter()
+    .map(crate::display::sanitize_untrusted_field)
+    .find(|name| !name.trim().is_empty())
+    .unwrap_or_else(|| "Model pool".to_string())
 }
 
 /// `remainingFraction` is required and must be finite: defaulting a missing or
@@ -776,11 +1449,14 @@ fn pct_used(remaining_fraction: f64) -> i32 {
     used.round() as i32
 }
 
+/// `agy` emits `"1970-01-01T00:00:00Z"` (Unix epoch 0) for untouched buckets
+/// that have not started a reset window yet (#712). Map non-positive epochs to
+/// `None` so they display as unreported and do not trip [`expired_window`].
 fn parse_reset(value: &serde_json::Value, field: &str) -> Result<Option<DateTime<Utc>>> {
     match value {
         serde_json::Value::Null => Ok(None),
         serde_json::Value::String(s) => DateTime::parse_from_rfc3339(s)
-            .map(|dt| Some(dt.with_timezone(&Utc)))
+            .map(|dt| super::reported_reset(dt.with_timezone(&Utc)))
             .map_err(|_| AppError::Schema(format!("antigravity: invalid {field}"))),
         _ => Err(AppError::Schema(format!(
             "antigravity: {field} must be a timestamp or null"
@@ -792,20 +1468,46 @@ fn parse_reset(value: &serde_json::Value, field: &str) -> Result<Option<DateTime
 // Language server discovery
 // ---------------------------------------------------------------------------
 
-/// Base URLs worth probing, most specific first.
-fn candidate_bases() -> Vec<String> {
+/// Base URLs worth probing, most specific first. With `ide_language_server`
+/// false, listeners owned by the Antigravity IDE's language server are marked
+/// so [`open_session`] skips them (#405).
+fn candidate_bases(ide_language_server: bool) -> ProbePlan {
+    let discovered = discover_ls_ports();
+    // Identifying the IDE's listeners costs an extra lookup per pid, so it
+    // runs only when they are actually unwanted.
+    let ide_pids = if ide_language_server {
+        std::collections::HashSet::new()
+    } else {
+        ide_ls_pids(discovered.iter().map(|&(pid, _)| pid).collect())
+    };
     candidate_bases_with(
         std::env::var("ANTIGRAVITY_LS_ADDRESS").ok().as_deref(),
-        discover_ls_ports(),
+        discovered,
+        &ide_pids,
     )
 }
 
-/// Test seam for [`candidate_bases`] — takes the address override and the
-/// discovered ports instead of reading the environment and `/proc`.
-fn candidate_bases_with(override_addr: Option<&str>, discovered: Vec<u16>) -> Vec<String> {
-    let mut bases = Vec::new();
-    if let Some(base) = override_addr.and_then(normalize_base) {
-        bases.push(base);
+/// Test seam for [`candidate_bases`] — takes the address override, the
+/// discovered `(pid, port)` pairs, and the pids discovery identified as the
+/// IDE's language server instead of reading the environment and `/proc`.
+fn candidate_bases_with(
+    override_addr: Option<&str>,
+    discovered: Vec<(u32, u16)>,
+    ide_pids: &std::collections::HashSet<u32>,
+) -> ProbePlan {
+    let mut candidates = Vec::new();
+    let explicit_base = override_addr.and_then(normalize_base);
+    if let Some(base) = &explicit_base {
+        // An override that names a port discovery also saw belongs to that
+        // process: its missing-CSRF answer must spare the process's sibling
+        // listeners too. It is never marked as the IDE's — an explicit
+        // address is the user's target and stays a candidate regardless.
+        let pid = base_port(base).and_then(|port| unique_owner(&discovered, port));
+        candidates.push(Candidate {
+            base: base.clone(),
+            pid,
+            ide: false,
+        });
     }
 
     // No hardcoded fallback port on purpose: the server always binds with
@@ -813,14 +1515,113 @@ fn candidate_bases_with(override_addr: Option<&str>, discovered: Vec<u16>) -> Ve
     // and cannot be guessed. Probing a fixed one would just poke whatever
     // unrelated process happens to own it. Discovered ports follow any
     // explicit override as fallback, with duplicates omitted.
-    for p in discovered {
-        let candidate = format!("http://127.0.0.1:{p}");
-        if !bases.contains(&candidate) {
-            bases.push(candidate);
+    for (pid, port) in discovered {
+        let base = format!("http://127.0.0.1:{port}");
+        if !candidates.iter().any(|c| c.base == base) {
+            candidates.push(Candidate {
+                base,
+                pid: Some(pid),
+                ide: ide_pids.contains(&pid),
+            });
         }
     }
 
-    bases
+    ProbePlan {
+        candidates,
+        explicit_base,
+    }
+}
+
+/// Does this executable belong to the Antigravity IDE rather than the
+/// Antigravity 2.0 desktop app or the `agy` CLI? The IDE's install tree is
+/// the only one that names itself: `antigravity-ide` (Linux packages) or
+/// `Antigravity IDE` (macOS and Windows).
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn is_ide_install(exe: &str) -> bool {
+    let exe = exe.to_lowercase().replace('\\', "/");
+    exe.contains("antigravity-ide") || exe.contains("antigravity ide")
+}
+
+/// The pids, among `pids`, that run the IDE's language server.
+#[cfg(target_os = "linux")]
+fn ide_ls_pids(pids: std::collections::HashSet<u32>) -> std::collections::HashSet<u32> {
+    pids.into_iter()
+        .filter(|pid| {
+            std::fs::read_link(format!("/proc/{pid}/exe"))
+                .map(|path| path.to_string_lossy().into_owned())
+                .is_ok_and(|exe| is_ide_install(&exe))
+        })
+        .collect()
+}
+
+/// `lsof` reports only command names, so the IDE is identified by asking `ps`
+/// for the owning executables — on macOS `comm` is the full path.
+#[cfg(target_os = "macos")]
+fn ide_ls_pids(pids: std::collections::HashSet<u32>) -> std::collections::HashSet<u32> {
+    if pids.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    let list = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    // By path, like every other `ps` here: the menu bar app puts user
+    // directories ahead of the system ones on `PATH` (#472).
+    let Ok(output) = std::process::Command::new("/bin/ps")
+        .args(["-o", "pid=,comm=", "-p", &list])
+        .output()
+    else {
+        return std::collections::HashSet::new();
+    };
+    parse_ps_comm(&String::from_utf8_lossy(&output.stdout))
+        .into_iter()
+        .filter(|(pid, exe)| pids.contains(pid) && is_ide_install(exe))
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+/// `ps -o pid=,comm=` rows, `<pid> <executable path>`; the path can hold
+/// spaces (`Antigravity IDE.app`), so only the pid is split off.
+#[cfg(any(test, target_os = "macos"))]
+fn parse_ps_comm(output: &str) -> Vec<(u32, String)> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let (pid, exe) = line.trim().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, exe.trim().to_string()))
+        })
+        .collect()
+}
+
+/// ToolHelp reports only the executable's file name, never its install path,
+/// so the IDE's language server cannot be told apart from the 2.0 app's here:
+/// `ide_language_server = false` currently has no effect on Windows.
+#[cfg(target_os = "windows")]
+fn ide_ls_pids(_: std::collections::HashSet<u32>) -> std::collections::HashSet<u32> {
+    std::collections::HashSet::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+fn ide_ls_pids(_: std::collections::HashSet<u32>) -> std::collections::HashSet<u32> {
+    std::collections::HashSet::new()
+}
+
+/// The port an already-normalized base targets, when it names one.
+fn base_port(base: &str) -> Option<u16> {
+    let (_, authority) = base.split_once("://")?;
+    authority.rsplit_once(':')?.1.parse().ok()
+}
+
+/// The one process discovery attributes to `port`; `None` when it is not
+/// listed or more than one process claims it.
+fn unique_owner(discovered: &[(u32, u16)], port: u16) -> Option<u32> {
+    let mut owners = discovered
+        .iter()
+        .filter(|(_, p)| *p == port)
+        .map(|(pid, _)| *pid);
+    let first = owners.next()?;
+    owners.all(|pid| pid == first).then_some(first)
 }
 
 /// Turn a configured address into a base URL: trim surrounding whitespace,
@@ -841,26 +1642,38 @@ fn normalize_base(addr: &str) -> Option<String> {
     (!authority.is_empty()).then(|| format!("{scheme}://{authority}"))
 }
 
-/// Does this process look like one of the three Antigravity products?
+/// Does this process own an Antigravity `LanguageServerService` listener?
 ///
-/// Antigravity 2.0 and the IDE spawn a separate `language_server` child, while
-/// the `agy` CLI embeds the same CSRF/RPC surface in its own process — so
-/// matching on the server binary alone would miss a CLI-only install. `comm` is
-/// truncated to 15 bytes by the kernel, which `language_server` exactly fills.
+/// Antigravity 2.0 and the IDE spawn a separate `language_server` child
+/// (`language_server`, `language_server.exe`, `language_server_<os>_<arch>`),
+/// while the `agy` CLI embeds the same CSRF/RPC surface in its own `agy`
+/// binary — so matching on `language_server` alone would miss a CLI-only
+/// install. `comm` is truncated to 15 bytes on Linux and macOS (`lsof -F c`),
+/// which `language_server` (15 bytes) exactly fills.
+///
+/// The Electron shell itself (`Antigravity` / `Antigravity.exe`) and helpers
+/// installed beneath an `antigravity*` directory must *not* match: the
+/// Electron binary serves `HostBridgeService` and `ELECTRON_RUN_AS_NODE=1`
+/// `agy-node` sidecars (`sidecar_sdk`), both of which answer unauthenticated
+/// loopback probes with `HTTP 401 {"error":"unauthorized"}` (and on Windows,
+/// `agy-node.cmd` sidecars can outlive `language_server.exe` after the app
+/// closes), masking `agy` and blocking the saved-session fallback.
 fn is_antigravity_process(comm: &str, exe: Option<&str>) -> bool {
-    let comm = comm.trim().to_lowercase();
-    let comm = comm.strip_suffix(".exe").unwrap_or(&comm);
-    if comm.contains("language_server") || comm == "agy" || comm == "antigravity" {
+    let matches_server_name = |raw: &str| {
+        let name = raw.trim().to_lowercase();
+        let name = name.strip_suffix(".exe").unwrap_or(&name);
+        name.contains("language_server") || name == "agy"
+    };
+    if matches_server_name(comm) {
         return true;
     }
-    exe.is_some_and(|p| {
-        let p = p.to_lowercase().replace('\\', "/");
-        let p = p.strip_suffix(".exe").unwrap_or(&p);
-        p.contains("antigravity") || p.ends_with("/agy")
-    })
+    exe.and_then(|p| p.rsplit(['/', '\\']).next())
+        .is_some_and(matches_server_name)
 }
 
-/// Flatten per-process listener ports into the order they should be probed.
+/// Flatten per-process listener ports into the order they should be probed,
+/// keeping each port's owner so `open_session` can spare the rest of a
+/// process's listeners once its RPC answer proves the product unusable.
 ///
 /// Each Antigravity product binds an HTTPS/TLS listener and the unencrypted
 /// HTTP JSON-RPC listener that serves `GetUserStatus` and
@@ -881,48 +1694,54 @@ fn is_antigravity_process(comm: &str, exe: Option<&str>) -> bool {
 ///
 /// This stays a preference, not a guarantee, and the two-listener shape is the
 /// assumption it rests on: a product caught mid-startup, with only its TLS port
-/// bound so far, sits alone at rank 0 and is probed first. Every candidate is
-/// probed regardless, so a mis-ranked one costs an extra round-trip and a line
-/// on `agy`'s stderr, nothing more.
+/// bound so far, sits alone at rank 0 and is probed first. A mis-ranked one
+/// costs an extra round-trip, nothing more — unless its answer proves it
+/// unusable, in which case its remaining ports are skipped rather than probed.
 ///
 /// Order among products is arbitrary — all of them report the same
 /// account-wide quota, so whichever answers first is authoritative — and pid
 /// order is used only to keep the result reproducible, since `/proc`, `lsof`
 /// and the Windows TCP table each enumerate in their own order.
 #[cfg(any(test, target_os = "linux", target_os = "macos", target_os = "windows"))]
-fn probe_order(per_pid: std::collections::BTreeMap<u32, Vec<u16>>) -> Vec<u16> {
-    let groups: Vec<Vec<u16>> = per_pid
-        .into_values()
-        .map(|mut group| {
+fn probe_order(per_pid: std::collections::BTreeMap<u32, Vec<u16>>) -> Vec<(u32, u16)> {
+    let groups: Vec<(u32, Vec<u16>)> = per_pid
+        .into_iter()
+        .map(|(pid, mut group)| {
             group.sort_unstable_by(|a, b| b.cmp(a));
             // Within a product a port is one listener however many rows named
             // it — a dual-stack bind reports the same port from both
             // `/proc/net/tcp` and `tcp6`. Collapsing them here keeps a rank
             // meaning "the Nth listener" rather than "the Nth row".
             group.dedup();
-            group
+            (pid, group)
         })
         .collect();
 
-    let mut ports: Vec<u16> = Vec::new();
-    for rank in 0..groups.iter().map(Vec::len).max().unwrap_or(0) {
-        for port in groups.iter().filter_map(|group| group.get(rank)) {
-            if !ports.contains(port) {
-                ports.push(*port);
+    let mut ports: Vec<(u32, u16)> = Vec::new();
+    for rank in 0..groups.iter().map(|(_, g)| g.len()).max().unwrap_or(0) {
+        for (pid, port) in groups
+            .iter()
+            .filter_map(|(pid, group)| group.get(rank).map(|port| (*pid, *port)))
+        {
+            // Two processes cannot share one loopback port; dedup by port so a
+            // pathological double-claim stays a single probe.
+            if !ports.iter().any(|(_, p)| *p == port) {
+                ports.push((pid, port));
             }
         }
     }
     ports
 }
 
-/// Loopback ports listened on by any running Antigravity product.
+/// Loopback `(pid, port)` pairs listened on by any running Antigravity
+/// product.
 ///
 /// Reads `/proc` directly rather than shelling out to `ss`/`lsof`: find the
 /// candidate pids, collect their socket inodes, then keep the listening TCP
 /// entries owning one of those inodes. All three products report the *same*
 /// shared quota, so whichever answers first is authoritative.
 #[cfg(target_os = "linux")]
-pub(crate) fn discover_ls_ports() -> Vec<u16> {
+pub(crate) fn discover_ls_ports() -> Vec<(u32, u16)> {
     use std::collections::{BTreeMap, HashMap};
 
     // Socket inode -> owning pid, so the ports found in `/proc/net` can be
@@ -992,8 +1811,9 @@ pub(crate) fn discover_ls_ports() -> Vec<u16> {
 /// then an `n<address>` line per matching socket already filtered down to
 /// listening TCP sockets by `-iTCP -sTCP:LISTEN`.
 #[cfg(target_os = "macos")]
-pub(crate) fn discover_ls_ports() -> Vec<u16> {
-    let Ok(output) = std::process::Command::new("lsof")
+pub(crate) fn discover_ls_ports() -> Vec<(u32, u16)> {
+    // By path, for the reason `ide_ls_pids` gives for `ps` (#472).
+    let Ok(output) = std::process::Command::new("/usr/sbin/lsof")
         .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn"])
         .output()
     else {
@@ -1010,7 +1830,7 @@ pub(crate) fn discover_ls_ports() -> Vec<u16> {
 /// `test` on every platform, like [`matching_windows_ports`], so its tests are
 /// not macOS-only.
 #[cfg(any(test, target_os = "macos"))]
-fn parse_lsof_pcn(output: &str) -> Vec<u16> {
+fn parse_lsof_pcn(output: &str) -> Vec<(u32, u16)> {
     let mut per_pid: std::collections::BTreeMap<u32, Vec<u16>> = std::collections::BTreeMap::new();
     // The pid arrives on the `p` line and the command name on the `c` line
     // right after it, so hold the pid until the name confirms it is ours.
@@ -1066,7 +1886,7 @@ fn matching_windows_process_ids(processes: &[(u32, String)]) -> std::collections
 fn matching_windows_ports(
     pids: &std::collections::HashSet<u32>,
     rows: &[WindowsTcpRow],
-) -> Vec<u16> {
+) -> Vec<(u32, u16)> {
     let mut per_pid: std::collections::BTreeMap<u32, Vec<u16>> = std::collections::BTreeMap::new();
     for row in rows {
         if !pids.contains(&row.pid) || row.local_addr != [127, 0, 0, 1] {
@@ -1240,7 +2060,7 @@ fn windows_tcp_rows() -> Vec<WindowsTcpRow> {
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) fn discover_ls_ports() -> Vec<u16> {
+pub(crate) fn discover_ls_ports() -> Vec<(u32, u16)> {
     let pids = matching_windows_process_ids(&windows_processes());
     if pids.is_empty() {
         return Vec::new();
@@ -1249,7 +2069,7 @@ pub(crate) fn discover_ls_ports() -> Vec<u16> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-pub(crate) fn discover_ls_ports() -> Vec<u16> {
+pub(crate) fn discover_ls_ports() -> Vec<(u32, u16)> {
     Vec::new()
 }
 
@@ -1324,16 +2144,32 @@ pub fn parse_cache(bytes: &[u8], account: Option<&str>) -> Result<AntigravitySna
 /// This matters more here than for other vendors: "nothing running" is the
 /// normal state for Antigravity, and `MAX_STALE` is seven days — far past the
 /// five hours after which the session window is guaranteed wrong.
-fn expired_window(snap: &AntigravitySnapshot, now: DateTime<Utc>) -> Option<&'static str> {
-    [
+fn expired_window(snap: &AntigravitySnapshot, now: DateTime<Utc>) -> Option<String> {
+    let shared = [
         ("Gemini 5h", snap.session.as_ref()),
         ("Gemini weekly", snap.weekly.as_ref()),
-        ("Claude & GPT OSS 5h", snap.third_party_session.as_ref()),
-        ("Claude & GPT OSS weekly", snap.third_party_weekly.as_ref()),
+        ("Third-party models 5h", snap.third_party_session.as_ref()),
+        (
+            "Third-party models weekly",
+            snap.third_party_weekly.as_ref(),
+        ),
     ]
     .into_iter()
-    .find(|(_, w)| w.and_then(|w| w.resets_at).is_some_and(|r| r <= now))
-    .map(|(name, _)| name)
+    .filter_map(|(name, w)| Some((name.to_string(), w?)));
+    let pools = snap.model_pools.iter().map(|pool| {
+        let name = format!("{} {}", pool.name, pool_cadence(pool.is_weekly()));
+        (name, &pool.window)
+    });
+    shared
+        .chain(pools)
+        .find(|(_, w)| w.resets_at.is_some_and(|r| r <= now))
+        .map(|(name, _)| name)
+}
+
+/// The cadence a cached pool window was written with. Pools reuse the shared
+/// windows' two lengths, so anything else is a document we did not write.
+fn pool_cadence(weekly: bool) -> &'static str {
+    if weekly { "weekly" } else { "5h" }
 }
 
 pub fn parse_cache_at(
@@ -1406,6 +2242,7 @@ pub fn parse_cache_at(
         weekly: optional("weekly_pct", "weekly_reset", true)?,
         third_party_session: optional("tp_session_pct", "tp_session_reset", false)?,
         third_party_weekly: optional("tp_weekly_pct", "tp_weekly_reset", true)?,
+        model_pools: cached_pools(&v)?,
     };
 
     // A cache with no window left is not a snapshot; refetch rather than draw
@@ -1414,6 +2251,7 @@ pub fn parse_cache_at(
         && snap.weekly.is_none()
         && snap.third_party_session.is_none()
         && snap.third_party_weekly.is_none()
+        && snap.model_pools.is_empty()
     {
         return Err(AppError::Schema(
             "antigravity cache holds no usable window; refetching".into(),
@@ -1428,7 +2266,61 @@ pub fn parse_cache_at(
     Ok(snap)
 }
 
+/// The per-model pools of a cached payload. Payloads written before pools
+/// existed have no `model_pools` key and carry none; an entry that is present
+/// but malformed means the document is not one we wrote whole, so it refetches.
+fn cached_pools(v: &serde_json::Value) -> Result<Vec<ModelPoolWindow>> {
+    let Some(entries) = v.get("model_pools") else {
+        return Ok(Vec::new());
+    };
+    let malformed = || AppError::Schema("antigravity: cached model_pools is malformed".into());
+    entries
+        .as_array()
+        .ok_or_else(malformed)?
+        .iter()
+        .map(|entry| {
+            let name = entry["name"].as_str().ok_or_else(malformed)?;
+            let weekly = match entry["window"].as_str() {
+                Some(cadence) if cadence == pool_cadence(true) => true,
+                Some(cadence) if cadence == pool_cadence(false) => false,
+                _ => return Err(malformed()),
+            };
+            let pct = entry["pct"]
+                .as_i64()
+                .filter(|pct| (0..=100).contains(pct))
+                .ok_or_else(malformed)?;
+            Ok(ModelPoolWindow {
+                // Cache files are local, but keeping the same display-field
+                // invariant as live responses prevents terminal/control text
+                // from re-entering renderers through a damaged file.
+                name: crate::display::sanitize_untrusted_field(name),
+                window: UsageWindow {
+                    utilization_pct: pct as i32,
+                    resets_at: parse_reset(&entry["reset"], "model_pools reset")?,
+                    window_duration: if weekly {
+                        chrono::Duration::days(7)
+                    } else {
+                        chrono::Duration::hours(5)
+                    },
+                },
+            })
+        })
+        .collect()
+}
+
 pub fn snap_to_json(snap: &AntigravitySnapshot) -> serde_json::Value {
+    let model_pools: Vec<serde_json::Value> = snap
+        .model_pools
+        .iter()
+        .map(|pool| {
+            serde_json::json!({
+                "name": pool.name,
+                "window": pool_cadence(pool.is_weekly()),
+                "pct": pool.window.utilization_pct,
+                "reset": pool.window.resets_at.map(|dt| dt.to_rfc3339()),
+            })
+        })
+        .collect();
     serde_json::json!({
         "plan": snap.plan,
         "account": snap.account,
@@ -1441,6 +2333,7 @@ pub fn snap_to_json(snap: &AntigravitySnapshot) -> serde_json::Value {
         "tp_session_reset": snap.third_party_session.as_ref().and_then(|w| w.resets_at.map(|dt| dt.to_rfc3339())),
         "tp_weekly_pct": snap.third_party_weekly.as_ref().map(|w| w.utilization_pct),
         "tp_weekly_reset": snap.third_party_weekly.as_ref().and_then(|w| w.resets_at.map(|dt| dt.to_rfc3339())),
+        "model_pools": model_pools,
     })
 }
 
@@ -1564,21 +2457,134 @@ mod tests {
         assert!(snap.third_party_weekly.is_none());
     }
 
+    /// The summary as Antigravity CLI served it in October 2026: a per-model
+    /// "Gemini 4 Argon" pool beside the two shared ones. Its id looks like a
+    /// Gemini weekly bucket to the heuristic, and used to fail the whole parse
+    /// as a duplicate of `gemini-weekly`. It is a separate limit on Pro plans,
+    /// so it is reported as a pool of its own.
+    #[test]
+    fn a_per_model_pool_is_reported_beside_the_canonical_buckets() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"response":{"groups":[
+              {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-weekly","displayName":"Weekly Limit Remaining","window":"weekly",
+                 "remainingFraction":0.7839184,"resetTime":"2026-10-23T12:22:17Z"},
+                {"bucketId":"gemini-5h","displayName":"Five Hour Limit Remaining","window":"5h",
+                 "remainingFraction":0.253501,"resetTime":"2026-10-16T17:22:17Z"}]},
+              {"displayName":"Claude and GPT models","buckets":[
+                {"bucketId":"3p-weekly","displayName":"Weekly Limit Remaining","window":"weekly",
+                 "remainingFraction":1,"resetTime":"2026-10-23T17:05:12Z"},
+                {"bucketId":"3p-5h","displayName":"Five Hour Limit Remaining","window":"5h",
+                 "remainingFraction":1,"resetTime":"2026-10-16T22:05:12Z"}]},
+              {"displayName":"Gemini 4 Argon","buckets":[
+                {"bucketId":"gemini-argon-wtu-weekly","displayName":"Gemini 4 Argon Weekly Limit",
+                 "window":"weekly","remainingFraction":0.4,"resetTime":"2026-10-23T17:05:12Z"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        let snap = parse_quota_summary(&v, "Google AI Pro".into()).unwrap();
+        assert_eq!(snap.session.as_ref().unwrap().utilization_pct, 75);
+        assert_eq!(snap.weekly.as_ref().unwrap().utilization_pct, 22);
+        assert_eq!(
+            snap.third_party_session.as_ref().unwrap().utilization_pct,
+            0
+        );
+        assert_eq!(snap.third_party_weekly.as_ref().unwrap().utilization_pct, 0);
+        let [argon] = snap.model_pools.as_slice() else {
+            panic!("{:?}", snap.model_pools);
+        };
+        assert_eq!(argon.name, "Gemini 4 Argon");
+        assert_eq!(argon.window.utilization_pct, 60);
+        assert!(argon.is_weekly());
+    }
+
+    /// A pool that will not parse is left out; it must not take the shared
+    /// windows down with it.
+    #[test]
+    fn a_malformed_model_pool_is_left_out() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"response":{"groups":[
+              {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.5}]},
+              {"displayName":"Gemini 4 Argon","buckets":[
+                {"bucketId":"gemini-argon-wtu-weekly","window":"weekly","remainingFraction":"x"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        let snap = parse_quota_summary(&v, "Pro".into()).unwrap();
+        assert_eq!(snap.weekly.unwrap().utilization_pct, 50);
+        assert!(snap.model_pools.is_empty());
+    }
+
+    /// A pool's label is API text bound for every frontend.
+    #[test]
+    fn a_model_pool_name_is_sanitized_and_falls_back_to_the_bucket() {
+        let v: serde_json::Value = serde_json::from_str(
+            "{\"response\":{\"groups\":[
+              {\"displayName\":\"Gemini Models\",\"buckets\":[
+                {\"bucketId\":\"gemini-weekly\",\"window\":\"weekly\",\"remainingFraction\":0.5}]},
+              {\"displayName\":\"Argon\\u001b[31m\",\"buckets\":[
+                {\"bucketId\":\"argon-weekly\",\"window\":\"weekly\",\"remainingFraction\":0.5}]},
+              {\"buckets\":[
+                {\"bucketId\":\"nova-5h\",\"displayName\":\"Nova Five Hour\",\"window\":\"5h\",\"remainingFraction\":0.5}]}
+            ]}}",
+        )
+        .unwrap();
+        let snap = parse_quota_summary(&v, "Pro".into()).unwrap();
+        let names: Vec<&str> = snap.model_pools.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Argon[31m", "Nova Five Hour"]);
+    }
+
+    #[test]
+    fn canonical_presence_disables_inference_in_a_shared_group() {
+        for remaining in [serde_json::json!(0.1), serde_json::json!("unknown")] {
+            let summary = serde_json::json!({"groups": [{
+                "displayName": "Gemini Models",
+                "buckets": [
+                    {"bucketId": "gemini-5h", "remainingFraction": 0.5},
+                    {"bucketId": "gemini-argon-wtu-weekly", "remainingFraction": remaining}
+                ]
+            }]});
+            let snap = parse_quota_summary(&summary, "Pro".into()).unwrap();
+            assert_eq!(snap.session.unwrap().utilization_pct, 50);
+            assert!(snap.weekly.is_none());
+            assert!(snap.model_pools.is_empty());
+        }
+    }
+
     #[test]
     fn duplicate_or_unclassified_buckets_cannot_overwrite_a_slot() {
-        let duplicate: serde_json::Value = serde_json::from_str(
+        // A bucket that only resembles a canonical one never displaces it, and
+        // is not even parsed: its missing fraction would otherwise be an error.
+        let lookalike: serde_json::Value = serde_json::from_str(
             r#"{"response":{"groups":[{"displayName":"Gemini Models","buckets":[
+              {"bucketId":"gemini-5h-copy","window":"5h"},
               {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.9},
-              {"bucketId":"gemini-5h-copy","window":"5h","remainingFraction":0.1},
               {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.8}
             ]}]}}"#,
         )
         .unwrap();
-        let err = parse_quota_summary(&duplicate, "Pro".into()).unwrap_err();
-        assert!(err.to_string().contains("duplicate Gemini 5h"), "{err}");
+        let snap = parse_quota_summary(&lookalike, "Pro".into()).unwrap();
+        assert_eq!(snap.session.as_ref().unwrap().utilization_pct, 10);
 
-        // A future pool or cadence is ignored, not silently treated as the
-        // Claude/GPT 5h slot.
+        // Two buckets at the same rank cannot be told apart: canonical ids
+        // repeated, or two lookalikes competing for a slot nobody named.
+        for buckets in [
+            r#"{"bucketId":"gemini-5h","window":"5h","remainingFraction":0.9},
+               {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.1}"#,
+            r#"{"bucketId":"x1","window":"5h","remainingFraction":0.9},
+               {"bucketId":"x2","window":"5h","remainingFraction":0.1}"#,
+        ] {
+            let duplicate: serde_json::Value = serde_json::from_str(&format!(
+                r#"{{"response":{{"groups":[{{"displayName":"Gemini Models","buckets":[{buckets}]}}]}}}}"#
+            ))
+            .unwrap();
+            let err = parse_quota_summary(&duplicate, "Pro".into()).unwrap_err();
+            assert!(err.to_string().contains("duplicate Gemini 5h"), "{err}");
+        }
+
+        // A future cadence is ignored, and a future group is a pool of its
+        // own, not silently treated as the Claude/GPT 5h slot.
         let unrelated: serde_json::Value = serde_json::from_str(
             r#"{"response":{"groups":[
               {"displayName":"Gemini Models","buckets":[
@@ -1595,6 +2601,11 @@ mod tests {
         let snap = parse_quota_summary(&unrelated, "Pro".into()).unwrap();
         assert!(snap.third_party_session.is_none());
         assert!(snap.third_party_weekly.is_none());
+        let [future] = snap.model_pools.as_slice() else {
+            panic!("{:?}", snap.model_pools);
+        };
+        assert_eq!(future.name, "Future Models");
+        assert!(!future.is_weekly());
     }
 
     /// A drifted bucket must fail the parse rather than report a reassuring
@@ -1903,6 +2914,11 @@ mod tests {
         assert!(!a.contains("someone"), "{a}");
         assert!(!a.contains('@'), "{a}");
         assert_eq!(a, with("someone@example.com"), "must be stable");
+        assert_eq!(a, with(" Someone@Example.COM "));
+        assert_eq!(
+            a,
+            format!("acct:{}", super::super::account_hash("someone@example.com"))
+        );
         assert_ne!(a, with("other@example.com"));
         // An unidentifiable response still compares equal to itself.
         let unknown = account_key(&serde_json::json!({}));
@@ -1970,36 +2986,48 @@ mod tests {
 
     #[test]
     fn explicit_address_comes_first_and_gets_a_scheme() {
+        let candidate = |base: &str, pid| Candidate {
+            base: base.to_string(),
+            pid,
+            ide: false,
+        };
         assert_eq!(
-            candidate_bases_with(Some("127.0.0.1:1234"), vec![5678]),
+            candidate_bases_with(Some("127.0.0.1:1234"), vec![(10, 5678)], &no_ide()).candidates,
             vec![
-                "http://127.0.0.1:1234".to_string(),
-                "http://127.0.0.1:5678".to_string(),
+                candidate("http://127.0.0.1:1234", None),
+                candidate("http://127.0.0.1:5678", Some(10)),
             ]
         );
         // Trailing slashes are trimmed.
         assert_eq!(
-            candidate_bases_with(Some("127.0.0.1:1234/"), vec![5678]),
+            candidate_bases_with(Some("127.0.0.1:1234/"), vec![(10, 5678)], &no_ide()).candidates,
             vec![
-                "http://127.0.0.1:1234".to_string(),
-                "http://127.0.0.1:5678".to_string(),
+                candidate("http://127.0.0.1:1234", None),
+                candidate("http://127.0.0.1:5678", Some(10)),
             ]
         );
-        // Duplicate base URL is omitted.
+        // Duplicate base URL is omitted — and the override inherits the pid of
+        // the process discovery saw on that port.
         assert_eq!(
-            candidate_bases_with(Some("127.0.0.1:5678"), vec![5678]),
-            vec!["http://127.0.0.1:5678".to_string()]
+            candidate_bases_with(Some("127.0.0.1:5678"), vec![(10, 5678)], &no_ide()).candidates,
+            vec![candidate("http://127.0.0.1:5678", Some(10))]
         );
         // Duplicate discovered ports are omitted.
         assert_eq!(
-            candidate_bases_with(None, vec![5678, 5678]),
-            vec!["http://127.0.0.1:5678".to_string()]
+            candidate_bases_with(None, vec![(10, 5678), (10, 5678)], &no_ide()).candidates,
+            vec![candidate("http://127.0.0.1:5678", Some(10))]
         );
         // An address that already carries a scheme is left alone.
         assert_eq!(
-            candidate_bases_with(Some("https://host:9"), vec![]),
-            vec!["https://host:9".to_string()]
+            candidate_bases_with(Some("https://host:9"), vec![], &no_ide()).candidates,
+            vec![candidate("https://host:9", None)]
         );
+    }
+
+    /// No IDE-owned pids — what discovery hands over whenever
+    /// `ide_language_server` is left at its default.
+    fn no_ide() -> std::collections::HashSet<u32> {
+        std::collections::HashSet::new()
     }
 
     fn http(status: u16) -> AppError {
@@ -2010,15 +3038,32 @@ mod tests {
     }
 
     fn missing_csrf() -> AppError {
+        missing_csrf_with("missing CSRF token")
+    }
+
+    fn missing_csrf_with(message: &str) -> AppError {
         AppError::Http {
             status: 401,
-            body: r#"{"code":"unauthenticated","message":"missing CSRF token"}"#.into(),
+            body: serde_json::json!({
+                "code": "unauthenticated",
+                "message": message,
+            })
+            .to_string(),
         }
     }
 
     #[test]
     fn only_agys_exact_missing_csrf_response_enables_remote_fallback() {
         assert!(is_missing_csrf(&missing_csrf()));
+        assert!(is_missing_csrf(&missing_csrf_with(
+            "unauthenticated: missing CSRF token"
+        )));
+        assert!(is_missing_csrf(&missing_csrf_with(
+            " unauthenticated: missing CSRF token "
+        )));
+        assert!(!is_missing_csrf(&missing_csrf_with(
+            "unauthenticated: invalid token"
+        )));
         assert!(!is_missing_csrf(&AppError::Http {
             status: 403,
             body: r#"{"code":"unauthenticated","message":"missing CSRF token"}"#.into(),
@@ -2196,10 +3241,18 @@ mod tests {
     #[test]
     fn every_discovered_port_is_probed_in_order() {
         assert_eq!(
-            candidate_bases_with(None, vec![33875, 37435]),
+            candidate_bases_with(None, vec![(10, 33875), (10, 37435)], &no_ide()).candidates,
             vec![
-                "http://127.0.0.1:33875".to_string(),
-                "http://127.0.0.1:37435".to_string(),
+                Candidate {
+                    base: "http://127.0.0.1:33875".to_string(),
+                    pid: Some(10),
+                    ide: false,
+                },
+                Candidate {
+                    base: "http://127.0.0.1:37435".to_string(),
+                    pid: Some(10),
+                    ide: false,
+                },
             ]
         );
     }
@@ -2210,8 +3263,16 @@ mod tests {
     /// Antigravity or set ANTIGRAVITY_LS_ADDRESS" error instead.
     #[test]
     fn empty_discovery_yields_no_candidates() {
-        assert!(candidate_bases_with(None, vec![]).is_empty());
-        assert!(candidate_bases_with(Some(""), vec![]).is_empty());
+        assert!(
+            candidate_bases_with(None, vec![], &no_ide())
+                .candidates
+                .is_empty()
+        );
+        assert!(
+            candidate_bases_with(Some(""), vec![], &no_ide())
+                .candidates
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2226,14 +3287,16 @@ mod tests {
             "agy\n",
             Some("/home/u/.local/bin/agy")
         ));
-        // Recognised by path even when the process name says nothing.
+        // Recognised by executable basename even when `comm` was renamed or
+        // truncated by a wrapper.
         assert!(is_antigravity_process(
-            "node",
-            Some("/opt/antigravity/bin/helper")
+            "main",
+            Some(
+                "/opt/antigravity-ide/resources/app/extensions/antigravity/bin/language_server_linux_x64"
+            )
         ));
-        assert!(is_antigravity_process("antigravity", None));
+        assert!(is_antigravity_process("language_server", None));
         assert!(is_antigravity_process("agy.exe", None));
-        assert!(is_antigravity_process("Antigravity.exe", None));
         assert!(is_antigravity_process("language_server.exe", None));
         assert!(is_antigravity_process(
             "language_server_windows_x64.exe",
@@ -2254,6 +3317,34 @@ mod tests {
         assert!(!is_antigravity_process("legacy.exe", None));
         assert!(!is_antigravity_process("not-agy.exe", None));
         assert!(!is_antigravity_process("", None));
+        // The Electron shell (`Antigravity` / `Antigravity.exe`) hosts
+        // `HostBridgeService` and `ELECTRON_RUN_AS_NODE=1` `agy-node` sidecars
+        // (`sidecar_sdk`), never `LanguageServerService`; their 401
+        // `{"error":"unauthorized"}` responses must not mask `agy` or block the
+        // saved-session fallback.
+        assert!(!is_antigravity_process("Antigravity", None));
+        assert!(!is_antigravity_process("Antigravity.exe", None));
+        assert!(!is_antigravity_process(
+            "antigravity",
+            Some("/opt/antigravity/antigravity")
+        ));
+        assert!(!is_antigravity_process(
+            "Antigravity.exe",
+            Some(r"C:\Users\u\AppData\Local\Programs\antigravity\Antigravity.exe")
+        ));
+        // Non-RPC helpers installed beneath an `antigravity*` directory.
+        assert!(!is_antigravity_process(
+            "node",
+            Some("/opt/antigravity/bin/helper")
+        ));
+        assert!(!is_antigravity_process(
+            "agy_acp_server.",
+            Some("/home/u/.t3/tools/antigravity-acp/linux-x64/versions/abc/agy_acp_server.par")
+        ));
+        assert!(!is_antigravity_process(
+            "localharness_ex",
+            Some("/home/u/.t3/tools/antigravity-acp/linux-x64/versions/abc/localharness_external")
+        ));
     }
 
     #[test]
@@ -2261,7 +3352,7 @@ mod tests {
         let mut raw: Vec<u16> = "agy.exe".encode_utf16().collect();
         raw.extend([0, b'x' as u16]);
         assert_eq!(decode_windows_process_name(&raw), "agy.exe");
-        assert_eq!(decode_windows_process_name(&[0xd800]), "�");
+        assert_eq!(decode_windows_process_name(&[0xd800]), "\u{fffd}");
         assert_eq!(decode_windows_process_name(&[]), "");
     }
 
@@ -2269,11 +3360,13 @@ mod tests {
     fn windows_process_filter_keeps_only_antigravity_pids() {
         let processes = vec![
             (10, "agy.exe".to_string()),
+            (15, "language_server.exe".to_string()),
             (20, "language_server_windows_x64.exe".to_string()),
+            (25, "Antigravity.exe".to_string()),
             (30, "sshd.exe".to_string()),
         ];
         let pids = matching_windows_process_ids(&processes);
-        assert_eq!(pids, std::collections::HashSet::from([10, 20]));
+        assert_eq!(pids, std::collections::HashSet::from([10, 15, 20]));
     }
 
     #[test]
@@ -2311,7 +3404,10 @@ mod tests {
                 pid: 10,
             },
         ];
-        assert_eq!(matching_windows_ports(&pids, &rows), vec![59870, 59868]);
+        assert_eq!(
+            matching_windows_ports(&pids, &rows),
+            vec![(10, 59870), (10, 59868)]
+        );
     }
 
     /// Antigravity 2.0 and an interactive `agy` session at once. Their port
@@ -2333,7 +3429,7 @@ mod tests {
         ];
         assert_eq!(
             matching_windows_ports(&pids, &rows),
-            vec![40001, 50001, 40000, 50000]
+            vec![(10, 40001), (20, 50001), (10, 40000), (20, 50000)]
         );
     }
 
@@ -2347,7 +3443,7 @@ mod tests {
         // One process, the ordinary case: RPC (higher) before TLS (lower).
         assert_eq!(
             probe_order(BTreeMap::from([(10, vec![59868, 59870])])),
-            vec![59870, 59868]
+            vec![(10, 59870), (10, 59868)]
         );
         // Two products. A plain descending sort would yield 50001, 50000,
         // 40001, 40000 and reach pid 20's TLS listener second; taking the
@@ -2358,7 +3454,7 @@ mod tests {
                 (10, vec![40000, 40001]),
                 (20, vec![50000, 50001]),
             ])),
-            vec![40001, 50001, 40000, 50000]
+            vec![(10, 40001), (20, 50001), (10, 40000), (20, 50000)]
         );
         // Uneven groups: the extra port of the deeper group trails everything
         // it ranks below, and a port claimed by two pids is probed once.
@@ -2367,7 +3463,7 @@ mod tests {
                 (10, vec![6000, 5000, 4000]),
                 (20, vec![6000, 7000]),
             ])),
-            vec![6000, 7000, 5000, 4000]
+            vec![(10, 6000), (20, 7000), (10, 5000), (10, 4000)]
         );
         assert!(probe_order(BTreeMap::new()).is_empty());
     }
@@ -2385,7 +3481,7 @@ mod tests {
                 (10, vec![40001, 40001, 40000, 40000]),
                 (20, vec![50001, 50000]),
             ])),
-            vec![40001, 50001, 40000, 50000],
+            vec![(10, 40001), (20, 50001), (10, 40000), (20, 50000)],
             "duplicate rows must not reorder the ranks below them"
         );
     }
@@ -2403,7 +3499,7 @@ mod tests {
                 (10, vec![40000]),
                 (20, vec![50001, 50000])
             ])),
-            vec![40000, 50001, 50000]
+            vec![(10, 40000), (20, 50001), (20, 50000)]
         );
     }
 
@@ -2415,12 +3511,20 @@ mod tests {
     fn an_override_with_no_authority_is_dropped_not_probed() {
         for junk in ["/", "///", "http://", "https://", "  /  "] {
             assert_eq!(
-                candidate_bases_with(Some(junk), vec![4242]),
-                vec!["http://127.0.0.1:4242".to_string()],
+                candidate_bases_with(Some(junk), vec![(10, 4242)], &no_ide()).candidates,
+                vec![Candidate {
+                    base: "http://127.0.0.1:4242".to_string(),
+                    pid: Some(10),
+                    ide: false,
+                }],
                 "{junk:?} should not survive as a candidate"
             );
         }
-        assert!(candidate_bases_with(Some("/"), vec![]).is_empty());
+        assert!(
+            candidate_bases_with(Some("/"), vec![], &no_ide())
+                .candidates
+                .is_empty()
+        );
     }
 
     #[test]
@@ -2493,7 +3597,10 @@ mod tests {
         // `agy` (pid 74101) has three listening sockets; `sshd` (pid 200) has
         // one that must be excluded even though it sorts right after `c`.
         let output = "p74101\ncagy\nf10\nn127.0.0.1:8829\nf11\nn127.0.0.1:61289\nf12\nn127.0.0.1:61290\np200\ncsshd\nf5\nn*:22\n";
-        assert_eq!(parse_lsof_pcn(output), vec![61290, 61289, 8829]);
+        assert_eq!(
+            parse_lsof_pcn(output),
+            vec![(74101, 61290), (74101, 61289), (74101, 8829)]
+        );
     }
 
     /// The pid on each `p` line has to survive to the `n` lines, or the ports
@@ -2507,22 +3614,67 @@ mod tests {
         );
         assert_eq!(
             parse_lsof_pcn(output),
-            vec![40001, 50001, 40000, 50000],
+            vec![(100, 40001), (200, 50001), (100, 40000), (200, 50000)],
             "both HTTP listeners must precede both TLS listeners"
         );
     }
 
     #[test]
-    fn lsof_parser_matches_the_capitalised_macos_app_name() {
-        let output = "p900\ncAntigravity\nf7\nn127.0.0.1:54321\n";
-        assert_eq!(parse_lsof_pcn(output), vec![54321]);
+    fn lsof_parser_ignores_electron_shell_and_matches_case_insensitively() {
+        // On macOS, `Antigravity` is the Electron host (`HostBridgeServer` /
+        // `agy-node` sidecar); only its `language_server` child and `agy` serve
+        // `LanguageServerService`.
+        let output = concat!(
+            "p900\ncAntigravity\nf7\nn127.0.0.1:54321\n",
+            "p901\ncLanguage_Server\nf8\nn127.0.0.1:54322\n",
+        );
+        assert_eq!(parse_lsof_pcn(output), vec![(901, 54322)]);
     }
 
     #[test]
     fn lsof_parser_deduplicates_and_handles_empty_output() {
         let output = "p1\ncagy\nf3\nn127.0.0.1:9000\nf4\nn127.0.0.1:9000\n";
-        assert_eq!(parse_lsof_pcn(output), vec![9000]);
+        assert_eq!(parse_lsof_pcn(output), vec![(1, 9000)]);
         assert!(parse_lsof_pcn("").is_empty());
+    }
+
+    /// The menu bar puts user-writable directories before the macOS system
+    /// directories. Every fixed system tool in the refresh and desktop-action
+    /// boundary is therefore spawned by its canonical path (#472).
+    #[test]
+    fn macos_system_tools_are_pinned_to_trusted_paths() {
+        let sources = [
+            crate::guard::production_code(include_str!("fetch.rs")),
+            crate::guard::production_code(include_str!("../tray/tui_launch_macos.rs")),
+            crate::guard::production_code(include_str!("../tray/browse.rs")),
+            crate::guard::production_code(include_str!("../nous/oauth.rs")),
+            crate::guard::production_code(include_str!("../../macos/ai-usagebar-menubar.swift")),
+        ];
+        let code = sources.join("\n");
+        for bare in [
+            r#"Command::new("lsof")"#,
+            r#"Command::new("ps")"#,
+            r#"Command::new("open")"#,
+            r#"command_without_vendor_secrets("open")"#,
+            r#"let program = "open";"#,
+            r#"Command::new("osascript")"#,
+            r#"do script \"bash "#,
+        ] {
+            assert!(!code.contains(bare), "{bare} looks the tool up on PATH");
+        }
+        for pinned in [
+            r#"Command::new("/usr/sbin/lsof")"#,
+            r#"Command::new("/bin/ps")"#,
+            r#"command_without_vendor_secrets("/usr/bin/open")"#,
+            r#"let program = "/usr/bin/open";"#,
+            r#"Command::new("/usr/bin/osascript")"#,
+            r#"do script \"/bin/bash "#,
+        ] {
+            assert!(
+                code.contains(pinned),
+                "missing trusted system path: {pinned}"
+            );
+        }
     }
 
     /// First run with Antigravity closed: no cache to serve, so the user must
@@ -2577,8 +3729,80 @@ mod tests {
     #[test]
     fn blank_override_falls_through_to_discovery() {
         assert_eq!(
-            candidate_bases_with(Some("   "), vec![4242]),
-            vec!["http://127.0.0.1:4242".to_string()]
+            candidate_bases_with(Some("   "), vec![(10, 4242)], &no_ide()).candidates,
+            vec![Candidate {
+                base: "http://127.0.0.1:4242".to_string(),
+                pid: Some(10),
+                ide: false,
+            }]
+        );
+    }
+
+    /// The IDE's install tree is the only one that names itself; the 2.0
+    /// desktop app and the `agy` CLI must never be mistaken for it.
+    #[test]
+    fn only_the_ide_install_is_recognised() {
+        assert!(is_ide_install(
+            "/opt/antigravity-ide/resources/app/extensions/antigravity/bin/language_server_linux_x64"
+        ));
+        assert!(is_ide_install(
+            "/Applications/Antigravity IDE.app/Contents/Resources/app/extensions/antigravity/bin/language_server_darwin_arm64"
+        ));
+        assert!(is_ide_install(
+            r"C:\Users\u\AppData\Local\Programs\Antigravity IDE\language_server_windows_x64.exe"
+        ));
+        assert!(!is_ide_install(
+            "/opt/antigravity/resources/bin/language_server"
+        ));
+        assert!(!is_ide_install("/home/u/.local/bin/agy"));
+        assert!(!is_ide_install("/usr/bin/node"));
+    }
+
+    /// `ps -o pid=,comm=` output keeps paths with spaces in one piece.
+    #[test]
+    fn ps_output_pairs_pids_with_full_paths() {
+        let output = "  101 /opt/antigravity-ide/bin/language_server_linux_x64\n\
+                      202 /Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE\n";
+        assert_eq!(
+            parse_ps_comm(output),
+            vec![
+                (
+                    101,
+                    "/opt/antigravity-ide/bin/language_server_linux_x64".to_string()
+                ),
+                (
+                    202,
+                    "/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE".to_string()
+                ),
+            ]
+        );
+        assert!(parse_ps_comm("").is_empty());
+        assert!(parse_ps_comm("not-a-pid /tmp/x").is_empty());
+    }
+
+    /// #405, the enumeration seam: discovery marks the IDE's listeners so
+    /// `open_session` skips them; an explicit override that names the IDE's
+    /// port is the user's own target and is probed regardless.
+    #[test]
+    fn ide_owned_listeners_are_marked_but_an_explicit_override_is_not() {
+        let ide: std::collections::HashSet<u32> = [10].into_iter().collect();
+
+        let candidates =
+            candidate_bases_with(None, vec![(10, 40001), (20, 50001)], &ide).candidates;
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates[0].ide, "pid 10 is the IDE's language server");
+        assert!(!candidates[1].ide);
+
+        let candidates =
+            candidate_bases_with(Some("127.0.0.1:40001"), vec![(10, 40001)], &ide).candidates;
+        assert_eq!(
+            candidates,
+            vec![Candidate {
+                base: "http://127.0.0.1:40001".to_string(),
+                pid: Some(10),
+                ide: false,
+            }],
+            "ANTIGRAVITY_LS_ADDRESS is an explicit target, never skipped"
         );
     }
 
@@ -2624,6 +3848,8 @@ mod tests {
             credential: SavedCredential::Blob(blob),
             endpoints: Some(eps),
             local_bases: Some(vec![]),
+            oauth_fallback: true,
+            ..Default::default()
         }
     }
 
@@ -2722,6 +3948,148 @@ mod tests {
         assert_eq!(cached.account, snap.account);
     }
 
+    fn cached_remote(cache: &Cache, blob: &str, expired: bool) -> AntigravitySnapshot {
+        let mut snap = parsed();
+        snap.source = AntigravitySource::Remote;
+        snap.account = remote_account(&credential::parse_keyring_blob(blob).unwrap().fingerprint);
+        if expired {
+            snap.session.as_mut().unwrap().resets_at = Some(now());
+        }
+        cache
+            .write_payload(&serde_json::to_vec(&snap_to_json(&snap)).unwrap())
+            .unwrap();
+        snap
+    }
+
+    #[tokio::test]
+    async fn an_active_backoff_blocks_cloud_requests_after_a_window_reset() {
+        for expiry in [VALID, EXPIRED] {
+            let mut server = mockito::Server::new_async().await;
+            let eps = endpoints(&server);
+            let network = server
+                .mock("POST", mockito::Matcher::Any)
+                .with_status(429)
+                .expect(0)
+                .create_async()
+                .await;
+            let blob = keyring_blob(expiry, true);
+            let (_td, cache) = fixture();
+            cached_remote(&cache, &blob, true);
+            cache.write_last_error(429, "quota limited");
+            let marker = std::fs::read(cache.retry_after_path()).unwrap();
+
+            let error = run(&cache, remote(&blob, &eps), Duration::ZERO)
+                .await
+                .unwrap_err();
+
+            network.assert_async().await;
+            assert!(matches!(error, AppError::Http { status: 429, .. }));
+            assert!(error.to_string().contains("next attempt in"));
+            assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), marker);
+            assert_eq!(cache.read_last_error(), Some((429, "quota limited".into())));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_active_backoff_keeps_an_unexpired_remote_cache_visible() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+        let snap = cached_remote(&cache, &blob, false);
+        cache.write_last_error(429, "quota limited");
+
+        let outcome = run(&cache, remote(&blob, &eps), Duration::from_secs(60))
+            .await
+            .unwrap();
+
+        network.assert_async().await;
+        assert!(outcome.stale);
+        assert_eq!(outcome.snapshot, snap);
+        assert_eq!(outcome.last_error, Some((429, "quota limited".into())));
+    }
+
+    #[tokio::test]
+    async fn an_active_backoff_does_not_block_a_local_quota_after_a_window_reset() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let status_path = format!("/{STATUS_RPC}");
+        server
+            .mock("POST", status_path.as_str())
+            .with_status(200)
+            .with_body(r#"{"userStatus":{"email":"test@example.test"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let quota_path = format!("/{QUOTA_RPC}");
+        let quota = server
+            .mock("POST", quota_path.as_str())
+            .with_status(200)
+            .with_body(QUOTA_JSON)
+            .expect(1)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+        cached_remote(&cache, &blob, true);
+        cache.write_last_error(429, "quota limited");
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                local_bases: Some(vec![server.url().into()]),
+                ..remote(&blob, &eps)
+            },
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+
+        quota.assert_async().await;
+        assert!(!outcome.stale);
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Local);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_active_backoff_allows_agy_but_skips_its_cloud_plan_lookup() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        cached_remote(&cache, &blob, true);
+        cache.write_last_error(429, "quota limited");
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+
+        network.assert_async().await;
+        assert!(!outcome.stale);
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Agy);
+        assert_eq!(outcome.snapshot.plan, DEFAULT_PLAN);
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+    }
+
     /// `agy` exposes the local RPC port but, unlike the desktop products, does
     /// not expose the CSRF token needed to use it. That one precise response is
     /// equivalent to having no usable local source, so the saved session may
@@ -2764,12 +4132,73 @@ mod tests {
             RemoteOverride {
                 credential: SavedCredential::Blob(&blob),
                 endpoints: Some(&eps),
-                local_bases: Some(vec![server.url()]),
+                local_bases: Some(vec![server.url().into()]),
+                oauth_fallback: true,
+                ..Default::default()
             },
             Duration::ZERO,
         )
         .await
         .expect("saved session bypasses agy's unusable local RPC");
+
+        root.assert_async().await;
+        status.assert_async().await;
+        quota.assert_async().await;
+        plan.assert_async().await;
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Remote);
+    }
+
+    /// `agy` 1.3.1 prefixes the historical message with `unauthenticated: `.
+    /// That still means the local RPC is unusable, so the saved session must
+    /// answer the same way as the unprefixed wording above.
+    #[tokio::test]
+    async fn agys_prefixed_missing_csrf_response_uses_the_saved_session() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let root = server
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+        let status_path = format!("/{STATUS_RPC}");
+        let status = server
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body(
+                r#"{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let quota = quota_mock(&mut server, "KEYRING-AT")
+            .expect(1)
+            .create_async()
+            .await;
+        let plan = server
+            .mock("POST", "/daily/plan")
+            .match_header("authorization", "Bearer KEYRING-AT")
+            .with_status(200)
+            .with_body(r#"{"currentTier":{"name":"google_ai_pro"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![server.url().into()]),
+                oauth_fallback: true,
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("saved session bypasses agy 1.3.1's prefixed missing-CSRF RPC");
 
         root.assert_async().await;
         status.assert_async().await;
@@ -2807,7 +4236,9 @@ mod tests {
             RemoteOverride {
                 credential: SavedCredential::Absent,
                 endpoints: Some(&eps),
-                local_bases: Some(vec![server.url()]),
+                local_bases: Some(vec![server.url().into()]),
+                oauth_fallback: true,
+                ..Default::default()
             },
             Duration::ZERO,
         )
@@ -2820,6 +4251,508 @@ mod tests {
         let message = error.to_string();
         assert!(message.contains("requires a CSRF token"), "{message}");
         assert!(message.contains("saved Google session"), "{message}");
+    }
+
+    /// Both ports belong to the same `agy` process: once the RPC listener
+    /// reports the missing-CSRF verdict, the companion TLS listener must never
+    /// be probed — the cleartext request is exactly what makes Go log the
+    /// handshake error.
+    #[tokio::test]
+    async fn agys_missing_csrf_aborts_further_candidate_probes_to_spare_tls_listeners() {
+        let mut server1 = mockito::Server::new_async().await;
+        let mut server2 = mockito::Server::new_async().await;
+        let eps = endpoints(&server1);
+        let root1 = server1
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+        let status_path = format!("/{STATUS_RPC}");
+        let status1 = server1
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body(r#"{"code":"unauthenticated","message":"missing CSRF token"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        // server2 is the same process's other listener: must NEVER be probed.
+        let root2 = server2.mock("GET", "/").expect(0).create_async().await;
+        let status2 = server2
+            .mock("POST", status_path.as_str())
+            .expect(0)
+            .create_async()
+            .await;
+
+        let (_td, cache) = fixture();
+        let error = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Absent,
+                endpoints: Some(&eps),
+                local_bases: Some(vec![
+                    Candidate {
+                        base: server1.url(),
+                        pid: Some(42),
+                        ide: false,
+                    },
+                    Candidate {
+                        base: server2.url(),
+                        pid: Some(42),
+                        ide: false,
+                    },
+                ]),
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect_err("aborted probe returns agy missing csrf diagnosis");
+
+        root1.assert_async().await;
+        status1.assert_async().await;
+        root2.assert_async().await;
+        status2.assert_async().await;
+        let message = error.to_string();
+        assert!(message.contains("requires a CSRF token"), "{message}");
+    }
+
+    /// `agy` and a signed-in desktop product can run side by side, and the
+    /// candidates reach `open_session` flattened rank by rank — the port after
+    /// `agy`'s can be the other product's RPC listener, not `agy`'s TLS one.
+    /// The missing-CSRF verdict covers only `agy`'s own remaining ports;
+    /// skipping the whole list would sacrifice the usable session to spare
+    /// one listener.
+    #[tokio::test]
+    async fn agys_missing_csrf_does_not_skip_other_products_servers() {
+        let mut agy = mockito::Server::new_async().await;
+        let mut ide = mockito::Server::new_async().await;
+        let eps = endpoints(&agy);
+        let agy_root = agy
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+        let status_path = format!("/{STATUS_RPC}");
+        let agy_status = agy
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body(r#"{"code":"unauthenticated","message":"missing CSRF token"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let ide_root = ide
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+        let ide_status = ide
+            .mock("POST", status_path.as_str())
+            .with_status(200)
+            .with_body(r#"{"userStatus":{"userTier":{"name":"Pro"},"email":"u@example.com"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let quota_path = format!("/{QUOTA_RPC}");
+        let ide_quota = ide
+            .mock("POST", quota_path.as_str())
+            .with_status(200)
+            .with_body(QUOTA_JSON)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let (_td, cache) = fixture();
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Absent,
+                endpoints: Some(&eps),
+                local_bases: Some(vec![
+                    Candidate {
+                        base: agy.url(),
+                        pid: Some(42),
+                        ide: false,
+                    },
+                    Candidate {
+                        base: ide.url(),
+                        pid: Some(7),
+                        ide: false,
+                    },
+                ]),
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("the other product's server still answers");
+
+        agy_root.assert_async().await;
+        agy_status.assert_async().await;
+        ide_root.assert_async().await;
+        ide_status.assert_async().await;
+        ide_quota.assert_async().await;
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Local);
+        assert_eq!(outcome.snapshot.plan, "Pro");
+    }
+
+    /// Antigravity 2.0's `language_server` (`hub-2.34.0`) can bind an
+    /// auxiliary loopback HTTP listener on a higher ephemeral port than its
+    /// `LanguageServerService` listener, answering plain `401 unauthorized\n`
+    /// while its RPC listener serves an empty `csrfToken` (authenticated UI
+    /// bootstrap) and answers `unauthenticated: missing CSRF token`. Because
+    /// both listeners belong to the same process, the auxiliary `401` must not
+    /// outrank the process's own missing-CSRF verdict and block the fallback.
+    #[tokio::test]
+    async fn same_process_auxiliary_401_does_not_mask_its_missing_csrf_fallback() {
+        let mut aux = mockito::Server::new_async().await;
+        let mut rpc = mockito::Server::new_async().await;
+        let mut tls = mockito::Server::new_async().await;
+        let eps = endpoints(&rpc);
+        let status_path = format!("/{STATUS_RPC}");
+
+        let aux_root = aux
+            .mock("GET", "/")
+            .with_status(401)
+            .with_body("unauthorized\n")
+            .expect(1)
+            .create_async()
+            .await;
+        let aux_status = aux
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body("unauthorized\n")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let rpc_root = rpc
+            .mock("GET", "/")
+            .with_status(200)
+            .with_body(r#"<html><script>{"csrfToken":""}</script></html>"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let rpc_status = rpc
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body(
+                r#"{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let quota = quota_mock(&mut rpc, "KEYRING-AT")
+            .expect(1)
+            .create_async()
+            .await;
+        let plan = rpc
+            .mock("POST", "/daily/plan")
+            .match_header("authorization", "Bearer KEYRING-AT")
+            .with_status(200)
+            .with_body(r#"{"currentTier":{"name":"google_ai_pro"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        // Same process's remaining TLS listener is still spared once RPC
+        // confirms missing CSRF.
+        let tls_root = tls.mock("GET", "/").expect(0).create_async().await;
+        let tls_status = tls
+            .mock("POST", status_path.as_str())
+            .expect(0)
+            .create_async()
+            .await;
+
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![
+                    Candidate {
+                        base: aux.url(),
+                        pid: Some(9539),
+                        ide: false,
+                    },
+                    Candidate {
+                        base: rpc.url(),
+                        pid: Some(9539),
+                        ide: false,
+                    },
+                    Candidate {
+                        base: tls.url(),
+                        pid: Some(9539),
+                        ide: false,
+                    },
+                ]),
+                oauth_fallback: true,
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("same-process auxiliary 401 must not block the fallback");
+
+        aux_root.assert_async().await;
+        aux_status.assert_async().await;
+        rpc_root.assert_async().await;
+        rpc_status.assert_async().await;
+        tls_root.assert_async().await;
+        tls_status.assert_async().await;
+        quota.assert_async().await;
+        plan.assert_async().await;
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Remote);
+    }
+
+    /// Superseding earlier sibling-port errors is scoped strictly to the same
+    /// pid: an actionable auth rejection from a *different* process still
+    /// outranks missing-CSRF and prevents remote fallback (#405, #500).
+    #[tokio::test]
+    async fn missing_csrf_only_supersedes_errors_from_the_same_process() {
+        let mut aux = mockito::Server::new_async().await;
+        let mut signed_out = mockito::Server::new_async().await;
+        let mut rpc = mockito::Server::new_async().await;
+        let eps = endpoints(&rpc);
+        let status_path = format!("/{STATUS_RPC}");
+
+        let aux_root = aux
+            .mock("GET", "/")
+            .with_status(401)
+            .with_body("unauthorized\n")
+            .expect(1)
+            .create_async()
+            .await;
+        let aux_status = aux
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body("unauthorized\n")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let signed_out_root = signed_out
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+        let signed_out_status = signed_out
+            .mock("POST", status_path.as_str())
+            .with_status(403)
+            .with_body(r#"{"error":"forbidden"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let rpc_root = rpc
+            .mock("GET", "/")
+            .with_status(200)
+            .with_body(r#"<html><script>{"csrfToken":""}</script></html>"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let rpc_status = rpc
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body(
+                r#"{"code":"unauthenticated","message":"unauthenticated: missing CSRF token"}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let quota = quota_mock(&mut rpc, "KEYRING-AT")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+
+        let err = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![
+                    Candidate {
+                        base: aux.url(),
+                        pid: Some(7),
+                        ide: false,
+                    },
+                    Candidate {
+                        base: signed_out.url(),
+                        pid: Some(9539),
+                        ide: false,
+                    },
+                    Candidate {
+                        base: rpc.url(),
+                        pid: Some(7),
+                        ide: false,
+                    },
+                ]),
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect_err("signed-out process must still outrank another process's missing CSRF");
+
+        aux_root.assert_async().await;
+        aux_status.assert_async().await;
+        signed_out_root.assert_async().await;
+        signed_out_status.assert_async().await;
+        rpc_root.assert_async().await;
+        rpc_status.assert_async().await;
+        quota.assert_async().await;
+        // Proves pid 7's earlier 401 was dropped while pid 9539's 403 survived.
+        assert!(matches!(err, AppError::Http { status: 403, .. }), "{err}");
+    }
+
+    #[tokio::test]
+    async fn missing_csrf_does_not_hide_a_genuine_or_unowned_auth_rejection() {
+        let mut rejected = mockito::Server::new_async().await;
+        let mut rpc = mockito::Server::new_async().await;
+        let path = format!("/{STATUS_RPC}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rpc_root = rpc
+            .mock("GET", "/")
+            .with_status(200)
+            .with_body(r#"{"csrfToken":""}"#)
+            .expect(4)
+            .create_async()
+            .await;
+        let rpc_status = rpc
+            .mock("POST", path.as_str())
+            .with_status(401)
+            .with_body(r#"{"code":"unauthenticated","message":"missing CSRF token"}"#)
+            .expect(4)
+            .create_async()
+            .await;
+        for (owner, token, status, body) in [
+            (Some(7), None, 401, r#"{"error":"sign in again"}"#),
+            (Some(7), None, 403, "unauthorized\n"),
+            (Some(7), Some("test-csrf"), 401, "unauthorized\n"),
+            (None, None, 401, "unauthorized\n"),
+        ] {
+            let root = rejected
+                .mock("GET", "/")
+                .with_status(200)
+                .with_body(serde_json::json!({ "csrfToken": token.unwrap_or("") }).to_string())
+                .expect(1)
+                .create_async()
+                .await;
+            let response = rejected.mock("POST", path.as_str());
+            let response = if let Some(token) = token {
+                response.match_header("x-codeium-csrf-token", token)
+            } else {
+                response.match_header("x-codeium-csrf-token", mockito::Matcher::Missing)
+            };
+            let response = response
+                .with_status(status)
+                .with_body(body)
+                .expect(1)
+                .create_async()
+                .await;
+            let candidates = [
+                Candidate {
+                    base: rejected.url(),
+                    pid: owner,
+                    ide: false,
+                },
+                Candidate {
+                    base: rpc.url(),
+                    pid: Some(7),
+                    ide: false,
+                },
+            ];
+            let Err(error) = open_session(&client, Some(&candidates), true).await else {
+                panic!("both listeners rejected the request");
+            };
+            assert!(
+                matches!(&error, AppError::Http { status: code, body: raw }
+                    if *code == status as u16 && raw == body),
+                "rejection from {owner:?} (token: {token:?}, HTTP {status}) must survive: {error:?}"
+            );
+            assert!(remote_fallback_reason(&error).is_none());
+            root.assert_async().await;
+            response.assert_async().await;
+            root.remove_async().await;
+            response.remove_async().await;
+        }
+        rpc_root.assert_async().await;
+        rpc_status.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn an_explicit_loopback_probe_remains_explicit_after_discovery_deduplication() {
+        let mut auxiliary = mockito::Server::new_async().await;
+        let mut rpc = mockito::Server::new_async().await;
+        let path = format!("/{STATUS_RPC}");
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let auxiliary_root = auxiliary
+            .mock("GET", "/")
+            .with_status(401)
+            .expect(1)
+            .create_async()
+            .await;
+        let auxiliary_status = auxiliary
+            .mock("POST", path.as_str())
+            .with_status(401)
+            .with_body("unauthorized\n")
+            .expect(1)
+            .create_async()
+            .await;
+        let rpc_root = rpc
+            .mock("GET", "/")
+            .with_body(r#"{"csrfToken":""}"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let rpc_status = rpc
+            .mock("POST", path.as_str())
+            .with_status(401)
+            .with_body(r#"{"code":"unauthenticated","message":"missing CSRF token"}"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let discovered = vec![
+            (7, auxiliary.socket_address().port()),
+            (7, rpc.socket_address().port()),
+        ];
+
+        let explicit_auxiliary =
+            candidate_bases_with(Some(&auxiliary.url()), discovered.clone(), &no_ide());
+        assert_eq!(
+            explicit_auxiliary.candidates.len(),
+            2,
+            "override deduplicated"
+        );
+        assert_eq!(explicit_auxiliary.candidates[0].pid, Some(7));
+        let Err(error) = probe_session(&client, explicit_auxiliary).await else {
+            panic!("neither listener accepted the request");
+        };
+        assert!(matches!(&error, AppError::Http { status: 401, body } if body == "unauthorized\n"));
+        assert!(remote_fallback_reason(&error).is_none());
+
+        // The known PID is still used to skip sibling probes when the
+        // explicit endpoint itself needs a CSRF token it did not publish.
+        let explicit_rpc = candidate_bases_with(Some(&rpc.url()), discovered, &no_ide());
+        let Err(error) = probe_session(&client, explicit_rpc).await else {
+            panic!("explicit RPC listener requires CSRF");
+        };
+        assert!(is_missing_csrf(&error));
+        auxiliary_root.assert_async().await;
+        auxiliary_status.assert_async().await;
+        rpc_root.assert_async().await;
+        rpc_status.assert_async().await;
     }
 
     /// The refreshed token is persisted under the session's fingerprint, so
@@ -2934,6 +4867,942 @@ mod tests {
         assert!(err.to_string().contains("sign in again"), "{err}");
     }
 
+    /// #405: a plan without Antigravity quota is Google's verdict on the plan,
+    /// not on the session. The friendly message must reach the user as-is —
+    /// no refresh round-trip, no `agy` run, no "sign in again" detour.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_subscription_403_surfaces_the_plan_message_without_a_refresh_or_agy_run() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let quota = server
+            .mock("POST", "/daily/quota")
+            .match_header("authorization", "Bearer KEYRING-AT")
+            .with_status(403)
+            .with_body(
+                r#"{"error":{"code":403,"status":"PERMISSION_DENIED","details":
+                     [{"reason":"SUBSCRIPTION_REQUIRED","domain":"cloud.google.com"}]}}"#,
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let prod = server
+            .mock("POST", "/prod/quota")
+            .expect(0)
+            .create_async()
+            .await;
+        let token = token_mock(&mut server).expect(0).create_async().await;
+        let (td, cache) = fixture();
+        let file = td.path().join("credential");
+        std::fs::write(&file, keyring_blob(VALID, true)).unwrap();
+        let runs = td.path().join("runs");
+        let agy = fake_agy(td.path(), &runs, &file, &keyring_blob(VALID, true));
+
+        let err = run_without_oauth(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::File(&file),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![]),
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("a plan without quota is an error, not a snapshot");
+
+        quota.assert_async().await;
+        prod.assert_async().await;
+        token.assert_async().await;
+        match err {
+            AppError::Http { status, body } => {
+                assert_eq!(status, 403);
+                assert!(body.contains("paid subscription"), "{body}");
+            }
+            other => panic!("expected Http, got {other:?}"),
+        }
+        assert!(
+            !runs.exists(),
+            "a subscription verdict must not spawn `agy`"
+        );
+    }
+
+    /// #405: the pass-through is exactly the subscription verdict — any other
+    /// 403 is still a rejected token: one refresh, one retry, then the session
+    /// verdict.
+    #[tokio::test]
+    async fn a_non_subscription_403_keeps_the_refresh_and_retry_behavior() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let rejected = server
+            .mock("POST", "/daily/quota")
+            .match_header("authorization", "Bearer KEYRING-AT")
+            .with_status(403)
+            .with_body(r#"{"error":{"message":"acl detail"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let retried = server
+            .mock("POST", "/daily/quota")
+            .match_header("authorization", "Bearer NEW-AT")
+            .with_status(403)
+            .with_body(r#"{"error":{"message":"acl detail"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let token = token_mock(&mut server).expect(1).create_async().await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+
+        let err = run(&cache, remote(&blob, &eps), Duration::ZERO)
+            .await
+            .expect_err("still a rejected session");
+
+        rejected.assert_async().await;
+        retried.assert_async().await;
+        token.assert_async().await;
+        assert!(matches!(err, AppError::Credentials(_)), "{err}");
+        assert!(err.to_string().contains("sign in again"), "{err}");
+    }
+
+    /// `run` with no OAuth client configured, the case `agy` exists for.
+    async fn run_without_oauth(cache: &Cache, remote: RemoteOverride<'_>) -> Result<FetchOutcome> {
+        fetch_snapshot_at(
+            &reqwest::Client::new(),
+            cache,
+            Duration::ZERO,
+            None,
+            remote,
+            now(),
+        )
+        .await
+    }
+
+    /// An `agy` stand-in: appends to `runs`, then writes `blob` into `file`
+    /// the way the real CLI rewrites the keyring entry. Its print mode fails
+    /// without a trace, like an `agy` that predates `-p "/quota"`, so these
+    /// tests exercise the Cloud Code path and count only renewals.
+    #[cfg(unix)]
+    fn fake_agy(
+        dir: &std::path::Path,
+        runs: &std::path::Path,
+        file: &std::path::Path,
+        blob: &str,
+    ) -> std::path::PathBuf {
+        let path = dir.join("agy");
+        crate::test_support::write_script(
+            &path,
+            &format!(
+                "[ \"$1\" = -p ] && exit 1\necho \"$@\" >> '{}'\nprintf '%s' '{}' > '{}'",
+                runs.display(),
+                blob,
+                file.display()
+            ),
+        );
+        path
+    }
+
+    /// The whole point: with no OAuth client and an expired session, running
+    /// `agy` renews it and the quota comes back on the same poll.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_expired_session_is_renewed_by_running_agy() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let quota = quota_mock(&mut server, "KEYRING-AT").create_async().await;
+        let _plan = server
+            .mock("POST", "/daily/plan")
+            .with_status(200)
+            .with_body(r#"{"currentTier":{"name":"Pro"}}"#)
+            .create_async()
+            .await;
+        let (td, cache) = fixture();
+        let file = td.path().join("credential");
+        std::fs::write(&file, keyring_blob(EXPIRED, true)).unwrap();
+        let runs = td.path().join("runs");
+        let agy = fake_agy(td.path(), &runs, &file, &keyring_blob(VALID, true));
+
+        let out = run_without_oauth(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::File(&file),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![]),
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("agy renewed the session");
+
+        quota.assert_async().await;
+        assert_eq!(out.snapshot.source, AntigravitySource::Remote);
+        assert_eq!(std::fs::read_to_string(runs).unwrap().trim(), "models");
+    }
+
+    /// `agy` that leaves the session as it was changes nothing: the original
+    /// error stands, and the failed attempt is not repeated on the next poll.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_that_does_not_renew_keeps_the_original_error_and_runs_once() {
+        let server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let (td, cache) = fixture();
+        let file = td.path().join("credential");
+        std::fs::write(&file, keyring_blob(EXPIRED, true)).unwrap();
+        let runs = td.path().join("runs");
+        let agy = fake_agy(td.path(), &runs, &file, &keyring_blob(EXPIRED, true));
+        let remote = || RemoteOverride {
+            credential: SavedCredential::File(&file),
+            endpoints: Some(&eps),
+            local_bases: Some(vec![]),
+            agy: super::super::agy::AgyCommand::At(agy.clone()),
+            oauth_fallback: true,
+            ..Default::default()
+        };
+
+        for _ in 0..2 {
+            let err = run_without_oauth(&cache, remote())
+                .await
+                .expect_err("still expired");
+            assert!(err.to_string().contains("no OAuth client"), "{err}");
+        }
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+    }
+
+    /// The default seam is off: a test that never mentions `agy` cannot run
+    /// the real CLI, even with an expired session and no OAuth client.
+    #[tokio::test]
+    async fn without_an_agy_command_an_expired_session_is_left_alone() {
+        let server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let blob = keyring_blob(EXPIRED, true);
+        let (_td, cache) = fixture();
+
+        let err = run_without_oauth(&cache, remote(&blob, &eps))
+            .await
+            .expect_err("nothing renews it");
+        assert!(err.to_string().contains("no OAuth client"), "{err}");
+    }
+
+    /// What `agy -p "/quota" --output-format json` prints, cut down to the
+    /// fields read, on the fixture's clock.
+    #[cfg(unix)]
+    const AGY_QUOTA: &str = r#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
+{"name":"Gemini Models","buckets":[
+ {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.63,"reset_time":"2026-07-28T01:11:19Z"},
+ {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.49,"reset_time":"2026-07-22T15:25:45Z"}]},
+{"name":"Claude and GPT models","buckets":[
+ {"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":1,"reset_time":"2026-07-29T12:00:00Z"},
+ {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-07-22T17:00:00Z"}]},
+{"name":"Gemini 4 Argon","buckets":[
+ {"id":"gemini-argon-wtu-weekly","name":"Gemini 4 Argon Weekly Limit","window":"weekly","remaining_fraction":0,"reset_time":"2026-07-28T01:10:47Z"}]}]}}}"#;
+
+    /// An `agy` that appends its arguments to `runs` and answers print mode
+    /// with [`AGY_QUOTA`]; any other command fails.
+    #[cfg(unix)]
+    fn agy_reading(dir: &std::path::Path, runs: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("agy");
+        crate::test_support::write_script(
+            &path,
+            &format!(
+                "echo \"$@\" >> '{}'\n[ \"$1\" = -p ] || exit 1\ncat <<'EOF'\n{AGY_QUOTA}\nEOF",
+                runs.display()
+            ),
+        );
+        path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_account_uses_verified_agy_quota_when_local_rpc_loses_csrf() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let root = server
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(2)
+            .create_async()
+            .await;
+        let status = server
+            .mock("POST", format!("/{STATUS_RPC}").as_str())
+            .with_status(401)
+            .with_body(r#"{"code":"unauthenticated","message":"missing CSRF token"}"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let plan = server
+            .mock("POST", "/daily/plan")
+            .expect(0)
+            .create_async()
+            .await;
+        let mut blob: serde_json::Value = serde_json::from_str(&keyring_blob(VALID, true)).unwrap();
+        blob["id_token_email"] = serde_json::json!("same@example.com");
+        let blob = blob.to_string();
+        let account = super::super::account_hash("same@example.com");
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+        for _ in 0..2 {
+            let out = fetch_account_snapshot_at(
+                &reqwest::Client::new(),
+                &cache,
+                Duration::from_secs(60),
+                &account,
+                RemoteOverride {
+                    credential: SavedCredential::Blob(&blob),
+                    endpoints: Some(&eps),
+                    local_bases: Some(vec![server.url().into()]),
+                    agy: super::super::agy::AgyCommand::At(agy.clone()),
+                    oauth_fallback: true,
+                    ..Default::default()
+                },
+                now(),
+            )
+            .await
+            .unwrap();
+            assert!(!out.stale);
+            assert_eq!(out.snapshot.source, AntigravitySource::Agy);
+            assert_eq!(out.snapshot.account, format!("acct:{account}"));
+            assert_eq!(out.snapshot.weekly.unwrap().utilization_pct, 37);
+            assert_eq!(out.snapshot.model_pools[0].name, "Gemini 4 Argon");
+        }
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+        assert!(!cache.payload_path().exists());
+        let fingerprint = credential::parse_keyring_blob(&blob).unwrap().fingerprint;
+        let cli_cache = Cache::at(cache.dir().join("agy").join(fingerprint));
+        let cached = parse_cache_at(
+            &cli_cache
+                .fresh_payload(Duration::from_secs(60))
+                .unwrap()
+                .unwrap(),
+            None,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(
+            cached.account,
+            remote_account(&credential::parse_keyring_blob(&blob).unwrap().fingerprint)
+        );
+        root.assert_async().await;
+        status.assert_async().await;
+        plan.assert_async().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_and_agy_accounts_keep_independent_quota_caches() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let root = server
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(4)
+            .create_async()
+            .await;
+        let status = server
+            .mock("POST", format!("/{STATUS_RPC}").as_str())
+            .with_status(200)
+            .with_body(r#"{"userStatus":{"email":"local@example.com"}}"#)
+            .expect(4)
+            .create_async()
+            .await;
+        let quota = server
+            .mock("POST", format!("/{QUOTA_RPC}").as_str())
+            .with_status(200)
+            .with_body(QUOTA_JSON)
+            .expect(1)
+            .create_async()
+            .await;
+        let plan = server
+            .mock("POST", "/daily/plan")
+            .expect(0)
+            .create_async()
+            .await;
+        let mut blob: serde_json::Value = serde_json::from_str(&keyring_blob(VALID, true)).unwrap();
+        blob["id_token_email"] = serde_json::json!("cli@example.com");
+        let blob = blob.to_string();
+        let local_account = super::super::account_hash("local@example.com");
+        let cli_account = super::super::account_hash("cli@example.com");
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+        for _ in 0..2 {
+            for (account, percent, source) in [
+                (&local_account, 8, AntigravitySource::Local),
+                (&cli_account, 37, AntigravitySource::Agy),
+            ] {
+                let out = fetch_account_snapshot_at(
+                    &reqwest::Client::new(),
+                    &cache,
+                    Duration::from_secs(60),
+                    account,
+                    RemoteOverride {
+                        credential: SavedCredential::Blob(&blob),
+                        endpoints: Some(&eps),
+                        local_bases: Some(vec![server.url().into()]),
+                        agy: super::super::agy::AgyCommand::At(agy.clone()),
+                        oauth_fallback: true,
+                        ..Default::default()
+                    },
+                    now(),
+                )
+                .await
+                .unwrap();
+                assert_eq!(out.snapshot.source, source);
+                assert_eq!(out.snapshot.account, format!("acct:{account}"));
+                assert_eq!(out.snapshot.weekly.unwrap().utilization_pct, percent);
+            }
+        }
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+        let cached = parse_cache_at(
+            &cache
+                .fresh_payload(Duration::from_secs(60))
+                .unwrap()
+                .unwrap(),
+            None,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(cached.source, AntigravitySource::Local);
+        assert_eq!(cached.account, format!("acct:{local_account}"));
+        root.assert_async().await;
+        status.assert_async().await;
+        quota.assert_async().await;
+        plan.assert_async().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_account_rejects_agy_without_matching_saved_identity() {
+        for email in [None, Some("other@example.com")] {
+            for warm in [false, true] {
+                let server = mockito::Server::new_async().await;
+                let eps = endpoints(&server);
+                let (td, cache) = fixture();
+                let mut blob: serde_json::Value =
+                    serde_json::from_str(&keyring_blob(VALID, true)).unwrap();
+                if let Some(email) = email {
+                    blob["id_token_email"] = serde_json::json!(email);
+                }
+                let blob = blob.to_string();
+                if warm {
+                    let mut cached = cached_remote(&cache, &blob, false);
+                    cached.source = AntigravitySource::Agy;
+                    cache
+                        .write_payload(&serde_json::to_vec(&snap_to_json(&cached)).unwrap())
+                        .unwrap();
+                }
+                let runs = td.path().join("runs");
+                let agy = agy_reading(td.path(), &runs);
+                let account = super::super::account_hash("same@example.com");
+                let out = fetch_account_snapshot_at(
+                    &reqwest::Client::new(),
+                    &cache,
+                    Duration::from_secs(60),
+                    &account,
+                    RemoteOverride {
+                        credential: SavedCredential::Blob(&blob),
+                        endpoints: Some(&eps),
+                        local_bases: Some(vec![]),
+                        agy: super::super::agy::AgyCommand::At(agy),
+                        ..Default::default()
+                    },
+                    now(),
+                )
+                .await;
+                if warm {
+                    assert_ne!(out.unwrap().snapshot.account, format!("acct:{account}"));
+                } else {
+                    assert!(out.is_err());
+                }
+                assert!(!runs.exists(), "an unmatched account must not launch agy");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_account_keeps_a_signed_out_local_server_actionable() {
+        let mut server = mockito::Server::new_async().await;
+        let root = server
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+        let status = server
+            .mock("POST", format!("/{STATUS_RPC}").as_str())
+            .with_status(403)
+            .with_body("signed out")
+            .expect(1)
+            .create_async()
+            .await;
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+        let blob = serde_json::json!({"id_token_email":"same@example.com","access_token":"at"})
+            .to_string();
+        let account = super::super::account_hash("same@example.com");
+        let error = fetch_account_snapshot_at(
+            &reqwest::Client::new(),
+            &cache,
+            Duration::from_secs(60),
+            &account,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                local_bases: Some(vec![server.url().into()]),
+                agy: super::super::agy::AgyCommand::At(agy),
+                ..Default::default()
+            },
+            now(),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, AppError::Http { status: 403, .. }));
+        assert!(!runs.exists());
+        root.assert_async().await;
+        status.assert_async().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_account_rechecks_identity_and_signin_after_agy_finishes() {
+        for changed in ["identity", "fingerprint"] {
+            let mut server = mockito::Server::new_async().await;
+            let eps = endpoints(&server);
+            let plan = server
+                .mock("POST", "/daily/plan")
+                .expect(0)
+                .create_async()
+                .await;
+            let (td, cache) = fixture();
+            let file = td.path().join("credential");
+            let runs = td.path().join("runs");
+            let mut blob: serde_json::Value =
+                serde_json::from_str(&keyring_blob(VALID, true)).unwrap();
+            blob["id_token_email"] = serde_json::json!("same@example.com");
+            let original = blob.to_string();
+            let fingerprint = credential::parse_keyring_blob(&original)
+                .unwrap()
+                .fingerprint;
+            let cli_cache = Cache::at(cache.dir().join("agy").join(fingerprint));
+            std::fs::write(&file, &original).unwrap();
+            if changed == "identity" {
+                blob["id_token_email"] = serde_json::json!("other@example.com");
+            } else {
+                blob["token"]["refresh_token"] = serde_json::json!("other-signin");
+            }
+            let agy = td.path().join("agy");
+            crate::test_support::write_script(
+                &agy,
+                &format!(
+                    "echo run >> '{}'\nprintf '%s' '{}' > '{}'\ncat <<'EOF'\n{AGY_QUOTA}\nEOF",
+                    runs.display(),
+                    blob,
+                    file.display()
+                ),
+            );
+            let account = super::super::account_hash("same@example.com");
+            let options = || RemoteOverride {
+                credential: SavedCredential::File(&file),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![]),
+                agy: super::super::agy::AgyCommand::At(agy.clone()),
+                oauth_fallback: true,
+                ..Default::default()
+            };
+            let out = fetch_account_snapshot_at(
+                &reqwest::Client::new(),
+                &cache,
+                Duration::ZERO,
+                &account,
+                options(),
+                now(),
+            )
+            .await;
+            assert!(
+                matches!(
+                    out,
+                    Err(AppError::Credentials(ref msg)) if msg == ACCOUNT_CHANGED_DURING_QUOTA
+                ),
+                "{changed} changed while agy was reading quota; got {out:?}"
+            );
+            assert!(!cache.payload_path().exists());
+            assert!(
+                !cli_cache.payload_path().exists(),
+                "a rejected reading must not poison the CLI cache"
+            );
+
+            // Restoring the old login must run the CLI again, rather than
+            // relabel the rejected account's cached quota as this account's.
+            std::fs::write(&file, &original).unwrap();
+            let fresh =
+                AGY_QUOTA.replace("\"remaining_fraction\":0.63", "\"remaining_fraction\":0.42");
+            crate::test_support::write_script(
+                &agy,
+                &format!(
+                    "echo run >> '{}'\ncat <<'EOF'\n{fresh}\nEOF",
+                    runs.display()
+                ),
+            );
+            let out = fetch_account_snapshot_at(
+                &reqwest::Client::new(),
+                &cache,
+                Duration::from_secs(60),
+                &account,
+                options(),
+                now(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(out.snapshot.account, format!("acct:{account}"));
+            assert_eq!(out.snapshot.weekly.unwrap().utilization_pct, 58);
+            assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 2);
+            plan.assert_async().await;
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn session_account_does_not_call_cloud_code_when_agy_unavailable_or_fails() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let quota = server
+            .mock("POST", "/daily/quota")
+            .with_status(200)
+            .with_body(QUOTA_JSON)
+            .expect(0)
+            .create_async()
+            .await;
+        let (td, cache) = fixture();
+        let mut blob: serde_json::Value = serde_json::from_str(&keyring_blob(VALID, true)).unwrap();
+        blob["id_token_email"] = serde_json::json!("same@example.com");
+        let blob = blob.to_string();
+        let fingerprint = credential::parse_keyring_blob(&blob).unwrap().fingerprint;
+        let cli_cache = Cache::at(cache.dir().join("agy").join(fingerprint));
+        let account = super::super::account_hash("same@example.com");
+
+        // Case 1: `agy` is unavailable (`AgyCommand::Off`).
+        let out = fetch_account_snapshot_at(
+            &reqwest::Client::new(),
+            &cache,
+            Duration::ZERO,
+            &account,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![]),
+                agy: super::super::agy::AgyCommand::Off,
+                ..Default::default()
+            },
+            now(),
+        )
+        .await;
+        assert!(out.is_err());
+        assert!(!cli_cache.payload_path().exists());
+
+        // Case 2: `agy` is installed but exits non-zero.
+        let failing_agy = td.path().join("agy-fail");
+        crate::test_support::write_script(&failing_agy, "exit 1");
+        let out = fetch_account_snapshot_at(
+            &reqwest::Client::new(),
+            &cache,
+            Duration::ZERO,
+            &account,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![]),
+                agy: super::super::agy::AgyCommand::At(failing_agy),
+                ..Default::default()
+            },
+            now(),
+        )
+        .await;
+        assert!(out.is_err());
+        assert!(
+            !cli_cache.payload_path().exists(),
+            "a failed agy run must not fall back to Cloud Code or cache a Remote payload"
+        );
+        quota.assert_async().await;
+    }
+
+    /// #450: `agy`'s own reading answers before the Cloud Code API is asked,
+    /// attributed to the saved session like any remote snapshot; the plan
+    /// still comes from `loadCodeAssist` while the token is good.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agys_own_reading_answers_before_the_cloud_code_api() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let daily = server
+            .mock("POST", "/daily/quota")
+            .expect(0)
+            .create_async()
+            .await;
+        let prod = server
+            .mock("POST", "/prod/quota")
+            .expect(0)
+            .create_async()
+            .await;
+        let plan = server
+            .mock("POST", "/daily/plan")
+            .match_header("authorization", "Bearer KEYRING-AT")
+            .with_status(200)
+            .with_body(r#"{"currentTier":{"name":"google_ai_pro"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+
+        let out = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                ..remote(&blob, &eps)
+            },
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("agy answered");
+
+        daily.assert_async().await;
+        prod.assert_async().await;
+        plan.assert_async().await;
+        let snap = out.snapshot;
+        assert_eq!(snap.source, AntigravitySource::Agy);
+        assert_eq!(snap.plan, "Pro");
+        assert_eq!(snap.session.as_ref().unwrap().utilization_pct, 51);
+        assert_eq!(snap.weekly.as_ref().unwrap().utilization_pct, 37);
+        assert_eq!(
+            snap.third_party_session.as_ref().unwrap().utilization_pct,
+            0
+        );
+        assert_eq!(snap.model_pools[0].window.utilization_pct, 100);
+        let fingerprint = credential::parse_keyring_blob(&blob).unwrap().fingerprint;
+        assert_eq!(snap.account, format!("acct:{fingerprint}"));
+        let cached = parse_cache_at(
+            &cache
+                .fresh_payload(Duration::from_secs(60))
+                .unwrap()
+                .unwrap(),
+            None,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(cached.source, AntigravitySource::Agy);
+        assert_eq!(
+            std::fs::read_to_string(runs).unwrap().trim(),
+            "-p /quota --output-format json --log-file /dev/null"
+        );
+    }
+
+    /// An expired session costs `agy`'s reading nothing: no refresh, no
+    /// renewal run, and no plan lookup with a token that is no longer good.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agys_reading_needs_no_good_token() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let plan = server
+            .mock("POST", "/daily/plan")
+            .expect(0)
+            .create_async()
+            .await;
+        let token = token_mock(&mut server).expect(0).create_async().await;
+        let blob = keyring_blob(EXPIRED, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+
+        let out = run_without_oauth(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                ..remote(&blob, &eps)
+            },
+        )
+        .await
+        .expect("agy answered");
+
+        plan.assert_async().await;
+        token.assert_async().await;
+        assert_eq!(out.snapshot.source, AntigravitySource::Agy);
+        assert_eq!(out.snapshot.plan, "Antigravity");
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+    }
+
+    /// When `agy` cannot answer, the Cloud Code API still does, and the
+    /// failed reading is not repeated on the next poll.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn when_agy_cannot_read_the_quota_the_cloud_code_api_answers() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let quota = quota_mock(&mut server, "KEYRING-AT")
+            .expect(2)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = td.path().join("agy");
+        crate::test_support::write_script(
+            &agy,
+            &format!("echo \"$@\" >> '{}'\nexit 1", runs.display()),
+        );
+        let remote = || RemoteOverride {
+            agy: super::super::agy::AgyCommand::At(agy.clone()),
+            ..remote(&blob, &eps)
+        };
+
+        for _ in 0..2 {
+            let out = run(&cache, remote(), Duration::ZERO)
+                .await
+                .expect("the Cloud Code API answered");
+            assert_eq!(out.snapshot.source, AntigravitySource::Remote);
+            // As if the reading floor had passed, so the next poll fetches.
+            std::fs::remove_file(cache.payload_path()).unwrap();
+        }
+        quota.assert_async().await;
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+    }
+
+    /// Move the payload past the reading floor without discarding it, as the
+    /// clock would: the next poll fetches, and the payload is still there to
+    /// fall back on.
+    #[cfg(unix)]
+    fn age_past_reading_floor(cache: &Cache) {
+        let aged = std::time::SystemTime::now() - super::super::agy::QUOTA_INTERVAL * 2;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(cache.payload_path())
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(aged))
+            .unwrap();
+    }
+
+    /// `agy` answered once, then cannot — a cold start past the timeout, and
+    /// the cooldown that follows. Its reading is kept, stale, rather than
+    /// replaced by the Cloud Code API's other tracker (#450): unpinned, the
+    /// entry read "0% used" for ten minutes at a time while `agy` read 90%.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn when_agy_stops_answering_its_last_reading_is_kept_over_the_cloud_code_api() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let quota = quota_mock(&mut server, "KEYRING-AT")
+            .expect(0)
+            .create_async()
+            .await;
+        let _plan = server
+            .mock("POST", "/daily/plan")
+            .with_status(200)
+            .with_body(r#"{"currentTier":{"name":"google_ai_pro"}}"#)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+        let remote = || RemoteOverride {
+            agy: super::super::agy::AgyCommand::At(agy.clone()),
+            ..remote(&blob, &eps)
+        };
+
+        let first = run(&cache, remote(), Duration::ZERO)
+            .await
+            .expect("agy answered");
+        assert_eq!(first.snapshot.source, AntigravitySource::Agy);
+        assert!(!first.stale);
+
+        // The floor passes, and `agy` stops answering.
+        age_past_reading_floor(&cache);
+        crate::test_support::write_script(
+            &agy,
+            &format!("echo \"$@\" >> '{}'\nexit 1", runs.display()),
+        );
+
+        for _ in 0..2 {
+            let out = run(&cache, remote(), Duration::ZERO)
+                .await
+                .expect("agy's reading is kept");
+            assert_eq!(out.snapshot.source, AntigravitySource::Agy);
+            assert_eq!(out.snapshot.weekly.as_ref().unwrap().utilization_pct, 37);
+            assert_eq!(out.snapshot.plan, "Pro");
+            assert!(out.stale, "a kept reading is not passed off as current");
+            age_past_reading_floor(&cache);
+        }
+        quota.assert_async().await;
+        // One reading, one failed attempt: the cooldown held the second poll's
+        // attempt off, and the kept reading answered it all the same.
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 2);
+    }
+
+    /// Only a reading of `agy`'s own is kept. A Cloud Code figure is the one
+    /// to replace, so with that in the cache the Cloud Code API is asked again.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cloud_code_figure_is_not_kept_in_agys_place() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let quota = quota_mock(&mut server, "KEYRING-AT")
+            .expect(2)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let agy = td.path().join("agy");
+        crate::test_support::write_script(&agy, "exit 1");
+        let remote = || RemoteOverride {
+            agy: super::super::agy::AgyCommand::At(agy.clone()),
+            ..remote(&blob, &eps)
+        };
+
+        for _ in 0..2 {
+            let out = run(&cache, remote(), Duration::ZERO)
+                .await
+                .expect("the Cloud Code API answered");
+            assert_eq!(out.snapshot.source, AntigravitySource::Remote);
+            assert!(!out.stale);
+            age_past_reading_floor(&cache);
+        }
+        quota.assert_async().await;
+    }
+
+    /// A reading starts a process, so it is taken at most every
+    /// [`super::super::agy::QUOTA_INTERVAL`], however short the TTL.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agys_reading_is_taken_at_most_every_quota_interval() {
+        let server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+        for _ in 0..2 {
+            let out = run(
+                &cache,
+                RemoteOverride {
+                    agy: super::super::agy::AgyCommand::At(agy.clone()),
+                    ..remote(&blob, &eps)
+                },
+                Duration::ZERO,
+            )
+            .await
+            .expect("a snapshot");
+            assert_eq!(out.snapshot.source, AntigravitySource::Agy);
+        }
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+    }
+
     /// A session saved without a refresh token cannot be renewed here.
     #[tokio::test]
     async fn an_expired_session_without_a_refresh_token_asks_to_sign_in_again() {
@@ -2970,6 +5839,8 @@ mod tests {
                 credential: SavedCredential::Absent,
                 endpoints: Some(&eps),
                 local_bases: Some(vec![]),
+                oauth_fallback: true,
+                ..Default::default()
             },
             Duration::ZERO,
         )
@@ -3007,7 +5878,8 @@ mod tests {
             RemoteOverride {
                 credential: SavedCredential::Blob(&blob),
                 endpoints: Some(&eps),
-                local_bases: Some(vec![server.url()]),
+                local_bases: Some(vec![server.url().into()]),
+                ..Default::default()
             },
             Duration::ZERO,
         )
@@ -3016,6 +5888,193 @@ mod tests {
 
         quota.assert_async().await;
         assert!(matches!(err, AppError::Http { status: 401, .. }), "{err}");
+    }
+
+    /// #500: a signed-out local server returning HTTP 403 must not fall back to
+    /// an existing cache payload and present full quota alongside an error.
+    #[tokio::test]
+    async fn a_403_auth_rejection_does_not_fall_back_to_a_warm_cache() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let status_path = format!("/{STATUS_RPC}");
+        let _status = server
+            .mock("POST", status_path.as_str())
+            .with_status(403)
+            .with_body(r#"{"error":"forbidden"}"#)
+            .create_async()
+            .await;
+        let quota = quota_mock(&mut server, "KEYRING-AT")
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+
+        let mut warm_snap = parsed();
+        warm_snap.session = None;
+        if let Some(w) = warm_snap.weekly.as_mut() {
+            w.utilization_pct = 100;
+        }
+        if let Some(w) = warm_snap.third_party_weekly.as_mut() {
+            w.utilization_pct = 100;
+        }
+        let bytes = serde_json::to_vec(&snap_to_json(&warm_snap)).unwrap();
+        cache.write_payload(&bytes).unwrap();
+
+        let err = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![server.url().into()]),
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect_err("HTTP 403 must not fall back to warm cache");
+
+        quota.assert_async().await;
+        assert!(matches!(err, AppError::Http { status: 403, .. }), "{err}");
+        assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(403));
+    }
+
+    /// #405: the reporter's exact setup. The IDE is open but its language
+    /// server is signed out (a 403 that would outrank `agy` and mask the
+    /// saved session); `ide_language_server = false` takes the IDE out of
+    /// discovery, so `agy`'s missing-CSRF answer unlocks the saved session —
+    /// which is what closing the IDE did by hand.
+    #[tokio::test]
+    async fn a_signed_out_ide_language_server_is_skipped_so_the_saved_session_answers() {
+        let mut ide = mockito::Server::new_async().await;
+        let mut agy = mockito::Server::new_async().await;
+        let eps = endpoints(&agy);
+        // The IDE must never be probed: its 403 is what masked `agy`.
+        let ide_root = ide.mock("GET", "/").expect(0).create_async().await;
+        let status_path = format!("/{STATUS_RPC}");
+        let ide_status = ide
+            .mock("POST", status_path.as_str())
+            .with_status(403)
+            .expect(0)
+            .create_async()
+            .await;
+        // `agy`: no CSRF page, then its precise missing-CSRF verdict.
+        let agy_root = agy
+            .mock("GET", "/")
+            .with_status(404)
+            .expect(1)
+            .create_async()
+            .await;
+        let agy_status = agy
+            .mock("POST", status_path.as_str())
+            .with_status(401)
+            .with_body(r#"{"code":"unauthenticated","message":"missing CSRF token"}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let quota = quota_mock(&mut agy, "KEYRING-AT")
+            .expect(1)
+            .create_async()
+            .await;
+        let plan = agy
+            .mock("POST", "/daily/plan")
+            .match_header("authorization", "Bearer KEYRING-AT")
+            .with_status(200)
+            .with_body(r#"{"currentTier":{"name":"google_ai_pro"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![
+                    Candidate {
+                        base: ide.url(),
+                        pid: Some(7),
+                        ide: true,
+                    },
+                    Candidate {
+                        base: agy.url(),
+                        pid: Some(42),
+                        ide: false,
+                    },
+                ]),
+                ide_language_server: false,
+                oauth_fallback: true,
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("with the IDE skipped, agy's missing-CSRF answer unlocks the saved session");
+
+        ide_root.assert_async().await;
+        ide_status.assert_async().await;
+        agy_root.assert_async().await;
+        agy_status.assert_async().await;
+        quota.assert_async().await;
+        plan.assert_async().await;
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Remote);
+        assert_eq!(outcome.snapshot.plan, "Pro");
+    }
+
+    /// With the IDE skipped and nothing else running, the machine behaves as
+    /// if the IDE were closed: "no local server" sends the fetch down the
+    /// saved-session path, never a generic "nothing answered".
+    #[tokio::test]
+    async fn skipping_the_only_ide_candidate_falls_through_to_the_saved_session() {
+        let mut ide = mockito::Server::new_async().await;
+        let eps = endpoints(&ide);
+        let ide_root = ide.mock("GET", "/").expect(0).create_async().await;
+        let status_path = format!("/{STATUS_RPC}");
+        let ide_status = ide
+            .mock("POST", status_path.as_str())
+            .expect(0)
+            .create_async()
+            .await;
+        let quota = quota_mock(&mut ide, "KEYRING-AT")
+            .expect(1)
+            .create_async()
+            .await;
+        let plan = ide
+            .mock("POST", "/daily/plan")
+            .with_status(200)
+            .with_body(r#"{"currentTier":{"name":"Pro"}}"#)
+            .expect(1)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                credential: SavedCredential::Blob(&blob),
+                endpoints: Some(&eps),
+                local_bases: Some(vec![Candidate {
+                    base: ide.url(),
+                    pid: Some(7),
+                    ide: true,
+                }]),
+                ide_language_server: false,
+                oauth_fallback: true,
+                ..Default::default()
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("an IDE-only machine with the IDE skipped uses the saved session");
+
+        ide_root.assert_async().await;
+        ide_status.assert_async().await;
+        quota.assert_async().await;
+        plan.assert_async().await;
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Remote);
     }
 
     /// The remote path falls back exactly like the local one: the last good
@@ -3055,6 +6114,64 @@ mod tests {
         );
     }
 
+    fn argon(pct: i32, reset: &str) -> ModelPoolWindow {
+        ModelPoolWindow {
+            name: "Gemini 4 Argon".into(),
+            window: UsageWindow {
+                utilization_pct: pct,
+                resets_at: Some(
+                    DateTime::parse_from_rfc3339(reset)
+                        .unwrap()
+                        .with_timezone(&Utc),
+                ),
+                window_duration: chrono::Duration::days(7),
+            },
+        }
+    }
+
+    #[test]
+    fn model_pools_round_trip_through_the_cache() {
+        let mut snap = parsed();
+        snap.model_pools.push(argon(60, "2026-07-28T17:00:00Z"));
+        let bytes = serde_json::to_vec(&snap_to_json(&snap)).unwrap();
+        assert_eq!(parse_cache_at(&bytes, None, now()).unwrap(), snap);
+
+        // A payload from before pools existed carries none.
+        let mut legacy = snap_to_json(&parsed());
+        legacy.as_object_mut().unwrap().remove("model_pools");
+        let legacy = serde_json::to_vec(&legacy).unwrap();
+        assert!(
+            parse_cache_at(&legacy, None, now())
+                .unwrap()
+                .model_pools
+                .is_empty()
+        );
+
+        // A pool entry we did not write whole refetches.
+        let mut torn = snap_to_json(&snap);
+        torn["model_pools"][0]["window"] = "monthly".into();
+        let torn = serde_json::to_vec(&torn).unwrap();
+        assert!(parse_cache_at(&torn, None, now()).is_err());
+
+        // A locally damaged cache cannot reintroduce control text into any
+        // renderer even though the rest of the entry remains usable.
+        let mut damaged = snap_to_json(&snap);
+        damaged["model_pools"][0]["name"] = "Argon\u{001b}[31m".into();
+        let damaged = serde_json::to_vec(&damaged).unwrap();
+        let restored = parse_cache_at(&damaged, None, now()).unwrap();
+        assert_eq!(restored.model_pools[0].name, "Argon[31m");
+    }
+
+    /// A pool past its reset is as obsolete as a shared window past its own.
+    #[test]
+    fn a_cached_model_pool_past_its_reset_refetches() {
+        let mut snap = parsed();
+        snap.model_pools.push(argon(60, "2026-07-22T11:00:00Z"));
+        let bytes = serde_json::to_vec(&snap_to_json(&snap)).unwrap();
+        let err = parse_cache_at(&bytes, None, now()).unwrap_err();
+        assert!(err.to_string().contains("Gemini 4 Argon weekly"), "{err}");
+    }
+
     #[test]
     fn source_round_trips_through_the_cache_and_defaults_to_local() {
         let mut snap = parsed();
@@ -3065,6 +6182,20 @@ mod tests {
             AntigravitySource::Remote
         );
 
+        snap.source = AntigravitySource::Statusline;
+        let bytes = serde_json::to_vec(&snap_to_json(&snap)).unwrap();
+        assert_eq!(
+            parse_cache_at(&bytes, None, now()).unwrap().source,
+            AntigravitySource::Statusline
+        );
+
+        snap.source = AntigravitySource::Agy;
+        let bytes = serde_json::to_vec(&snap_to_json(&snap)).unwrap();
+        assert_eq!(
+            parse_cache_at(&bytes, None, now()).unwrap().source,
+            AntigravitySource::Agy
+        );
+
         // A payload from before the field existed is a local one.
         let mut legacy = snap_to_json(&snap);
         legacy.as_object_mut().unwrap().remove("source");
@@ -3073,5 +6204,278 @@ mod tests {
             parse_cache_at(&legacy, None, now()).unwrap().source,
             AntigravitySource::Local
         );
+    }
+
+    /// With `oauth_fallback = false` and no local server or `agy`, neither
+    /// Cloud Code nor OAuth token refresh is contacted, and the error clearly
+    /// states that OAuth fallback is disabled.
+    #[tokio::test]
+    async fn oauth_fallback_disabled_skips_cloud_code_and_oauth_refresh() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(EXPIRED, true);
+        let (_td, cache) = fixture();
+        let oauth = cloud::OauthClient {
+            id: "test-client".into(),
+            secret: "test-secret".into(),
+        };
+
+        let err = fetch_snapshot_at(
+            &reqwest::Client::new(),
+            &cache,
+            Duration::ZERO,
+            Some(&oauth),
+            RemoteOverride {
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            now(),
+        )
+        .await
+        .unwrap_err();
+
+        network.assert_async().await;
+        let msg = err.to_string();
+        assert!(msg.contains("no local server found"), "{msg}");
+        assert!(msg.contains("oauth_fallback is disabled"), "{msg}");
+    }
+
+    /// With `oauth_fallback = false` and no local server, a valid cached
+    /// snapshot is still served stale through `outcome::fallback`.
+    #[tokio::test]
+    async fn oauth_fallback_disabled_serves_stale_cache_when_no_local_source_answers() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (_td, cache) = fixture();
+        cache.ensure_dir().unwrap();
+        let mut earlier = parsed();
+        earlier.source = AntigravitySource::Remote;
+        cache
+            .write_payload(&serde_json::to_vec(&snap_to_json(&earlier)).unwrap())
+            .unwrap();
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::from_secs(3_600),
+        )
+        .await
+        .expect("stale cache stands in when oauth_fallback is disabled");
+
+        network.assert_async().await;
+        assert!(outcome.stale);
+        assert_eq!(outcome.snapshot, earlier);
+        let (_, msg) = outcome.last_error.expect("diagnostic error attached");
+        assert!(msg.contains("oauth_fallback is disabled"), "{msg}");
+    }
+
+    /// With `oauth_fallback = false`, `agy -p "/quota"` still runs as an
+    /// official local source, and never sends a `:loadCodeAssist` plan request
+    /// to Cloud Code.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oauth_fallback_disabled_uses_agy_without_cloud_plan_request() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let agy = agy_reading(td.path(), &runs);
+
+        let outcome = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("agy answers while oauth_fallback is disabled");
+
+        network.assert_async().await;
+        assert!(!outcome.stale);
+        assert_eq!(outcome.snapshot.source, AntigravitySource::Agy);
+        assert_eq!(outcome.snapshot.plan, DEFAULT_PLAN);
+        assert_eq!(std::fs::read_to_string(runs).unwrap().lines().count(), 1);
+    }
+
+    /// With `oauth_fallback = false`, if `agy -p "/quota"` fails and there is
+    /// no cached reading to keep, Cloud Code and OAuth refresh are not tried.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oauth_fallback_disabled_does_not_fall_back_to_cloud_when_agy_fails() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let agy = td.path().join("agy-fail");
+        crate::test_support::write_script(&agy, "exit 1");
+
+        let err = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+
+        network.assert_async().await;
+        assert!(
+            err.to_string().contains("oauth_fallback is disabled"),
+            "{err}"
+        );
+    }
+
+    /// `agy` reports `"1970-01-01T00:00:00Z"` (Unix epoch 0) for untouched
+    /// buckets (#712). Treating that sentinel as unreported keeps it from
+    /// tripping `expired_window`, both on live parses and on legacy caches
+    /// written before the fix.
+    #[test]
+    fn epoch_zero_reset_time_is_unreported_and_survives_cache_parse() {
+        let summary: serde_json::Value = serde_json::from_str(
+            r#"{"groups":[
+              {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.6,"resetTime":"2026-07-22T17:47:00Z"},
+                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.9,"resetTime":"2026-07-28T17:39:58Z"}]},
+              {"displayName":"Claude and GPT models","buckets":[
+                {"bucketId":"3p-5h","window":"5h","remainingFraction":1.0,"resetTime":"1970-01-01T00:00:00Z"},
+                {"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.5,"resetTime":"2026-07-29T12:47:00Z"}]}
+            ]}"#,
+        )
+        .unwrap();
+        let snap = parse_quota_summary(&summary, "Antigravity".into()).unwrap();
+        assert_eq!(snap.third_party_session.as_ref().unwrap().resets_at, None);
+        assert!(snap.session.as_ref().unwrap().resets_at.is_some());
+
+        let round_trip = serde_json::to_vec(&snap_to_json(&snap)).unwrap();
+        let cached = parse_cache_at(&round_trip, None, now()).unwrap();
+        assert_eq!(cached.third_party_session.as_ref().unwrap().resets_at, None);
+
+        // Existing usage.json written before this fix also loads cleanly.
+        let mut legacy = snap_to_json(&snap);
+        legacy["tp_session_reset"] = serde_json::json!("1970-01-01T00:00:00+00:00");
+        let legacy_bytes = serde_json::to_vec(&legacy).unwrap();
+        let healed = parse_cache_at(&legacy_bytes, None, now()).unwrap();
+        assert_eq!(healed.third_party_session.as_ref().unwrap().resets_at, None);
+    }
+
+    /// With an untouched epoch-0 bucket and `oauth_fallback = false`, the
+    /// reading is reused inside `QUOTA_INTERVAL` and kept stale if a later
+    /// `agy` run fails (#712).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn epoch_zero_agy_bucket_reuses_cache_and_stays_stale_when_agy_fails() {
+        let mut server = mockito::Server::new_async().await;
+        let eps = endpoints(&server);
+        let network = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blob = keyring_blob(VALID, true);
+        let (td, cache) = fixture();
+        let runs = td.path().join("runs");
+        let payload = AGY_QUOTA.replace("2026-07-22T17:00:00Z", "1970-01-01T00:00:00Z");
+        let agy = td.path().join("agy");
+        crate::test_support::write_script(
+            &agy,
+            &format!(
+                "echo \"$@\" >> '{}'\n[ \"$1\" = -p ] || exit 1\ncat <<'EOF'\n{payload}\nEOF",
+                runs.display()
+            ),
+        );
+
+        let first = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy.clone()),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("live agy reading");
+        assert!(!first.stale);
+        assert_eq!(
+            first
+                .snapshot
+                .third_party_session
+                .as_ref()
+                .unwrap()
+                .resets_at,
+            None
+        );
+
+        let second = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("fresh cache hit");
+        assert!(!second.stale);
+        assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 1);
+
+        let failing_agy = td.path().join("agy-fail");
+        crate::test_support::write_script(&failing_agy, "exit 1");
+        age_past_reading_floor(&cache);
+        let stale = run(
+            &cache,
+            RemoteOverride {
+                agy: super::super::agy::AgyCommand::At(failing_agy),
+                oauth_fallback: false,
+                ..remote(&blob, &eps)
+            },
+            Duration::ZERO,
+        )
+        .await
+        .expect("stale cache stands in when agy fails");
+        assert!(stale.stale);
+        assert_eq!(stale.snapshot.source, AntigravitySource::Agy);
+        assert_eq!(
+            stale
+                .snapshot
+                .third_party_session
+                .as_ref()
+                .unwrap()
+                .resets_at,
+            None
+        );
+        network.assert_async().await;
     }
 }

@@ -27,10 +27,13 @@ pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const VENDOR_SECRET_ENV_VARS: &[&str] = &[
     "ZAI_API_KEY",
     "OPENROUTER_API_KEY",
+    "OPENROUTER_MANAGEMENT_API_KEY",
     "DEEPSEEK_API_KEY",
+    "DEEPINFRA_API_KEY",
     "KIMI_API_KEY",
     "KILO_API_KEY",
     "NOVITA_API_KEY",
+    "SYNTHETIC_API_KEY",
     "MINIMAX_API_KEY",
     "MOONSHOT_API_KEY",
     "XAI_MANAGEMENT_KEY",
@@ -39,11 +42,19 @@ pub(crate) const VENDOR_SECRET_ENV_VARS: &[&str] = &[
     "GROK_API_KEY",
     "OPENCODE_GO_API_KEY",
     "COMMANDCODE_API_KEY",
+    "ORCAROUTER_API_KEY",
+    "LYCEUM_API_KEY",
+    "MISTRAL_API_KEY",
     "GITHUB_COPILOT_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
     "OLLAMA_API_KEY",
+    "CLINE_API_KEY",
+    "DEEPRELAY_API_KEY",
+    "MARTLLM_API_KEY",
     "VENICE_API_KEY",
+    "EXPLABS_API_KEY",
+    "FIREWORKS_API_KEY",
 ];
 
 /// Env var names a `[[custom]]` provider reads its token from. They are not
@@ -90,6 +101,19 @@ pub(crate) fn vendor_secret_env_vars_to_remove(keep: &[&str]) -> Vec<&'static st
         .chain(registered.iter().copied())
         .filter(|var| !keep.contains(var))
         .collect()
+}
+
+/// Desktop helpers are not providers. Keep their session environment but
+/// don't pass them provider credentials, including configured custom keys.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+pub(crate) fn command_without_vendor_secrets(
+    program: impl AsRef<std::ffi::OsStr>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    for var in vendor_secret_env_vars_to_remove(&[]) {
+        command.env_remove(var);
+    }
+    command
 }
 
 /// Follow ordinary vendor redirects without forwarding non-standard API-key
@@ -161,12 +185,15 @@ pub enum VendorId {
     Zai,
     Openrouter,
     Deepseek,
+    Deepinfra,
     Kimi,
     Kilo,
     Novita,
+    Synthetic,
     Moonshot,
     Grok,
     Supergrok,
+    Grokbot,
     Antigravity,
     Cursor,
     Minimax,
@@ -178,6 +205,21 @@ pub enum VendorId {
     #[serde(rename = "commandcode")]
     CommandCode,
     Ollama,
+    OrcaRouter,
+    ModelStudio,
+    Lyceum,
+    MartLlm,
+    #[serde(rename = "explabs")]
+    #[value(name = "explabs")]
+    ExperientialLabs,
+    Fireworks,
+    Devin,
+    Cline,
+    #[serde(rename = "muse-code")]
+    MuseCode,
+    Droid,
+    DeepRelay,
+    Mistral,
     Venice,
 }
 
@@ -191,8 +233,8 @@ pub enum AuthKind {
     Oauth,
     /// An API key, from the environment or an inline `api_key` in config.
     ApiKey,
-    /// No credential of its own — a local product's session or state file is
-    /// the login, and there is nothing for the user to paste.
+    /// No API key of its own — the login artifact belongs to a local product
+    /// (or its official CLI), and there is nothing for the user to paste.
     Local,
 }
 
@@ -216,12 +258,15 @@ impl VendorId {
             VendorId::Zai => "zai",
             VendorId::Openrouter => "openrouter",
             VendorId::Deepseek => "deepseek",
+            VendorId::Deepinfra => "deepinfra",
             VendorId::Kimi => "kimi",
             VendorId::Kilo => "kilo",
             VendorId::Novita => "novita",
+            VendorId::Synthetic => "synthetic",
             VendorId::Moonshot => "moonshot",
             VendorId::Grok => "grok",
             VendorId::Supergrok => "supergrok",
+            VendorId::Grokbot => "grokbot",
             VendorId::Antigravity => "antigravity",
             VendorId::Cursor => "cursor",
             VendorId::Minimax => "minimax",
@@ -230,7 +275,19 @@ impl VendorId {
             VendorId::OpenCodeGo => "opencode-go",
             VendorId::CommandCode => "commandcode",
             VendorId::Ollama => "ollama",
+            VendorId::OrcaRouter => "orcarouter",
+            VendorId::ModelStudio => "modelstudio",
+            VendorId::Lyceum => "lyceum",
+            VendorId::ExperientialLabs => "explabs",
+            VendorId::MartLlm => "martllm",
             VendorId::Venice => "venice",
+            VendorId::Fireworks => "fireworks",
+            VendorId::Devin => "devin",
+            VendorId::MuseCode => "muse-code",
+            VendorId::Cline => "cline",
+            VendorId::Droid => "droid",
+            VendorId::DeepRelay => "deeprelay",
+            VendorId::Mistral => "mistral",
         }
     }
 
@@ -245,13 +302,17 @@ impl VendorId {
             VendorId::Copilot => "GitHub Copilot",
             VendorId::Zai => "Z.AI",
             VendorId::Openrouter => "OpenRouter",
+            VendorId::Cline => "Cline",
             VendorId::Deepseek => "DeepSeek",
+            VendorId::Deepinfra => "DeepInfra",
             VendorId::Kimi => "Kimi",
             VendorId::Kilo => "Kilo",
             VendorId::Novita => "Novita",
+            VendorId::Synthetic => "Synthetic",
             VendorId::Moonshot => "Moonshot",
             VendorId::Grok => "Grok",
             VendorId::Supergrok => "SuperGrok",
+            VendorId::Grokbot => "Grok Bot",
             VendorId::Antigravity => "Antigravity",
             VendorId::Cursor => "Cursor",
             VendorId::Minimax => "MiniMax",
@@ -260,7 +321,18 @@ impl VendorId {
             VendorId::OpenCodeGo => "OpenCode Go",
             VendorId::CommandCode => "Command Code",
             VendorId::Ollama => "Ollama Cloud",
+            VendorId::OrcaRouter => "OrcaRouter",
+            VendorId::ModelStudio => "Model Studio",
+            VendorId::Lyceum => "Lyceum",
+            VendorId::ExperientialLabs => "Experiential Labs",
+            VendorId::MartLlm => "MartLLM",
             VendorId::Venice => "Venice",
+            VendorId::Fireworks => "Fireworks",
+            VendorId::Devin => "Devin",
+            VendorId::MuseCode => "Muse Code",
+            VendorId::Droid => "Droid",
+            VendorId::DeepRelay => "DeepRelay",
+            VendorId::Mistral => "Mistral",
         }
     }
 
@@ -276,11 +348,14 @@ impl VendorId {
             VendorId::Zai => VendorId::Zai.short_name(),
             VendorId::Openrouter => "󱙺",
             VendorId::Deepseek => "󰧑",
+            VendorId::Deepinfra => VendorId::Deepinfra.short_name(),
             VendorId::Kimi => VendorId::Kimi.short_name(),
             VendorId::Kilo => "󰭟",
             VendorId::Novita => "󰄔",
+            VendorId::Synthetic => VendorId::Synthetic.short_name(),
             VendorId::Moonshot => VendorId::Moonshot.short_name(),
             VendorId::Grok | VendorId::Supergrok => "󰇷",
+            VendorId::Grokbot => VendorId::Grokbot.short_name(),
             VendorId::Antigravity => VendorId::Antigravity.short_name(),
             VendorId::Cursor => "❯",
             VendorId::Minimax => VendorId::Minimax.short_name(),
@@ -291,7 +366,24 @@ impl VendorId {
             // No distinct Nerd Font mark for Ollama Cloud; the `oll` short
             // name is unique by construction and cannot render as tofu.
             VendorId::Ollama => VendorId::Ollama.short_name(),
-            VendorId::Venice => "ven",
+            // Same story for OrcaRouter: the `orc` short name is unique.
+            VendorId::OrcaRouter => VendorId::OrcaRouter.short_name(),
+            // Same story for Model Studio: the `mst` short name is unique.
+            VendorId::ModelStudio => VendorId::ModelStudio.short_name(),
+            VendorId::Lyceum => VendorId::Lyceum.short_name(),
+            VendorId::ExperientialLabs => VendorId::ExperientialLabs.short_name(),
+            VendorId::MartLlm => VendorId::MartLlm.short_name(),
+            VendorId::Venice => VendorId::Venice.short_name(),
+            VendorId::Fireworks => VendorId::Fireworks.short_name(),
+            VendorId::Devin => VendorId::Devin.short_name(),
+            VendorId::MuseCode => VendorId::MuseCode.short_name(),
+            VendorId::Cline => VendorId::Cline.short_name(),
+            VendorId::Droid => VendorId::Droid.short_name(),
+            // No distinct Nerd Font mark for DeepRelay; `drl` is unique by
+            // construction and cannot render as tofu.
+            VendorId::DeepRelay => VendorId::DeepRelay.short_name(),
+            // Same story for Mistral: the `mis` short name is unique.
+            VendorId::Mistral => VendorId::Mistral.short_name(),
         }
     }
 
@@ -308,12 +400,15 @@ impl VendorId {
             VendorId::Zai => "zai",
             VendorId::Openrouter => "opr",
             VendorId::Deepseek => "dsk",
+            VendorId::Deepinfra => "dif",
             VendorId::Kimi => "kmi",
             VendorId::Kilo => "klo",
             VendorId::Novita => "nvt",
+            VendorId::Synthetic => "syn",
             VendorId::Moonshot => "msh",
             VendorId::Grok => "grk",
             VendorId::Supergrok => "sgk",
+            VendorId::Grokbot => "gbt",
             VendorId::Antigravity => "agy",
             VendorId::Cursor => "cur",
             VendorId::Minimax => "mmx",
@@ -322,7 +417,19 @@ impl VendorId {
             VendorId::OpenCodeGo => "ocg",
             VendorId::CommandCode => "cmc",
             VendorId::Ollama => "oll",
+            VendorId::OrcaRouter => "orc",
+            VendorId::ModelStudio => "mst",
+            VendorId::Lyceum => "lyc",
+            VendorId::ExperientialLabs => "xpl",
+            VendorId::MartLlm => "ull",
             VendorId::Venice => "ven",
+            VendorId::Fireworks => "fwk",
+            VendorId::Devin => "dvn",
+            VendorId::MuseCode => "msc",
+            VendorId::Cline => "cln",
+            VendorId::Droid => "drd",
+            VendorId::DeepRelay => "drl",
+            VendorId::Mistral => "mis",
         }
     }
 
@@ -342,12 +449,15 @@ impl VendorId {
             VendorId::Zai => "zai",
             VendorId::Openrouter => "openrouter",
             VendorId::Deepseek => "deepseek",
+            VendorId::Deepinfra => "deepinfra",
             VendorId::Kimi => "kimi",
             VendorId::Kilo => "kilo",
             VendorId::Novita => "novita",
+            VendorId::Synthetic => "synthetic",
             VendorId::Moonshot => "moonshot",
             VendorId::Grok => "grok",
             VendorId::Supergrok => "supergrok",
+            VendorId::Grokbot => "grokbot",
             VendorId::Antigravity => "antigravity",
             VendorId::Cursor => "cursor",
             VendorId::Minimax => "minimax",
@@ -355,8 +465,20 @@ impl VendorId {
             VendorId::NousResearch => "nous",
             VendorId::OpenCodeGo => "opencode-go",
             VendorId::CommandCode => "commandcode",
+            VendorId::Cline => "cline",
             VendorId::Ollama => "ollama",
+            VendorId::OrcaRouter => "orcarouter",
+            VendorId::ModelStudio => "modelstudio",
+            VendorId::Lyceum => "lyceum",
+            VendorId::ExperientialLabs => "explabs",
+            VendorId::MartLlm => "martllm",
             VendorId::Venice => "venice",
+            VendorId::Fireworks => "fireworks",
+            VendorId::Devin => "devin",
+            VendorId::MuseCode => "muse-code",
+            VendorId::Droid => "droid",
+            VendorId::DeepRelay => "deeprelay",
+            VendorId::Mistral => "mistral",
         }
     }
 
@@ -371,28 +493,48 @@ impl VendorId {
             | VendorId::Openai
             | VendorId::Copilot
             | VendorId::NousResearch
+            | VendorId::Cline
             | VendorId::CommandCode => AuthKind::Oauth,
             VendorId::AnthropicApi
             | VendorId::Zai
             | VendorId::Openrouter
             | VendorId::Deepseek
+            | VendorId::Deepinfra
             | VendorId::Kimi
             | VendorId::Kilo
             | VendorId::Novita
+            | VendorId::Synthetic
             | VendorId::Moonshot
             | VendorId::Grok
             | VendorId::Minimax
             | VendorId::OpenCodeGo
             | VendorId::Ollama
+            | VendorId::OrcaRouter
+            | VendorId::Lyceum
+            | VendorId::ExperientialLabs
+            | VendorId::MartLlm
+            | VendorId::Fireworks
+            | VendorId::DeepRelay
+            | VendorId::Mistral
             | VendorId::Venice => AuthKind::ApiKey,
             // No credential of their own: another local product's session is
             // the login. Antigravity has no credential file at all (the binary
             // probes whichever local server answers), Cursor and Kiro read the
-            // IDE's and kiro-cli's own state, and SuperGrok uses the Grok Build
-            // CLI's login.
-            VendorId::Supergrok | VendorId::Antigravity | VendorId::Cursor | VendorId::Kiro => {
-                AuthKind::Local
-            }
+            // IDE's and kiro-cli's own state, SuperGrok uses the Grok Build
+            // CLI's login, Grok Bot reads the desktop app's own
+            // OSCrypt-protected session file, and Model Studio reads the `bl`
+            // CLI's own console-login file. Devin reads only the existing
+            // official CLI credential key in memory, without refresh/writeback;
+            // Droid does the same with the `droid` CLI's keyring-sealed login.
+            VendorId::Supergrok
+            | VendorId::Antigravity
+            | VendorId::Cursor
+            | VendorId::Kiro
+            | VendorId::Grokbot
+            | VendorId::ModelStudio
+            | VendorId::Devin
+            | VendorId::MuseCode
+            | VendorId::Droid => AuthKind::Local,
         }
     }
 
@@ -406,27 +548,42 @@ impl VendorId {
             VendorId::Zai => "ZAI_API_KEY",
             VendorId::Openrouter => "OPENROUTER_API_KEY",
             VendorId::Deepseek => "DEEPSEEK_API_KEY",
+            VendorId::Deepinfra => "DEEPINFRA_API_KEY",
             VendorId::Kimi => "KIMI_API_KEY",
             VendorId::Kilo => "KILO_API_KEY",
             VendorId::Novita => "NOVITA_API_KEY",
+            VendorId::Synthetic => "SYNTHETIC_API_KEY",
             VendorId::Moonshot => "MOONSHOT_API_KEY",
             VendorId::Grok => "XAI_MANAGEMENT_KEY",
             VendorId::Minimax => "MINIMAX_API_KEY",
             VendorId::OpenCodeGo => "OPENCODE_GO_API_KEY",
             VendorId::Ollama => "OLLAMA_API_KEY",
+            VendorId::OrcaRouter => "ORCAROUTER_API_KEY",
+            VendorId::Lyceum => "LYCEUM_API_KEY",
+            VendorId::ExperientialLabs => "EXPLABS_API_KEY",
+            VendorId::MartLlm => "MARTLLM_API_KEY",
             VendorId::Venice => "VENICE_API_KEY",
+            VendorId::Fireworks => "FIREWORKS_API_KEY",
+            VendorId::DeepRelay => "DEEPRELAY_API_KEY",
+            VendorId::Mistral => "MISTRAL_API_KEY",
             // OAuth-first, with an environment override for CI and headless
             // use. Neither name is configurable, so neither has an
             // `api_key_env` field in its config section.
             VendorId::Copilot => "GITHUB_COPILOT_TOKEN",
             VendorId::CommandCode => "COMMANDCODE_API_KEY",
+            VendorId::Cline => "CLINE_API_KEY",
             VendorId::Anthropic
             | VendorId::Openai
             | VendorId::Supergrok
+            | VendorId::Grokbot
             | VendorId::Antigravity
             | VendorId::Cursor
             | VendorId::Kiro
-            | VendorId::NousResearch => "",
+            | VendorId::NousResearch
+            | VendorId::ModelStudio
+            | VendorId::Devin
+            | VendorId::MuseCode
+            | VendorId::Droid => "",
         }
     }
 
@@ -450,12 +607,21 @@ impl VendorId {
             VendorId::Kiro => "Run `kiro-cli login` in a terminal, then Refresh.",
             VendorId::Kimi => "Run `kimi` in a terminal, or set an API key.",
             VendorId::CommandCode => "Run `commandcode` in a terminal, then Refresh.",
+            VendorId::Cline => "Run `cline` in a terminal, then Refresh.",
             VendorId::NousResearch => {
                 "Run `ai-usagebar auth nous login` in a terminal, then Refresh."
             }
             VendorId::Cursor => "Sign in to the Cursor app, then Refresh.",
             VendorId::Antigravity => "Open Antigravity or run `agy`, then Refresh.",
-            VendorId::Grok | VendorId::Supergrok => "Sign in with `grok`, then Refresh.",
+            VendorId::Supergrok => "Sign in with `grok`, then Refresh.",
+            VendorId::Grokbot => "Install and sign in to the Grok Bot desktop app, then Refresh.",
+            // Local login through the official CLI's own console session.
+            VendorId::ModelStudio => {
+                "Install the official `bl` CLI and run `bl auth login --console`, then Refresh."
+            }
+            VendorId::Devin => "Sign in with the official Devin CLI, then Refresh.",
+            VendorId::Droid => "Sign in with `droid` on Linux, then Refresh.",
+            VendorId::MuseCode => "Run `muse login` in a terminal, then Refresh.",
             // Key-only providers: there is nothing to log into, only a key to
             // put in the config. Ollama Cloud's key is minted at
             // ollama.com/settings/keys; the local `ollama` CLI's Ed25519 key
@@ -464,12 +630,22 @@ impl VendorId {
             | VendorId::Zai
             | VendorId::Openrouter
             | VendorId::Deepseek
+            | VendorId::Deepinfra
             | VendorId::Kilo
             | VendorId::Novita
+            | VendorId::Synthetic
             | VendorId::Moonshot
+            | VendorId::Grok
             | VendorId::Minimax
             | VendorId::OpenCodeGo
-            | VendorId::Ollama => "Add an API key in Settings, then Refresh.",
+            | VendorId::Ollama
+            | VendorId::OrcaRouter
+            | VendorId::Lyceum
+            | VendorId::ExperientialLabs
+            | VendorId::MartLlm
+            | VendorId::Fireworks
+            | VendorId::DeepRelay
+            | VendorId::Mistral => "Add an API key in Settings, then Refresh.",
             VendorId::Venice => "Add a Venice inference API key in Settings, then Refresh.",
         }
     }
@@ -480,8 +656,14 @@ impl VendorId {
             VendorId::Openai => "codex login",
             VendorId::Copilot => "gh auth login",
             VendorId::CommandCode => "commandcode",
+            VendorId::Cline => "cline",
             VendorId::NousResearch => "ai-usagebar auth nous login",
             VendorId::Kiro => "kiro-cli login",
+            // The `bl` CLI's console login is the whole credential.
+            VendorId::ModelStudio => "bl auth login --console",
+            VendorId::Devin => "",
+            VendorId::Droid => "droid",
+            VendorId::MuseCode => "muse login",
             // Kimi takes a key *or* the Kimi Code CLI's own OAuth login, which
             // is what a subscriber already has locally.
             VendorId::Kimi => "kimi",
@@ -489,21 +671,46 @@ impl VendorId {
             | VendorId::Zai
             | VendorId::Openrouter
             | VendorId::Deepseek
+            | VendorId::Deepinfra
             | VendorId::Kilo
             | VendorId::Novita
+            | VendorId::Synthetic
             | VendorId::Moonshot
             | VendorId::Grok
             | VendorId::Supergrok
+            | VendorId::Grokbot
             | VendorId::Antigravity
             | VendorId::Cursor
             | VendorId::Minimax
             | VendorId::OpenCodeGo
             | VendorId::Ollama
+            | VendorId::OrcaRouter
+            | VendorId::Lyceum
+            | VendorId::ExperientialLabs
+            | VendorId::MartLlm
+            | VendorId::Fireworks
+            | VendorId::DeepRelay
+            | VendorId::Mistral
             | VendorId::Venice => "",
         }
     }
 
-    pub fn all() -> &'static [VendorId] {
+    /// Whether first-run detection may enable this provider from local
+    /// credentials. Devin, Muse Code, Droid, Mistral and Fireworks stay opt-in
+    /// even when a credential is findable.
+    pub const fn auto_detectable(self) -> bool {
+        !matches!(
+            self,
+            VendorId::Devin
+                | VendorId::MuseCode
+                | VendorId::Droid
+                | VendorId::Mistral
+                | VendorId::Fireworks
+                | VendorId::Venice
+        )
+    }
+
+    pub const fn all() -> &'static [VendorId] {
         &[
             VendorId::Anthropic,
             VendorId::AnthropicApi,
@@ -512,12 +719,15 @@ impl VendorId {
             VendorId::Zai,
             VendorId::Openrouter,
             VendorId::Deepseek,
+            VendorId::Deepinfra,
             VendorId::Kimi,
             VendorId::Kilo,
             VendorId::Novita,
+            VendorId::Synthetic,
             VendorId::Moonshot,
             VendorId::Grok,
             VendorId::Supergrok,
+            VendorId::Grokbot,
             VendorId::Antigravity,
             VendorId::Cursor,
             VendorId::Minimax,
@@ -526,8 +736,28 @@ impl VendorId {
             VendorId::OpenCodeGo,
             VendorId::CommandCode,
             VendorId::Ollama,
+            VendorId::OrcaRouter,
+            VendorId::ModelStudio,
+            VendorId::Lyceum,
+            VendorId::ExperientialLabs,
+            VendorId::MartLlm,
+            VendorId::Fireworks,
+            VendorId::Devin,
+            VendorId::Cline,
+            VendorId::MuseCode,
+            VendorId::Droid,
+            VendorId::DeepRelay,
+            VendorId::Mistral,
             VendorId::Venice,
         ]
+    }
+
+    /// Look a vendor up by its config/report slug — the validation every
+    /// by-name writer (the settings surfaces' provider on/off toggles, #244)
+    /// goes through before touching a config section, so a slug that names
+    /// no built-in vendor can never become a `[section]`.
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::all().iter().copied().find(|id| id.slug() == slug)
     }
 }
 
@@ -575,6 +805,13 @@ mod tests {
         assert_eq!(VendorId::Anthropic.display_name(), "Claude");
         assert_eq!(VendorId::Openai.display_name(), "Codex");
         assert_eq!(VendorId::Zai.display_name(), "Z.AI");
+        assert!(VendorId::all().contains(&VendorId::Lyceum));
+        assert_eq!(VendorId::Lyceum.slug(), "lyceum");
+        assert_eq!(VendorId::Lyceum.display_name(), "Lyceum");
+        assert_eq!(VendorId::Lyceum.short_name(), "lyc");
+        assert_eq!(VendorId::Lyceum.api_key_env(), "LYCEUM_API_KEY");
+        assert_eq!(VendorId::Lyceum.config_section(), "lyceum");
+        assert_eq!(VendorId::Lyceum.auth_kind(), AuthKind::ApiKey);
     }
 
     /// `{vendor_short}` is a documented format placeholder and now also rides
@@ -631,6 +868,7 @@ mod tests {
         assert_eq!(VendorId::Openai.bar_icon(), "󱢆");
         assert_eq!(VendorId::Supergrok.bar_icon(), VendorId::Grok.bar_icon());
         assert_eq!(VendorId::CommandCode.bar_icon(), "cmc");
+        assert_eq!(VendorId::Cline.bar_icon(), "cln");
     }
 
     #[test]
@@ -643,6 +881,40 @@ mod tests {
             serde_json::to_value(VendorId::OpenCodeGo).unwrap(),
             serde_json::json!("opencode-go")
         );
+        assert_eq!(VendorId::Devin.slug(), "devin");
+        assert_eq!(VendorId::Devin.display_name(), "Devin");
+        assert_eq!(VendorId::Devin.short_name(), "dvn");
+        assert_eq!(VendorId::Devin.auth_kind(), AuthKind::Local);
+        assert_eq!(VendorId::Droid.slug(), "droid");
+        assert_eq!(VendorId::Droid.display_name(), "Droid");
+        assert_eq!(VendorId::Droid.short_name(), "drd");
+        assert_eq!(VendorId::Droid.auth_kind(), AuthKind::Local);
+        assert_eq!(VendorId::Cline.slug(), "cline");
+        assert_eq!(VendorId::Cline.display_name(), "Cline");
+        assert_eq!(VendorId::Cline.short_name(), "cln");
+        assert_eq!(VendorId::Cline.auth_kind(), AuthKind::Oauth);
+    }
+
+    #[test]
+    fn key_only_vendors_prompt_for_settings_api_key() {
+        for vendor in VendorId::all() {
+            if vendor.auth_kind() == AuthKind::ApiKey && vendor.login_command().is_empty() {
+                assert_eq!(
+                    vendor.sign_in_hint(),
+                    "Add an API key in Settings, then Refresh.",
+                    "{}",
+                    vendor.slug()
+                );
+            }
+        }
+        assert_eq!(
+            VendorId::Supergrok.sign_in_hint(),
+            "Sign in with `grok`, then Refresh."
+        );
+        assert_eq!(
+            VendorId::Grok.sign_in_hint(),
+            "Add an API key in Settings, then Refresh."
+        );
     }
 
     #[test]
@@ -650,19 +922,45 @@ mod tests {
         let configured_defaults = [
             "ZAI_API_KEY",
             "OPENROUTER_API_KEY",
+            "OPENROUTER_MANAGEMENT_API_KEY",
             "DEEPSEEK_API_KEY",
+            "DEEPINFRA_API_KEY",
             "KIMI_API_KEY",
             "KILO_API_KEY",
             "NOVITA_API_KEY",
+            "SYNTHETIC_API_KEY",
             "MINIMAX_API_KEY",
             "MOONSHOT_API_KEY",
             "XAI_MANAGEMENT_KEY",
             "ANTHROPIC_ADMIN_KEY",
             "GITHUB_COPILOT_TOKEN",
+            "ORCAROUTER_API_KEY",
+            "LYCEUM_API_KEY",
+            "MISTRAL_API_KEY",
         ];
         for name in configured_defaults {
             assert!(VENDOR_SECRET_ENV_VARS.contains(&name), "missing {name}");
         }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn desktop_commands_remove_builtin_and_custom_secrets() {
+        let custom = "AI_USAGEBAR_TEST_DESKTOP_TOKEN_C73B";
+        register_secret_env_vars(&[custom.into()]);
+        let command = command_without_vendor_secrets("not-executed");
+        for name in ["OPENROUTER_API_KEY", custom] {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none())
+            );
+        }
+        assert!(
+            !command
+                .get_envs()
+                .any(|(key, _)| key == "DISPLAY" || key == "PATH")
+        );
     }
 
     #[test]
@@ -842,5 +1140,26 @@ mod tests {
                 serde_json::to_value(id).unwrap().as_str().unwrap()
             );
         }
+    }
+
+    /// `from_slug` is the whitelist by-name config writers validate through,
+    /// so it must accept every real slug (and its own renames) and nothing
+    /// else — not a section name it doesn't own, not an empty string.
+    #[test]
+    fn from_slug_resolves_every_slug_and_rejects_everything_else() {
+        for id in VendorId::all() {
+            assert_eq!(VendorId::from_slug(id.slug()), Some(*id));
+        }
+        assert_eq!(
+            VendorId::from_slug("anthropic_api"),
+            Some(VendorId::AnthropicApi)
+        );
+        assert_eq!(
+            VendorId::from_slug("opencode-go"),
+            Some(VendorId::OpenCodeGo)
+        );
+        assert_eq!(VendorId::from_slug(""), None);
+        assert_eq!(VendorId::from_slug("custom"), None);
+        assert_eq!(VendorId::from_slug("Anthropic"), None);
     }
 }

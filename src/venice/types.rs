@@ -1,59 +1,86 @@
-//! Wire types for Venice's `GET /api/v1/api_keys/rate_limits` response.
+//! Wire types for Venice's documented inference-key balance response.
 
 use serde::Deserialize;
 
 use crate::error::{AppError, Result};
-use crate::usage::VeniceSnapshot;
+use crate::usage::{VeniceSnapshot, finite_amount};
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct Envelope {
-    pub data: BalanceData,
+#[derive(Deserialize)]
+struct Envelope {
+    data: BalanceData,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct BalanceData {
-    #[serde(rename = "accessPermitted")]
-    pub access_permitted: bool,
-    pub balances: Balances,
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceData {
+    access_permitted: bool,
+    balances: Balances,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub struct Balances {
-    #[serde(rename = "USD", deserialize_with = "finite_nonnegative")]
-    pub usd: f64,
-    #[serde(rename = "DIEM", deserialize_with = "finite_nonnegative")]
-    pub diem: f64,
-    #[serde(rename = "BUNDLED_CREDITS", deserialize_with = "finite_nonnegative")]
-    pub bundled_credits: f64,
+#[derive(Deserialize)]
+struct Balances {
+    #[serde(rename = "USD")]
+    usd: f64,
+    #[serde(rename = "DIEM")]
+    diem: f64,
+    #[serde(rename = "BUNDLED_CREDITS")]
+    bundled_credits: f64,
 }
 
-fn finite_nonnegative<'de, D>(deserializer: D) -> std::result::Result<f64, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let value = f64::deserialize(deserializer)?;
-    if value.is_finite() && value >= 0.0 {
-        Ok(value)
-    } else {
-        Err(serde::de::Error::custom(
-            "Venice balance must be finite and non-negative",
-        ))
+pub(super) fn validate_snapshot(snap: VeniceSnapshot) -> Result<VeniceSnapshot> {
+    finite_amount("Venice", "USD", snap.usd)?;
+    finite_amount("Venice", "DIEM", snap.diem)?;
+    finite_amount("Venice", "BUNDLED_CREDITS", snap.bundled_credits)?;
+    Ok(snap)
+}
+
+pub(super) fn parse_snapshot(bytes: &[u8]) -> Result<VeniceSnapshot> {
+    let Envelope { data } = serde_json::from_slice(bytes).map_err(|_| {
+        AppError::Schema(
+            "Venice response did not contain the expected balances and access status".into(),
+        )
+    })?;
+    validate_snapshot(VeniceSnapshot {
+        usd: data.balances.usd,
+        diem: data.balances.diem,
+        bundled_credits: data.balances.bundled_credits,
+        access_permitted: data.access_permitted,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_separate_balances_without_losing_fractions_or_blocked_access() {
+        let snapshot = parse_snapshot(
+            br#"{
+          "data": {
+            "accessPermitted": false,
+            "balances": {"USD": -1.25, "DIEM": 100.023, "BUNDLED_CREDITS": 2.125}
+          }
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(snapshot.usd, -1.25);
+        assert_eq!(snapshot.diem, 100.023);
+        assert_eq!(snapshot.bundled_credits, 2.125);
+        assert!(!snapshot.access_permitted);
     }
-}
 
-impl BalanceData {
-    pub fn into_snapshot(self) -> VeniceSnapshot {
-        VeniceSnapshot {
-            usd: self.balances.usd,
-            diem: self.balances.diem,
-            bundled_credits: self.balances.bundled_credits,
-            access_permitted: self.access_permitted,
+    #[test]
+    fn never_turns_invalid_missing_or_non_numeric_balances_into_zero() {
+        for response in [
+            r#"{"data":{"accessPermitted":true,"balances":{"USD":0,"DIEM":0}}}"#,
+            r#"{"data":{"accessPermitted":true,"balances":{"USD":"0","DIEM":0,"BUNDLED_CREDITS":0}}}"#,
+            r#"{"data":{"accessPermitted":true,"balances":{"USD":0,"DIEM":1e999,"BUNDLED_CREDITS":0}}}"#,
+            r#"{"data":{"accessPermitted":null,"balances":{"USD":0,"DIEM":0,"BUNDLED_CREDITS":0}}}"#,
+        ] {
+            assert!(matches!(
+                parse_snapshot(response.as_bytes()),
+                Err(AppError::Schema(_))
+            ));
         }
     }
-}
-
-pub fn parse_snapshot(bytes: &[u8]) -> Result<VeniceSnapshot> {
-    let envelope: Envelope = serde_json::from_slice(bytes)
-        .map_err(|e| AppError::Schema(format!("venice rate-limits response: {e}")))?;
-    Ok(envelope.data.into_snapshot())
 }

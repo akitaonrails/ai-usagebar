@@ -10,14 +10,16 @@ Run the gate. It is the same one CI runs, and it catches almost everything a
 review would otherwise send back:
 
 ```
-make test                                   # cargo test + the GNOME, KDE and Omarchy contract suites
+make test                                   # cargo test + GNOME, KDE, Omarchy and Mint contract suites
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo machete                               # no unused dependencies
 ```
 
-`make test` rather than `cargo test`: the frontends have their own Node contract
-tests, and a change to the report shape can break them without touching Rust.
+`make test` rather than `cargo test`: the frontends have Node and Python
+contract tests, and a change to the report shape can break them without
+touching Rust. Both stay offline and hermetic. To also check live provider
+status-page component names, run `make status-pages-test` (or `make smoke`).
 
 ## Checklist
 
@@ -50,7 +52,14 @@ These are in `CLAUDE.md` in full. The ones contributors hit most:
   executable that runs on every refresh should not be an ambient choice — see
   `[supergrok] grok_binary` and `[copilot] gh_binary`.
 - **Credentials are read, never rewritten**, unless the vendor owns the file.
-  CLI, editor and browser credentials are never parsed, copied, or stored.
+  Browser cookies and unrelated CLI/editor stores are never parsed, copied, or
+  stored. When a read-only CLI or desktop store holds a short-lived OAuth
+  session that rotates its refresh token on renewal and offers no
+  non-interactive CLI renewal command (e.g. Kiro CLI's `data.sqlite3`, Grok
+  Bot's `sand-secrets.json`, Antigravity's keyring fallback), rotated tokens
+  are written only to an atomic, mode-`0600`, account-fingerprinted
+  `oauth.json` sidecar in that vendor's cache directory — never back to the
+  application's own store.
 - **Tests are hermetic.** A `#[test]` must never read or write a real `$HOME`
   or `$XDG` path, or branch on an ambient environment variable — the AUR
   package runs `cargo test` during install, so a test coupled to your machine
@@ -71,6 +80,41 @@ been evaluated and why some were declined; check it before starting.
 Open an issue first with the endpoint, the auth mechanism, and a real response
 capture with the numbers redacted. Field names and nesting are what a parser
 gets pinned to, and a paraphrase is not enough to build against.
+
+## Changing the tray popover UI
+
+The popover is the part of the project with the most opinions, and all of
+them are valid: some people want every provider at a glance, others one at a
+time in their system's own look. To keep one person's taste from replacing
+another's, UI changes follow one rule: **add, don't replace.**
+
+- A different look is a new **popover style** (Settings → Appearance →
+  Popover Style), not a rewrite of Classic or Native. Scope its CSS to the
+  style (tokens on `body:has(.<style>-panel)`, rules under `.<style>-panel` in
+  `windows/popover/src/index.css`) and reuse the shared components; do not
+  fork `ProviderSection`, the Settings rows or the menus.
+- Native follows the host: a shared glass base, refined per OS under
+  `.native-panel[data-os="<os>"]` (macOS after Apple's macOS 26 UI kit,
+  Windows after Fluent). Making
+  Native match another system — a GTK or Omarchy theme, should a Linux host
+  ever share this popover — is adding that OS's tokens, not a new style.
+- A style changes presentation only. Features, data and settings live in the
+  shared components and work in every style; what a host cannot do is gated
+  by the OS, never by the style.
+- Do not change a default (style, width, menu-bar look) in the same PR as a
+  new look. Propose it separately, with the reason.
+- **Show a visual change.** Anything that changes how the popover, the menu
+  bar or the tray icon looks puts before/after screenshots in the PR
+  description, for every style, OS and theme it touches. A look cannot be
+  judged from a diff: screenshots let it be reviewed without building it, and
+  nobody finds out after an update. Fixes and features that apply to every
+  style are welcome as usual; say which styles you checked.
+- Open an issue first for a new style: a screenshot or mockup and who it is
+  for is enough to agree it belongs before anyone writes it.
+
+The frontends already work this way one level up — Waybar, GNOME, KDE,
+Omarchy and the TUI all read the same `usage --json` and each looks the way
+its users want. Styles bring that inside the popover.
 
 ## Platform reality
 

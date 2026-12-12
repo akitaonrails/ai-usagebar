@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::countdown;
 use crate::format::{placeholders, substitute, updated_at_hm};
-use crate::pacing::{self, PaceSeverity};
+use crate::pacing::{self, PaceSeverity, window_placeholders};
 use crate::pango::{color_span, escape, severity_color, severity_for};
 use crate::theme::Theme;
 use crate::tooltip::{Line as TooltipLine, WindowRow, push_window_with_row, render_bordered};
@@ -41,11 +41,11 @@ fn build_placeholders_with_tolerance(
     // A present window normally carries a reset, but the upstream response may
     // omit it. `pacing::calc` deliberately returns neutral 0/arrow values in
     // that case, matching the established OpenAI placeholder contract.
-    let session = window_pacing(snap.session.as_ref(), pace_tolerance, now);
-    let weekly = window_pacing(snap.weekly.as_ref(), pace_tolerance, now);
-    let mcp = window_pacing(snap.mcp.as_ref(), pace_tolerance, now);
+    let session = window_placeholders(snap.session.as_ref(), pace_tolerance, now);
+    let weekly = window_placeholders(snap.weekly.as_ref(), pace_tolerance, now);
+    let mcp = window_placeholders(snap.mcp.as_ref(), pace_tolerance, now);
     placeholders(vec![
-        ("icon", "󰚩".to_string()),
+        ("icon", VendorId::Zai.bar_icon().to_string()),
         ("vendor_short", VendorId::Zai.short_name().to_string()),
         // Cross-vendor aliases for scroll-cycle friendly formats.
         ("session_pct", session_pct.to_string()),
@@ -93,35 +93,6 @@ fn window_reset(w: &Option<UsageWindow>) -> Option<DateTime<Utc>> {
     w.as_ref().and_then(|w| w.resets_at)
 }
 
-/// Elapsed fraction and pace glyphs for one window, as ready placeholder
-/// values. Empty strings when the window is absent, mirroring the OpenAI
-/// renderer's convention; `pacing::calc` degrades to neutral 0/glyphs when
-/// the reset is unreported.
-#[derive(Default)]
-struct WindowPacing {
-    elapsed: String,
-    ratio_pace: String,
-    point_pace: String,
-}
-
-fn window_pacing(w: Option<&UsageWindow>, pace_tolerance: u32, now: DateTime<Utc>) -> WindowPacing {
-    let Some(w) = w else {
-        return WindowPacing::default();
-    };
-    let p = pacing::calc(
-        w.utilization_pct,
-        w.resets_at,
-        now,
-        w.window_duration,
-        pace_tolerance,
-    );
-    WindowPacing {
-        elapsed: p.elapsed_pct.to_string(),
-        ratio_pace: p.ratio_pace.glyph().to_string(),
-        point_pace: p.point_pace.glyph().to_string(),
-    }
-}
-
 pub fn severity(snap: &ZaiSnapshot) -> PaceSeverity {
     let session = snap
         .session
@@ -145,7 +116,15 @@ pub fn render(
         .format
         .clone()
         .unwrap_or_else(|| DEFAULT_FORMAT.to_string());
-    let values = build_placeholders_with_tolerance(snap, opts.pace_tolerance, now);
+    let mut values = build_placeholders_with_tolerance(snap, opts.pace_tolerance, now);
+    // Both sinks fed by this map (bar text and --tooltip-format) are Pango
+    // markup. The plan label is API-controlled, so escape its aliases at the
+    // projection boundary. The default tooltip escapes the raw snapshot.
+    for key in ["plan", "zai_plan"] {
+        if let Some(value) = values.get_mut(key) {
+            *value = escape(value);
+        }
+    }
 
     let mut text = substitute(&format, &values);
     if outcome.stale {
@@ -304,6 +283,10 @@ mod tests {
     #[test]
     fn default_format_renders_session_pct() {
         let snap = sample_snap();
+        assert_eq!(
+            build_placeholders(&snap, Utc::now())["icon"],
+            VendorId::Zai.bar_icon()
+        );
         let oc = outcome(snap.clone());
         let out = render(&oc, &snap, &Theme::default(), &opts(), Utc::now());
         assert!(out.text.contains("42%"));
@@ -480,6 +463,22 @@ mod tests {
         o.tooltip_format = Some("S:{zai_session_pct} W:{zai_weekly_pct}".into());
         let out = render(&oc, &snap, &Theme::default(), &o, Utc::now());
         assert_eq!(out.tooltip, "S:42 W:15");
+    }
+
+    #[test]
+    fn api_plan_is_pango_escaped_in_custom_formats() {
+        let mut snap = sample_snap();
+        snap.plan = "Coding & Analysis <pro>".into();
+        let oc = outcome(snap.clone());
+        let mut o = opts();
+        o.format = Some("{plan}".into());
+        o.tooltip_format = Some("{zai_plan}".into());
+
+        let out = render(&oc, &snap, &Theme::default(), &o, Utc::now());
+        assert!(!out.text.contains(" & "));
+        assert!(!out.tooltip.contains('<'));
+        assert!(out.text.contains("Coding &amp; Analysis &lt;pro&gt;"));
+        assert_eq!(out.tooltip, "Coding &amp; Analysis &lt;pro&gt;");
     }
 
     fn fixed_now() -> DateTime<Utc> {
