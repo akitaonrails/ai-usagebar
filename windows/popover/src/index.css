@@ -305,6 +305,10 @@ body:has(.native-panel) {
      body it re-resolves to the final --control-fill-hover of each OS style (macOS .09/.15,
      Windows keeps its explicit overrides). */
   --icon-btn-hover: var(--control-fill-hover);
+  /* A tab row's track and its selected tab. In light they are Omarchy's 4% and 8% ink washes,
+     since the white control fill vanishes on a light material; in dark, the controls' fill. */
+  --tab-track-fill: rgba(0, 0, 0, 0.04);
+  --tab-selected-fill: rgba(0, 0, 0, 0.08);
   --switch-off: rgba(0, 0, 0, 0.1);
   --menu: rgba(250, 250, 250, 0.94);
   --menu-hover: rgba(0, 0, 0, 0.07);
@@ -325,6 +329,8 @@ body:has(.native-panel) {
 }
 
 .dark body:has(.native-panel) {
+  --tab-track-fill: var(--control-fill);
+  --tab-selected-fill: var(--control-fill);
   --card: rgba(255, 255, 255, 0.07);
   --card-border: rgba(255, 255, 255, 0.1);
   --separator: rgba(255, 255, 255, 0.1);
@@ -391,7 +397,7 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   gap: 2px;
   padding: 3px;
   border-radius: var(--radius-full);
-  background: var(--control-fill);
+  background: var(--tab-track-fill);
 }
 
 .native-panel .settings-tabs,
@@ -509,11 +515,11 @@ body:not(:has(.native-panel)) .native-tab-label {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
-/* The selected tab takes a button's fill (the chips under each card) over the row's own fill,
-   with no lift: a selection reads like the controls around it, not like a raised pane. */
+/* The selected tab is a flat fill with no lift (--tab-selected-fill), so a selection reads like
+   the controls around it, not like a raised pane. */
 .native-panel .native-tab[aria-selected="true"],
 .native-panel .native-tab[data-active="true"] {
-  background: var(--control-fill);
+  background: var(--tab-selected-fill);
   color: var(--label-1);
   box-shadow: none;
 }
@@ -887,14 +893,17 @@ body:has(.native-panel[data-os="windows"]) {
 
 .dark body:has(.native-panel[data-os="windows"]) {
   --tab-hover-indicator: rgba(255, 255, 255, 0.4);
+  --tab-track-fill: rgba(255, 255, 255, 0.04);
 }
 
+/* The pivot keeps its accent underline as the only mark of the selected tab; the row itself
+   takes the track colour every other host's tab rows have, with the layers' 8px corners. */
 .native-panel[data-os="windows"] .native-tabs {
   justify-content: flex-start;
   gap: 2px;
   padding: 0;
-  border-radius: 0;
-  background: transparent;
+  border-radius: var(--card-radius);
+  background: var(--tab-track-fill);
 }
 
 .native-panel[data-os="windows"] .native-tab,
@@ -1783,8 +1792,10 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
     padding-bottom: 8px;
   }
 
+  /* Every tab row keeps a track (the controls' 4% ink wash), so a row reads as one control and
+     its selected tab (8%) stands out on it. */
   & .native-tabs {
-    background: transparent;
+    background: var(--control-fill, transparent);
   }
 
   & .native-tab {

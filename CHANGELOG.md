@@ -51,8 +51,11 @@
   Omarchy's flat row. In Classic they are a segmented control with the radius
   of the other controls. In Classic dark and in Native on Linux, the selected
   tab takes the fill of the buttons under each card instead of a raised,
-  shadowed pane; Classic light keeps the white selected tab. On Linux this
-  also applies to the provider and Settings tabs. A
+  shadowed pane; Classic light keeps the white selected tab. Every tab row now
+  has a track colour: on Linux the track and the selected tab are light ink
+  washes in light mode, Omarchy gives its provider and Settings rows the
+  track its account tabs had, and Windows keeps its pivot underline as the
+  only mark of the selected tab over the new track. A
   provider's name and header buttons line up with the edges of its tabs and
   card instead of sitting inset from them, and the Native dashboard's refresh
   and settings buttons take the same size and spacing as the buttons in each
