@@ -161,11 +161,11 @@ Antigravity has no credential file to check, so the Vendors pane treats it as
 directories (`~/.gemini/{antigravity,antigravity-cli,antigravity-ide}`) — the
 binary itself discovers whichever local server is actually reachable
 (Antigravity 2.0, the IDE, or an interactive `agy` session) via `lsof` at fetch
-time. When none is found, or a running `agy` cannot be queried, it falls back
-to the Google session Antigravity saved at sign-in (the login Keychain, or the
-`agy` CLI's token file): it asks `agy -p "/quota"` first when `agy` is
-installed, keeps `agy`'s last reading (marked stale) when `agy` does not
-answer. Direct Cloud Code requests are disabled by default.
+time. When none is found, or a running `agy` cannot be queried, the binary
+can use the saved sign-in and the installed CLI's
+[quota command](../docs/configuration.md#antigravity-cli-quota).
+If the CLI fails, a usable previous reading appears as stale. Direct Cloud
+Code requests are disabled by default.
 
 ## Requirements
 

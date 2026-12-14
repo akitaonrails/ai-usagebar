@@ -28,9 +28,9 @@ One caveat worth knowing before you put a vendor in the scroll ring:
 - **Antigravity has no API key to configure.** Quota comes from whichever
   Antigravity product is running (the app, the IDE, or an interactive `agy`
   session). When no local server is found, or a running `agy` cannot be
-  queried, the binary falls back to the Google session Antigravity saved at
-  sign-in: it asks `agy -p "/quota"` first when `agy` is installed, keeps
-  `agy`'s last reading (marked stale) when `agy` does not answer. Direct
+  queried, the binary can use the saved sign-in and the installed CLI's
+  [quota command](../docs/configuration.md#antigravity-cli-quota).
+  If the CLI fails, a usable previous reading appears as stale. Direct
   Cloud Code requests are disabled by default. With no usable reading,
   the entry reports an error and its tab is marked.
   That is correct, not a failure of the widget.

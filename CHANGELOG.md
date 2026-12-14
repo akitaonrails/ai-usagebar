@@ -38,6 +38,8 @@
   **Third-party models**. Existing Omarchy pool and window settings are preserved.
 - Document the community-maintained AUR package for the KDE Plasma widget
   (#643).
+- The macOS, GNOME and KDE guides now explain how to check which
+  Antigravity CLI quota command runs and when it retries.
 - Update `ctrlc`, `getrandom`, `windows-sys`, `global-hotkey`, and `sha2`,
   and refresh the pinned release-build actions (#743–#749).
 - Replace the yanked Serde 1.0.229 packages with 1.0.230.
