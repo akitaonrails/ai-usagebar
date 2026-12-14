@@ -32,6 +32,8 @@
 
 ### Changed
 
+- Refresh the locked Tokio, rustls, bytes, and tray React dependencies without
+  raising the minimum Rust version.
 - Antigravity prefers `agy usage --json` on CLI 1.5.22 or newer. Older CLI
   versions, desktop/IDE readers, and existing settings still work (#736).
 - Antigravity's shared quota for non-Gemini models is now labeled
