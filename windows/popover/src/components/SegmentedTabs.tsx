@@ -37,7 +37,9 @@ export function SegmentedTabs({ tabs, selected, onSelect, label, className, tabC
   const active = ids.includes(selected) ? selected : ids[0];
 
   function select(id: string) {
-    refs.current.get(id)?.focus();
+    const tab = refs.current.get(id);
+    tab?.focus();
+    tab?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (id !== active) onSelect(id);
   }
 
