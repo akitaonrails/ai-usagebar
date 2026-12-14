@@ -400,12 +400,14 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   background: var(--tab-track-fill);
 }
 
+.account-tabs,
 .native-panel .settings-tabs,
 .native-panel .native-provider-tabs {
   overflow-x: auto;
   scrollbar-width: none;
 }
 
+.account-tabs::-webkit-scrollbar,
 .native-panel .settings-tabs::-webkit-scrollbar,
 .native-panel .native-provider-tabs::-webkit-scrollbar {
   display: none;

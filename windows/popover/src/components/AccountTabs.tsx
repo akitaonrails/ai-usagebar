@@ -1,6 +1,7 @@
 import { m } from "@/paraglide/messages.js";
 import { useI18n } from "@/lib/i18n";
 import { SegmentedTabs } from "@/components/SegmentedTabs";
+import { wheelScrollRef } from "@/lib/wheelScroll";
 import { accountLabel } from "../model.js";
 
 interface AccountTabsProps {
@@ -33,6 +34,7 @@ export function AccountTabs({ cards, providerName, selected, onSelect }: Account
       label={m.accounts()}
       className="account-tabs"
       tabClassName="account-tab"
+      stripRef={wheelScrollRef}
     />
   );
 }

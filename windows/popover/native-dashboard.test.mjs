@@ -322,6 +322,11 @@ try {
   assert.ok(accountTabs.every(tag => tag.includes('class="native-tab account-tab"')));
   // Classic draws the shared rows with the controls' radius; no Classic rule reaches Native.
   const css = await readFile(new URL('./src/index.css', import.meta.url), 'utf8');
+  // Native Windows uses intrinsic tab widths. Long or numerous account names
+  // must be reachable just like overflowed provider and Settings tabs.
+  assert.match(css, /\.account-tabs,\s*\.native-panel \.settings-tabs,\s*\.native-panel \.native-provider-tabs \{\s*overflow-x: auto;/);
+  const accountTabsSource = await readFile(new URL('./src/components/AccountTabs.tsx', import.meta.url), 'utf8');
+  assert.match(accountTabsSource, /stripRef=\{wheelScrollRef\}/);
   const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const classicRule = (selector) => css.match(new RegExp(`\\n${escapeRegExp(`body:not(:has(.native-panel)) ${selector} {`)}([^}]*)\\}`))?.[1] ?? '';
   assert.match(classicRule('.native-tabs'), /border-radius: var\(--radius-sm\);/);
