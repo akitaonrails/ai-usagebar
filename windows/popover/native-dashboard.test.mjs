@@ -312,14 +312,37 @@ try {
   // ASSERT: the tablist is plain — no dot or bullet standing in for a label.
   const tablist = tabs.slice(tabs.indexOf('role="tablist"'), tabs.indexOf('</div>', tabs.indexOf('role="tablist"')));
   assert.doesNotMatch(tablist, /aria-hidden|●|•/);
-  // The strip and its buttons use the card and control tokens; the geometry
-  // change keeps the same selected tab as the sole entry point for keyboard navigation.
+  // The account tabs are the host's tab row (SegmentedTabs), styled per OS like Settings' tabs;
+  // the selected tab stays the sole entry point for keyboard navigation.
   const tabStrip = tabs.match(/<div[^>]*role="tablist" aria-label="Accounts"[^>]*>/)?.[0] ?? '';
-  assert.match(tabStrip, /rounded-\[var\(--card-radius\)\]/);
+  assert.match(tabStrip, /class="native-tabs account-tabs"/);
   const accountTabs = buttonTags(tablist);
   assert.deepEqual(accountTabs.map(tag => tag.match(/aria-selected="(true|false)" tabindex="(-?\d+)"/)?.slice(1)),
     [['true', '0'], ['false', '-1']]);
-  assert.ok(accountTabs.every(tag => tag.includes('h-[var(--control-h)]')));
+  assert.ok(accountTabs.every(tag => tag.includes('class="native-tab account-tab"')));
+  // Classic draws the shared rows with the controls' radius; no Classic rule reaches Native.
+  const css = await readFile(new URL('./src/index.css', import.meta.url), 'utf8');
+  const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const classicRule = (selector) => css.match(new RegExp(`\\n${escapeRegExp(`body:not(:has(.native-panel)) ${selector} {`)}([^}]*)\\}`))?.[1] ?? '';
+  assert.match(classicRule('.native-tabs'), /border-radius: var\(--radius-sm\);/);
+  assert.match(classicRule('.native-tab'), /border-radius: calc\(var\(--radius-sm\) - var\(--card-gutter\)\);/);
+  assert.match(classicRule('.native-tab'), /height: var\(--control-h\);/);
+  // Classic's selected tab is white and lifted in light and takes the buttons' fill in dark; the
+  // base Native style (Linux) gives it a flat fill with no lift: Omarchy's ink wash in light, the
+  // buttons' fill in dark.
+  assert.match(classicRule('.native-tab[aria-selected="true"]'), /background: var\(--segment-fill\);/);
+  assert.match(css, /\n\.dark \{[^}]*--segment-fill: var\(--control-fill\);[^}]*\}/);
+  assert.match(css, /\n:root \{[^}]*--segment-fill: var\(--menu\);[^}]*\}/);
+  const nativeSelected = css.match(/\n\.native-panel \.native-tab\[aria-selected="true"\],\n\.native-panel \.native-tab\[data-active="true"\] \{([^}]*)\}/)?.[1] ?? '';
+  assert.match(nativeSelected, /background: var\(--tab-selected-fill\);/);
+  assert.match(css, /\nbody:has\(\.native-panel\) \{[^}]*--tab-selected-fill: rgba\(0, 0, 0, 0\.08\);/);
+  assert.match(css, /\nbody:has\(\.native-panel\) \{[^}]*--tab-track-fill: rgba\(0, 0, 0, 0\.04\);/);
+  // Every host's tab row has a track: Windows keeps its pivot underline and takes the colour,
+  // Omarchy gives every row its 4% ink wash.
+  assert.match(css, /\n\.native-panel\[data-os="windows"\] \.native-tabs \{[^}]*background: var\(--tab-track-fill\);/);
+  assert.match(css, /\n  & \.native-tabs \{\n    background: var\(--control-fill, transparent\);/);
+  assert.match(css, /\n\.dark body:has\(\.native-panel\) \{[^}]*--tab-selected-fill: var\(--control-fill\);/);
+  assert.match(nativeSelected, /box-shadow: none;/);
   // ASSERT: with no remembered tab the payload's primary is worth when it is one of the group's cards.
   assert.match(tabs, /data-card-id="anthropic"/);
   assert.doesNotMatch(tabs, /data-card-id="anthropic@work"/);

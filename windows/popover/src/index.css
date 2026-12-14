@@ -28,6 +28,11 @@
   --fill-tertiary: rgba(0, 0, 0, 0.09);
   --separator: rgba(0, 0, 0, 0.1);
   --menu: #ffffff;
+  /* Classic's selected segment: white and lifted in light (it reads as the chosen pane on the
+     grey row); the buttons' fill in dark, where a lighter pane would glare. No vertical offset
+     on the lift: in a 3px gutter a shadow that falls downward reads as a thinner gap under it. */
+  --segment-fill: var(--menu);
+  --segment-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
 
   /* Labels: primary / secondary / tertiary. */
   --label-1: rgba(0, 0, 0, 0.85);
@@ -119,9 +124,6 @@
   --header-card-gap: 2px;
   /* Extra room under a provider's account tabs, on top of --header-card-gap. */
   --account-tabs-gap: var(--space-sm);
-  /* The selected account tab's lift. No vertical offset: the tab sits in a 3px gutter, and a shadow
-     that falls downward reads as a thinner gap under the tab than over it. */
-  --account-tab-shadow: 0 0 2px rgba(0, 0, 0, 0.2);
   --card-gutter: 3px;
   /* Floating menus and popover lists (Options, row menu, banked resets). */
   --menu-pad: 5px;
@@ -202,6 +204,8 @@
   --fill-tertiary: rgba(255, 255, 255, 0.1);
   --separator: rgba(255, 255, 255, 0.1);
   --menu: #2b2b2b;
+  --segment-fill: var(--control-fill);
+  --segment-shadow: none;
   --label-1: rgba(255, 255, 255, 0.85);
   --label-2: rgba(255, 255, 255, 0.55);
   --label-3: rgba(255, 255, 255, 0.25);
@@ -301,6 +305,10 @@ body:has(.native-panel) {
      body it re-resolves to the final --control-fill-hover of each OS style (macOS .09/.15,
      Windows keeps its explicit overrides). */
   --icon-btn-hover: var(--control-fill-hover);
+  /* A tab row's track and its selected tab. In light they are Omarchy's 4% and 8% ink washes,
+     since the white control fill vanishes on a light material; in dark, the controls' fill. */
+  --tab-track-fill: rgba(0, 0, 0, 0.04);
+  --tab-selected-fill: rgba(0, 0, 0, 0.08);
   --switch-off: rgba(0, 0, 0, 0.1);
   --menu: rgba(250, 250, 250, 0.94);
   --menu-hover: rgba(0, 0, 0, 0.07);
@@ -321,6 +329,8 @@ body:has(.native-panel) {
 }
 
 .dark body:has(.native-panel) {
+  --tab-track-fill: var(--control-fill);
+  --tab-selected-fill: var(--control-fill);
   --card: rgba(255, 255, 255, 0.07);
   --card-border: rgba(255, 255, 255, 0.1);
   --separator: rgba(255, 255, 255, 0.1);
@@ -387,7 +397,7 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   gap: 2px;
   padding: 3px;
   border-radius: var(--radius-full);
-  background: var(--control-fill);
+  background: var(--tab-track-fill);
 }
 
 .native-panel .settings-tabs,
@@ -405,6 +415,66 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
 .native-panel .settings-tabs .native-tab {
   flex: 1 0 auto;
   padding-inline: 10px;
+}
+
+/* Account tabs split the row evenly; a long label shrinks with an ellipsis. Windows keeps its
+   pivot's own widths (its rules below come later). */
+.native-panel .account-tabs .native-tab {
+  flex: 1 1 0;
+}
+
+.native-panel .account-tabs .native-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Classic draws the same tab rows as a segmented control on the controls' fill, with the
+   controls' radius; the selected segment is white in light and filled like the buttons under
+   each card in dark (--segment-fill). Native styles them per
+   host above and below; nothing here reaches a .native-panel. */
+body:not(:has(.native-panel)) .native-tabs {
+  display: flex;
+  gap: var(--space-2xs);
+  padding: var(--card-gutter);
+  border-radius: var(--radius-sm);
+  background: var(--control-fill);
+}
+
+body:not(:has(.native-panel)) .native-tab {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: var(--control-h);
+  border: 0;
+  border-radius: calc(var(--radius-sm) - var(--card-gutter));
+  padding: 0 var(--space-xl);
+  background: transparent;
+  color: var(--label-2);
+  font: inherit;
+  font-size: var(--sz-body);
+  cursor: pointer;
+}
+
+body:not(:has(.native-panel)) .native-tab:hover {
+  color: var(--label-1);
+}
+
+body:not(:has(.native-panel)) .native-tab[aria-selected="true"] {
+  background: var(--segment-fill);
+  color: var(--label-1);
+  font-weight: 600;
+  box-shadow: var(--segment-shadow);
+}
+
+body:not(:has(.native-panel)) .native-tab-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .native-panel .native-tab {
@@ -445,23 +515,16 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
+/* The selected tab is a flat fill with no lift (--tab-selected-fill), so a selection reads like
+   the controls around it, not like a raised pane. */
 .native-panel .native-tab[aria-selected="true"],
 .native-panel .native-tab[data-active="true"] {
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--tab-selected-fill);
   color: var(--label-1);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.6), 0 2px 8px rgba(0, 0, 0, 0.12);
-  -webkit-backdrop-filter: blur(12px) saturate(1.6);
-  backdrop-filter: blur(12px) saturate(1.6);
+  box-shadow: none;
 }
 
-.dark .native-panel .native-tab[aria-selected="true"],
-.dark .native-panel .native-tab[data-active="true"] {
-  background: rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 2px 8px rgba(0, 0, 0, 0.28);
-}
-
-.native-panel .native-tab:focus-visible,
-.account-tab:focus-visible {
+.native-tab:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -493,9 +556,11 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   font-size: 11px;
 }
 
+/* The dashboard header's icon buttons take the same box and spacing as the ones in each
+   provider's header, so the two rows of actions line up. */
 .native-dashboard-actions {
   display: flex;
-  gap: 5px;
+  gap: var(--gap-inline);
 }
 
 .native-tab-value {
@@ -762,7 +827,6 @@ body:has(.native-panel[data-os="windows"]) {
   --switch-off-knob: rgba(0, 0, 0, 0.62);
   --switch-on-knob: #ffffff;
   --knob-shadow: none;
-  --account-tab-shadow: none;
 }
 
 .dark body:has(.native-panel[data-os="windows"]) {
@@ -829,14 +893,17 @@ body:has(.native-panel[data-os="windows"]) {
 
 .dark body:has(.native-panel[data-os="windows"]) {
   --tab-hover-indicator: rgba(255, 255, 255, 0.4);
+  --tab-track-fill: rgba(255, 255, 255, 0.04);
 }
 
+/* The pivot keeps its accent underline as the only mark of the selected tab; the row itself
+   takes the track colour every other host's tab rows have, with the layers' 8px corners. */
 .native-panel[data-os="windows"] .native-tabs {
   justify-content: flex-start;
   gap: 2px;
   padding: 0;
-  border-radius: 0;
-  background: transparent;
+  border-radius: var(--card-radius);
+  background: var(--tab-track-fill);
 }
 
 .native-panel[data-os="windows"] .native-tab,
@@ -1325,13 +1392,6 @@ body:has(.native-panel[data-os="windows"]) {
   outline-offset: 2px;
 }
 
-/* The native panel's header actions were 29px before the icon buttons were
-   unified; keep that surface at its old size rather than shrinking the two
-   controls a macOS user hits most. Everything else stays at 24px. */
-.native-panel .native-header-action {
-  --icon-btn: 29px;
-}
-
 .icon-btn:active {
   background: var(--fill-tertiary);
   color: var(--label-1);
@@ -1605,7 +1665,6 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
   --incident-orange: var(--om-orange, #b84a00);
   --switch-off: var(--om-muted, var(--om-selection, rgba(0, 0, 0, 0.1)));
   --knob-shadow: none;
-  --account-tab-shadow: none;
   --native-blur: 0px;
 
   --sz-badge: 12px;
@@ -1721,12 +1780,7 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
     font-weight: 700;
   }
 
-  & .native-dashboard-actions {
-    gap: 6px;
-  }
-
   & .native-panel .native-header-action {
-    --icon-btn: 34px;
     background: var(--card, var(--export-card));
   }
 
@@ -1738,8 +1792,10 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
     padding-bottom: 8px;
   }
 
+  /* Every tab row keeps a track (the controls' 4% ink wash), so a row reads as one control and
+     its selected tab (8%) stands out on it. */
   & .native-tabs {
-    background: transparent;
+    background: var(--control-fill, transparent);
   }
 
   & .native-tab {
@@ -1748,24 +1804,23 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
     font-size: var(--sz-control, 13px);
   }
 
-  & .settings-tabs .native-tab {
+  & :is(.settings-tabs, .account-tabs) .native-tab {
     flex: 1 1 0;
     padding-inline: 4px;
   }
 
-  & .settings-tabs .native-tab-label {
+  & :is(.settings-tabs, .account-tabs) .native-tab-label {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  & .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover,
-  & .account-tab[aria-selected="false"]:hover {
+  & .native-tab:not([aria-selected="true"]):not([data-active="true"]):hover {
     background: var(--control-fill-hover, transparent);
     box-shadow: none;
   }
 
-  & :is(.native-tab[aria-selected="true"], .native-tab[data-active="true"], .account-tab[aria-selected="true"]) {
+  & :is(.native-tab[aria-selected="true"], .native-tab[data-active="true"]) {
     background: var(--control-fill-hover, transparent);
     color: var(--label-1, currentColor);
     box-shadow: none;
