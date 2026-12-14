@@ -311,7 +311,10 @@ enabled = false            # opt in after signing in with Antigravity
 # By default `agy` is discovered on `PATH` and in `~/.local/bin`. Set
 # `agy_binary = "~/.local/bin/agy"` to pin the exact executable.
 # The session is read-only from either the OS keyring or the CLI file:
-# ~/.gemini/antigravity-cli/antigravity-oauth-token
+# ~/.gemini/antigravity-cli/antigravity-oauth-token-unified (agy 1.5.30+)
+# or ~/.gemini/antigravity-cli/antigravity-oauth-token (older versions).
+# If both are saved and parse but do not name the same account, no new
+# reading is fetched and an error shows; sign out of agy and sign in again.
 # oauth_client_id = "<public installed-app client id>"
 # oauth_client_secret = "<public installed-app client secret>"
 # The OAuth client is needed only to refresh an expired saved session.

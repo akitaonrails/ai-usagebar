@@ -295,7 +295,22 @@ vendor's response shape drifts:
   token (a genuinely signed-out server keeps its own diagnosis), `fetch.rs`
   falls back to the Google
   OAuth session Antigravity saved in the OS keyring or the CLI file
-  `~/.gemini/antigravity-cli/antigravity-oauth-token` (`credential.rs`:
+  `~/.gemini/antigravity-cli/antigravity-oauth-token` (`credential.rs`;
+  `agy` 1.5.30+ uses the `-unified` keyring account and file, #763. The
+  keyring service is `gemini`, with account `antigravity-unified` checked
+  first, then `antigravity`. Within each generation the CLI file is tried only
+  when the keyring lookup yields no blob, so a keyring blob that later fails
+  to parse still shadows that generation's file. With two parseable blobs,
+  `read` uses the unified one only when both name the same account, and
+  otherwise (different or missing identity on either side) returns a fixed
+  `Credentials` error. A lone blob is used as is, identity or not, and a
+  lone corrupt one yields its own parse error. With both present, one that
+  parses beats one that does not; when neither parses, the unified blob is
+  returned and the caller reports its parse error. With no blobs at all the
+  caller takes the missing-session path. The ambiguity error blocks a new
+  fallback fetch, whether through `agy` or the Cloud Code request; an
+  eligible fresh cached reading can still be served first, and an eligible
+  older reading can remain visible as stale. Storage:
   Credential Manager on Windows, `security` on macOS, `secret-tool` on
   Linux; read-only) to bind the fallback reading to the correct sign-in.
   It asks `agy` itself when `agy` is installed:
