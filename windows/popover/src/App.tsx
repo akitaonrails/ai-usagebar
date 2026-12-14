@@ -396,11 +396,14 @@ export default function App() {
     const onControl = !!target?.closest(
       'button, input, select, textarea, [role="button"], [role="option"], [role="listbox"], [role="menu"], [role="menuitem"]',
     );
-    const inMenu = onControl && !!target?.closest('[role="listbox"], [role="menu"]');
-    const escape = escapeAction(event, { screen, inMenu });
-    if (escape === "back") goBack();
-    if (escape === "close") sendCommand("close");
-    if (event.key === "Escape") return;
+    if (event.key === "Escape") {
+      const inMenu = onControl && !!target?.closest('[role="listbox"], [role="menu"]');
+      const inDrag = !!shellRef.current?.querySelector("[data-tray-drag-active]");
+      const escape = escapeAction(event, { screen, inMenu, inDrag });
+      if (escape === "back") goBack();
+      if (escape === "close") sendCommand("close");
+      return;
+    }
     if (event.key === "Enter" && !onControl) {
       if (screen === "dashboard") go("customize");
       else goBack();

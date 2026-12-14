@@ -2560,10 +2560,17 @@ export function shortcutBlocked(root) {
 
 // What Escape does in the popover: go back a screen, or close it from the
 // dashboard. Outside the dashboard a listbox or menu keeps its own Escape.
+// During a drag, leave navigation alone and let the sensor cancel the drag.
 // A key it acts on is consumed: on macOS WKWebView hands an Escape the page
 // didn't cancel back to AppKit, which nothing in the host handles, so it beeps.
-export function escapeAction(event, { screen, inMenu }) {
+export function escapeAction(event, { screen, inMenu, inDrag = false }) {
   if (event?.key !== "Escape") return null;
+  if (inDrag) {
+    // Prevent the host's default action, without stopping the drag sensor's
+    // keydown listener on the same document.
+    event.preventDefault();
+    return null;
+  }
   if (inMenu && screen !== "dashboard") return null;
   event.preventDefault();
   return screen === "dashboard" ? "close" : "back";

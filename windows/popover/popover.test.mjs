@@ -1221,6 +1221,11 @@ assert.equal(resetAlternate(badStampRow, 'exact', resetNow, utc), '');
   event = press();
   assert.equal(escapeAction(event, { screen: 'settings', inMenu: true }), null, 'a menu outside the dashboard owns Escape');
   assert.equal(event.defaultPrevented, false);
+  for (const screen of ['dashboard', 'customize', 'provider']) {
+    event = press();
+    assert.equal(escapeAction(event, { screen, inMenu: false, inDrag: true }), null, 'Escape leaves the current screen during a drag');
+    assert.equal(event.defaultPrevented, true, 'the host does not handle a drag cancellation');
+  }
   event = press('Enter');
   assert.equal(escapeAction(event, { screen: 'dashboard', inMenu: false }), null);
   assert.equal(event.defaultPrevented, false);
@@ -1229,11 +1234,10 @@ assert.equal(resetAlternate(badStampRow, 'exact', resetNow, utc), '');
 
   // No DOM runner here: pin the wiring in App.tsx and the header buttons.
   const app = readFileSync(new URL('./src/App.tsx', import.meta.url), 'utf8');
-  assert.ok(app.includes('escapeAction(event,'), 'App must route Escape through escapeAction');
-  assert.ok(
-    app.includes('if (event.key === "Escape") return;'),
-    'App must stop after an Escape, handled or not',
-  );
+  assert.match(app, /querySelector\("\[data-tray-drag-active\]"\)/);
+  assert.match(app, /escapeAction\(event, \{ screen, inMenu, inDrag \}\)/);
+  const dnd = readFileSync(new URL('./src/components/dnd.tsx', import.meta.url), 'utf8');
+  assert.match(dnd, /data-tray-drag-active=\{isDragging \|\| undefined\}/);
   const section = readFileSync(
     new URL('./src/components/ProviderSection.tsx', import.meta.url),
     'utf8',

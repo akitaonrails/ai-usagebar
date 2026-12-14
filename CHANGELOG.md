@@ -38,7 +38,8 @@
 ### Fixed
 
 - On macOS, Esc in the tray popover no longer plays the system alert sound
-  when it goes back or closes the popover.
+  when it goes back or closes the popover. During a drag, Esc cancels the drag
+  without navigating away or closing the popover.
 
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or

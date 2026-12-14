@@ -53,7 +53,7 @@ export function SortableItem({
     zIndex: isDragging ? 1 : undefined,
   };
   return (
-    <div ref={setNodeRef} style={style} className={className}>
+    <div ref={setNodeRef} style={style} className={className} data-tray-drag-active={isDragging || undefined}>
       {children({ attributes, listeners, isDragging })}
     </div>
   );
