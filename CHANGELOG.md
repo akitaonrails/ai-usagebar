@@ -66,7 +66,8 @@
 ### Fixed
 
 - On macOS, Esc in the tray popover no longer plays the system alert sound
-  when it goes back or closes the popover.
+  when it goes back or closes the popover. During a drag, Esc cancels the drag
+  without navigating away or closing the popover.
 - On macOS, switching apps from the keyboard (Cmd+Tab, Cmd+Space) closes the
   tray popover again. An app that brings itself forward with no click or
   Command, such as a Teams call or a system alert, still leaves it open (#759).
