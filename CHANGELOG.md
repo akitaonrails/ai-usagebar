@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- `usage --json --trend` keeps Synthetic's weekly quota history across
+  partial credit refills. The countdown still shows the next refill.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added

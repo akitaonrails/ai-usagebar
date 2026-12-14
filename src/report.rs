@@ -139,7 +139,9 @@ impl Entry {
             }
             if let Some(history) = history.as_deref_mut() {
                 let key = crate::history::metric_key(&self.id, group.as_deref().or(heading), label);
-                if let Some((line, points)) = history.record(key, *reset_at, *percent, now) {
+                // A partial refill moves the countdown, but the same budget continues.
+                let window_reset = reset_at.filter(|_| regen.is_none());
+                if let Some((line, points)) = history.record(key, window_reset, *percent, now) {
                     *spark = Some(line);
                     *spark_points = Some(points);
                 }
@@ -1964,6 +1966,36 @@ mod tests {
             assert_eq!(metrics[0]["spark_points"], json!([10, 11, 12]));
             assert_eq!(metrics[1]["spark_points"], json!([60, 61, 62]));
         }
+    }
+
+    #[test]
+    fn trend_keeps_the_budget_across_a_partial_refill() {
+        let now = "2026-11-23T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut entries = [entry("synthetic", Vec::new())];
+        // A 2% refill after eight minutes moves the next tick 202 minutes
+        // ahead. It does not start a new weekly budget.
+        for (minute, used, tick) in [(0, 30, 8), (5, 31, 8), (10, 29, 210)] {
+            let mut section = metric("Weekly credits", used, "", "");
+            if let ReportSection::Metric {
+                reset_at, regen, ..
+            } = &mut section
+            {
+                *reset_at = Some(now + chrono::Duration::minutes(tick));
+                *regen = Some("2%".into());
+            }
+            entries[0].sections = vec![section];
+            let at = now + chrono::Duration::minutes(minute);
+            annotate_usage(&mut entries, Some(temp.path()), at);
+        }
+        let rows = json_rows(&entries);
+        let weekly = &rows[0]["metrics"][0];
+        assert_eq!(weekly["spark_points"], json!([30, 31, 29]));
+        assert_eq!(
+            weekly["reset_at"],
+            json!(now + chrono::Duration::minutes(210))
+        );
+        assert_eq!(weekly["regen"], "2%");
     }
 
     #[test]
