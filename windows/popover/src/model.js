@@ -2558,6 +2558,17 @@ export function shortcutBlocked(root) {
   return !!root.querySelector(SHORTCUT_BLOCKERS);
 }
 
+// What Escape does in the popover: go back a screen, or close it from the
+// dashboard. Outside the dashboard a listbox or menu keeps its own Escape.
+// A key it acts on is consumed: on macOS WKWebView hands an Escape the page
+// didn't cancel back to AppKit, which nothing in the host handles, so it beeps.
+export function escapeAction(event, { screen, inMenu }) {
+  if (event?.key !== "Escape") return null;
+  if (inMenu && screen !== "dashboard") return null;
+  event.preventDefault();
+  return screen === "dashboard" ? "close" : "back";
+}
+
 // Collapses "system" into the scheme the OS currently prefers.
 export function resolvedTheme(theme) {
   const value = normalizeTheme(theme);

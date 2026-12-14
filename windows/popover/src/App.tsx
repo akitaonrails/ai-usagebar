@@ -25,6 +25,7 @@ import {
   emptyLayout,
   hintPending,
   emptyPayload,
+  escapeAction,
   loadLayout,
   memoryStorage,
   menuAction,
@@ -395,12 +396,11 @@ export default function App() {
     const onControl = !!target?.closest(
       'button, input, select, textarea, [role="button"], [role="option"], [role="listbox"], [role="menu"], [role="menuitem"]',
     );
-    if (event.key === "Escape") {
-      if (onControl && screen !== "dashboard" && target?.closest('[role="listbox"], [role="menu"]')) return;
-      if (screen !== "dashboard") goBack();
-      else sendCommand("close");
-      return;
-    }
+    const inMenu = onControl && !!target?.closest('[role="listbox"], [role="menu"]');
+    const escape = escapeAction(event, { screen, inMenu });
+    if (escape === "back") goBack();
+    if (escape === "close") sendCommand("close");
+    if (event.key === "Escape") return;
     if (event.key === "Enter" && !onControl) {
       if (screen === "dashboard") go("customize");
       else goBack();
