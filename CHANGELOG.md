@@ -51,6 +51,9 @@
 
 ### Fixed
 
+- The tray popover and KDE plasmoid remember which Antigravity quotas
+  you hid or starred before the rename to **Third-party models**.
+
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or
   login. The cooldown also holds for unreadable Claude, Codex and Devin

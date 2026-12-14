@@ -1257,7 +1257,12 @@ function isLegacyAnthropicSpendKey(key) {
 }
 
 function canonicalStoredRowKey(providerId, key) {
-  if (vendorSlug(providerId) !== "anthropic_api" || !isLegacyAnthropicSpendKey(key)) return key;
+  const slug = vendorSlug(providerId);
+  if (slug === "antigravity") {
+    if (key === "metric:Claude & GPT OSS (Session)") return "metric:Third-party models (Session)";
+    if (key === "metric:Claude & GPT OSS (Weekly)") return "metric:Third-party models (Weekly)";
+  }
+  if (slug !== "anthropic_api" || !isLegacyAnthropicSpendKey(key)) return key;
   return key.slice(0, key.indexOf(":")) + ":Spend (mo)";
 }
 
