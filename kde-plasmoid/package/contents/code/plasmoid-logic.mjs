@@ -261,19 +261,20 @@ export function parseReport(stdout) {
     };
 }
 
-// Which entry this applet instance shows. The configured vendor wins; the
-// report's own primary is the fallback, then the first entry. Never throws on
-// an id the report no longer carries — a vendor removed from config.toml must
-// degrade to something visible, not to a blank panel.
-export function entryFor(report, vendorId) {
-    const entries = (report && report.entries) || [];
+// Pick only among the visible entries. If the configured vendor disappears,
+// prefer the report primary when it is visible, then the first in ring order.
+export function entryFor(report, vendorId, ring) {
+    return pickEntry(entriesForRing(report, ring), vendorId, report && report.primary);
+}
+
+function pickEntry(entries, vendorId, primaryId) {
     if (!entries.length)
         return null;
     const wanted = String(vendorId ?? '').trim();
     for (const e of entries)
         if (e.id === wanted)
             return e;
-    const primary = String((report && report.primary) ?? '').trim();
+    const primary = String(primaryId ?? '').trim();
     for (const e of entries)
         if (e.id === primary)
             return e;
@@ -335,7 +336,7 @@ export function moveRing(ring, id, delta) {
 // distinct from "configured and broken".
 export function vendorTabs(report, activeId, ring) {
     const entries = entriesForRing(report, ring);
-    const active = entryFor(report, activeId);
+    const active = pickEntry(entries, activeId, report && report.primary);
     return entries.map(e => ({
         id: e.id,
         label: e.label,

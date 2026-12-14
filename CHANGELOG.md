@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The KDE panel now stays within the selected vendor ring when a provider
+  disappears. Tabs, cards, and scrolling follow the same visible vendor.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added

@@ -35,11 +35,13 @@ PlasmoidItem {
     // defaults to the same 300s for the same reason.
     readonly property int minIntervalSecs: 30
 
-    readonly property string vendor: Plasmoid.configuration.vendor
     readonly property var hiddenMetrics: Logic.parseHiddenMetrics(
         Plasmoid.configuration.hiddenMetrics)
     readonly property var entry: Logic.visibleEntry(
-        Logic.entryFor(root.report, root.vendor), root.hiddenMetrics)
+        Logic.entryFor(root.report, Plasmoid.configuration.vendor,
+                       Plasmoid.configuration.vendorRing), root.hiddenMetrics)
+    // Scroll and cards follow the displayed entry without persisting a fallback.
+    readonly property string vendor: root.entry ? root.entry.id : Plasmoid.configuration.vendor
     readonly property var tabs: Logic.vendorTabs(
         root.report, root.vendor, Plasmoid.configuration.vendorRing)
     readonly property var compactCells: Logic.panelCells(root.entry, {max: 2})
@@ -259,7 +261,7 @@ PlasmoidItem {
     }
 
     function selectVendor(id) {
-        if (id && id !== root.vendor)
+        if (id && id !== Plasmoid.configuration.vendor)
             Plasmoid.configuration.vendor = id;
     }
 
