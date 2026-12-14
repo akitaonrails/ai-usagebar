@@ -392,11 +392,9 @@ mod tests {
 
     #[cfg(unix)]
     fn executable_script(body: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fake-gh");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_support::write_script(&path, body);
         (dir, path)
     }
 
@@ -430,16 +428,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("fake-gh");
         let args = dir.path().join("args");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(
+        crate::test_support::write_script(
             &helper,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf 'async-token\\n'\n",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'\nprintf 'async-token\\n'",
                 args.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        );
 
         assert_eq!(
             resolve_async(Some(&helper), Some("octocat-work"))
