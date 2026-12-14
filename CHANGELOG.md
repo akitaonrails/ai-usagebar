@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- `usage --json --priorities` keeps the weekly Gemini consumption rate
+  separate from session usage even when the two windows reset together.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
