@@ -62,6 +62,10 @@
   for five minutes; Kimi still shows a usable cached reading while it waits
   (#752).
 
+- `usage --json --trend` records separate trends for metrics with the same
+  name under different headings. Antigravity's session and weekly Gemini
+  readings could previously erase or overwrite each other's samples.
+
 ## [1.58.0] — 2026-12-07
 
 ### Added
