@@ -146,7 +146,8 @@ pub struct RefreshInput {
 ///
 /// - Fire when `percent >= threshold` and the key is not marked notified.
 ///   Band: `>= 100` is [`Urgency::Critical`], otherwise [`Urgency::Normal`].
-/// - A key re-arms when usage drops below `threshold - 7`, or when the
+/// - A key re-arms when usage drops below `threshold - 7` (for thresholds of
+///   7 or less, when it falls to 0%), or when the
 ///   window's `reset_at` moves to a later instant (a new window). A
 ///   refilling window (one with `regen`) re-arms only on the drop: each
 ///   refill tick moves its instant without opening a new window. The same
@@ -162,7 +163,9 @@ pub fn decide(
     migrate_anthropic_api_spend_key(input, state);
     let mut fired = Vec::new();
     let threshold = threshold as i32;
-    let rearm_below = threshold - HYSTERESIS_PCT;
+    // Exclusive bound; never below 1, so a reading of 0% always re-arms even
+    // when `threshold - 7` is zero or negative (thresholds 1..=7).
+    let rearm_below = (threshold - HYSTERESIS_PCT).max(1);
     for row in &input.rows {
         let key = threshold_key(&input.entry_id, &row.window);
         let pct = row.percent as i32;
@@ -950,6 +953,49 @@ mod tests {
         assert_eq!(decide(&dropped, 97, &mut state, now).len(), 0);
         let crossed = refilling(97, next + tick * 7);
         assert_eq!(decide(&crossed, 97, &mut state, now).len(), 1);
+    }
+
+    #[test]
+    fn low_thresholds_rearm_when_usage_falls_to_zero() {
+        let now = at(23, 12, 0);
+        for threshold in [1u8, 5, 7] {
+            let mut state = NotifyState::default();
+            let fired: Vec<usize> = [threshold as u16, 0, threshold as u16]
+                .into_iter()
+                .map(|pct| {
+                    let case = input(vec![row("Weekly (7d)", pct, None)]);
+                    decide(&case, threshold, &mut state, now).len()
+                })
+                .collect();
+            assert_eq!(fired, [1, 0, 1], "threshold {threshold}");
+        }
+    }
+
+    #[test]
+    fn a_low_threshold_does_not_rearm_while_usage_is_above_zero() {
+        let mut state = NotifyState::default();
+        let now = at(23, 12, 0);
+        for (pct, expected) in [(5u16, 1), (1, 0), (5, 0), (0, 0), (5, 1)] {
+            let case = input(vec![row("Weekly (7d)", pct, None)]);
+            assert_eq!(decide(&case, 5, &mut state, now).len(), expected, "{pct}%");
+        }
+    }
+
+    #[test]
+    fn a_refilling_row_at_a_low_threshold_rearms_on_zero() {
+        let mut state = NotifyState::default();
+        let now = at(23, 12, 0);
+        let tick = chrono::Duration::minutes(202);
+        let refilling = |percent: u16, n: i32| {
+            let mut metric = row("Weekly credits", percent, Some(at(23, 15, 22) + tick * n));
+            metric.regen = Some("2%".into());
+            input(vec![metric])
+        };
+        assert_eq!(decide(&refilling(5, 0), 5, &mut state, now).len(), 1);
+        // The moving instant alone does not re-arm a refilling row.
+        assert_eq!(decide(&refilling(5, 1), 5, &mut state, now).len(), 0);
+        assert_eq!(decide(&refilling(0, 2), 5, &mut state, now).len(), 0);
+        assert_eq!(decide(&refilling(5, 3), 5, &mut state, now).len(), 1);
     }
 
     // — Decision: copy ——————————————————————————————
