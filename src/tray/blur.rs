@@ -2,6 +2,8 @@
 //! facts the host reads from user32, so they are tested on every OS; `host.rs` gathers the facts
 //! and acts on the verdict.
 
+use std::time::{Duration, Instant};
+
 use super::placement::Area;
 
 /// Who holds the foreground after the popover lost it.
@@ -49,17 +51,85 @@ pub(crate) fn verdict(blur: Blur) -> Verdict {
 }
 
 /// Whether a focus loss closes the macOS popover. AppKit reports the loss but not its cause, so
-/// the host only tells whether a mouse button is down. A click elsewhere closes it at once, even
-/// right after opening: the show guard only exists for focus bounces no click explains. An app
-/// that brought itself forward with no click (a Teams call, a system alert) or a keyboard switch
+/// the host tells whether a mouse button is down and whether a Command shortcut explains it. A
+/// click elsewhere closes it at once, even right after opening: the show guard only exists for
+/// focus bounces no click explains. A keyboard switch (Cmd+Tab, Cmd+Space) closes it too. An
+/// app that brought itself forward with no click and no Command (a Teams call, a system alert)
 /// leaves it open, and so does our own show/focus bounce: the host's global mouse-down monitor
 /// closes it on the next click outside, which macOS sends no second focus loss for.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn macos_verdict(button_down: bool) -> Verdict {
-    if button_down {
+pub(crate) fn macos_verdict(button_down: bool, keyboard_switch: bool) -> Verdict {
+    if button_down || keyboard_switch {
         Verdict::Hide
     } else {
         Verdict::Keep("no click: another app activated itself, or our own show/focus")
+    }
+}
+
+/// How long after Command comes up a focus loss still counts as a keyboard switch. The app
+/// switcher activates the chosen app when Command is released, and nothing says whether our
+/// process sees that release before or after it loses focus.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) const COMMAND_RELEASE_GRACE: Duration = Duration::from_millis(500);
+
+/// Command presses the macOS popover saw while it was open, fed by a local `flagsChanged`
+/// monitor. A local monitor only sees events dispatched to this process, so it needs no
+/// Accessibility or Input Monitoring permission; it never sees Cmd+Tab itself, only the
+/// Command press that precedes it while the popover is key.
+///
+/// Only a press that *starts* while the popover is open arms it. Command already down when the
+/// latch is seeded (a Cmd-based global shortcut that opened the popover) does not, or the focus
+/// bounce of our own show would close what the shortcut just opened.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommandLatch {
+    /// Command is down, as last reported.
+    held: bool,
+    /// The current press began while the popover was open.
+    pressed: bool,
+    /// When that press ended.
+    released: Option<Instant>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl CommandLatch {
+    /// A latch for a popover that just opened or regained focus, with Command `held` or not.
+    pub(crate) fn new(held: bool) -> Self {
+        Self {
+            held,
+            pressed: false,
+            released: None,
+        }
+    }
+
+    /// Catches up after events this process could not see (another app held focus): if Command
+    /// is not where the latch last saw it, start over from `held`. A press the latch already
+    /// tracks, and the keyboard agrees with, survives our own focus bounce.
+    pub(crate) fn resync(&mut self, held: bool) {
+        if self.held != held {
+            *self = Self::new(held);
+        }
+    }
+
+    /// Records the Command state carried by a `flagsChanged` event.
+    pub(crate) fn observe(&mut self, held: bool, now: Instant) {
+        if held && !self.held {
+            self.pressed = true;
+            self.released = None;
+        } else if !held && self.held && self.pressed {
+            self.pressed = false;
+            self.released = Some(now);
+        }
+        self.held = held;
+    }
+
+    /// Whether a focus loss at `now` belongs to a Command shortcut: the press is still held, or
+    /// ended within [`COMMAND_RELEASE_GRACE`].
+    pub(crate) fn keyboard_switch(&self, now: Instant) -> bool {
+        self.pressed
+            || self
+                .released
+                .is_some_and(|at| now.saturating_duration_since(at) <= COMMAND_RELEASE_GRACE)
     }
 }
 
@@ -138,8 +208,70 @@ mod tests {
     #[test]
     fn macos_closes_on_a_click_but_not_when_an_app_activates_itself() {
         // A click outside closes it however soon after opening; no guard delays it.
-        assert_eq!(macos_verdict(true), Verdict::Hide);
-        assert!(matches!(macos_verdict(false), Verdict::Keep(_)));
+        assert_eq!(macos_verdict(true, false), Verdict::Hide);
+        assert!(matches!(macos_verdict(false, false), Verdict::Keep(_)));
+    }
+
+    #[test]
+    fn macos_closes_on_a_keyboard_switch() {
+        // #759: Cmd+Tab with the popover open left it floating over the other app.
+        assert_eq!(macos_verdict(false, true), Verdict::Hide);
+    }
+
+    #[test]
+    fn a_command_press_while_open_is_a_keyboard_switch_until_the_grace_ends() {
+        let t0 = Instant::now();
+        let mut latch = CommandLatch::new(false);
+        assert!(!latch.keyboard_switch(t0));
+        latch.observe(true, t0);
+        // The switcher is up and Command is still down.
+        assert!(latch.keyboard_switch(t0 + Duration::from_secs(3)));
+        let up = t0 + Duration::from_secs(3);
+        latch.observe(false, up);
+        // The release may reach us before the focus loss does.
+        assert!(latch.keyboard_switch(up + COMMAND_RELEASE_GRACE));
+        assert!(!latch.keyboard_switch(up + COMMAND_RELEASE_GRACE + Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn command_held_when_the_popover_opened_does_not_arm_the_latch() {
+        // A Cmd-based global shortcut opened it: its own focus bounce must not close it, nor
+        // the shortcut's release, nor another modifier changing while Command stays down.
+        let t0 = Instant::now();
+        let mut latch = CommandLatch::new(true);
+        assert!(!latch.keyboard_switch(t0));
+        latch.observe(true, t0);
+        assert!(!latch.keyboard_switch(t0));
+        latch.observe(false, t0);
+        assert!(!latch.keyboard_switch(t0));
+        // A fresh press after that one is a keyboard switch again.
+        latch.observe(true, t0);
+        assert!(latch.keyboard_switch(t0));
+    }
+
+    #[test]
+    fn resync_keeps_a_tracked_press_but_drops_a_missed_one() {
+        let t0 = Instant::now();
+        let mut latch = CommandLatch::new(false);
+        latch.observe(true, t0);
+        latch.resync(true);
+        assert!(latch.keyboard_switch(t0));
+        // Command came up while another app had focus: that press is over.
+        latch.resync(false);
+        assert!(!latch.keyboard_switch(t0));
+        // Command went down while another app had focus: not a press the popover saw.
+        latch.resync(true);
+        assert!(!latch.keyboard_switch(t0));
+    }
+
+    #[test]
+    fn a_new_press_clears_an_old_release() {
+        let t0 = Instant::now();
+        let mut latch = CommandLatch::new(false);
+        latch.observe(true, t0);
+        latch.observe(false, t0);
+        latch.observe(true, t0 + Duration::from_secs(5));
+        assert!(latch.keyboard_switch(t0 + Duration::from_secs(60)));
     }
 
     #[test]

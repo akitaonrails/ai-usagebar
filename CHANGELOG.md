@@ -65,6 +65,9 @@
 
 - On macOS, Esc in the tray popover no longer plays the system alert sound
   when it goes back or closes the popover.
+- On macOS, switching apps from the keyboard (Cmd+Tab, Cmd+Space) closes the
+  tray popover again. An app that brings itself forward with no click or
+  Command, such as a Teams call or a system alert, still leaves it open (#759).
 
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or

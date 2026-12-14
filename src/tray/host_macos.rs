@@ -1,10 +1,12 @@
 //! NSStatusItem + WKWebView popover. macOS-only.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -16,8 +18,8 @@ use objc2::{AnyThread, Message};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSButton, NSColor,
-    NSCompositingOperation, NSEvent, NSEventMask, NSFont, NSFontAttributeName,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSGlassEffectView,
+    NSCompositingOperation, NSEvent, NSEventMask, NSEventModifierFlags, NSFont,
+    NSFontAttributeName, NSFontWeightSemibold, NSForegroundColorAttributeName, NSGlassEffectView,
     NSGlassEffectViewStyle, NSImage, NSImageScaling, NSPasteboard, NSPasteboardTypePNG,
     NSPasteboardTypeString, NSScreen, NSStringDrawing, NSView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
@@ -181,6 +183,11 @@ struct TrayState {
     popover_open: bool,
     /// The global mouse-down monitor, installed while the popover is open.
     outside_clicks: Option<Retained<AnyObject>>,
+    /// The local `flagsChanged` monitor, installed while the popover is open (#759).
+    command_keys: Option<Retained<AnyObject>>,
+    /// Command presses that monitor saw, shared with its block: a focus loss while one is
+    /// held, or just after, is a keyboard switch and closes the popover.
+    command_latch: Rc<Cell<super::blur::CommandLatch>>,
     /// The last hide caused by a mouse press, and when, in Cocoa points: the status item's
     /// mouse-up that follows a press on it then closes the popover instead of reopening it.
     last_press_hide: Option<(Instant, super::blur::PressHide)>,
@@ -314,6 +321,8 @@ fn run_loop() -> Result<(), String> {
         js_ready: false,
         popover_open: false,
         outside_clicks: None,
+        command_keys: None,
+        command_latch: Rc::new(Cell::new(super::blur::CommandLatch::new(false))),
         last_press_hide: None,
         last_anchor: None,
         popover_height: WINDOW_HEIGHT,
@@ -369,11 +378,30 @@ fn run_loop() -> Result<(), String> {
                 event: WindowEvent::Focused(false),
                 ..
             } => {
-                if state.popover_open
-                    && super::blur::macos_verdict(mouse_button_down()) == super::blur::Verdict::Hide
-                {
-                    // A Hide verdict means a button is down.
-                    hide_popover_for_press(&mut state);
+                if state.popover_open {
+                    let button_down = mouse_button_down();
+                    let keyboard_switch = state.command_latch.get().keyboard_switch(Instant::now());
+                    if super::blur::macos_verdict(button_down, keyboard_switch)
+                        == super::blur::Verdict::Hide
+                    {
+                        if button_down {
+                            hide_popover_for_press(&mut state);
+                        } else {
+                            hide_popover(&mut state);
+                        }
+                    }
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Focused(true),
+                ..
+            } => {
+                // While another app held focus the monitor missed its key events, so catch up
+                // with what the keyboard holds now.
+                if state.popover_open {
+                    let mut latch = state.command_latch.get();
+                    latch.resync(command_down());
+                    state.command_latch.set(latch);
                 }
             }
             Event::WindowEvent {
@@ -1511,6 +1539,7 @@ fn show_popover(state: &mut TrayState) {
     state.window.set_visible(true);
     state.popover_open = true;
     watch_outside_clicks(state);
+    watch_command_key(state);
     if let Some(webview) = state.webview.as_ref() {
         let _ = webview.evaluate_script(&format!(
             "window.__AIUB_LOCKCLICKS__ && window.__AIUB_LOCKCLICKS__({CLICK_LOCK_MS})"
@@ -1531,6 +1560,7 @@ fn hide_popover(state: &mut TrayState) {
     state.window.set_visible(false);
     state.popover_open = false;
     stop_watching_outside_clicks(state);
+    stop_watching_command_key(state);
     // Closing lands the next open on the dashboard, so a screen choice still
     // waiting for `ready` is dropped too.
     state.pending_menu_action = None;
@@ -1577,6 +1607,50 @@ fn stop_watching_outside_clicks(state: &mut TrayState) {
 
 fn mouse_button_down() -> bool {
     NSEvent::pressedMouseButtons() != 0
+}
+
+/// Close on a keyboard switch (#759). Cmd+Tab and Cmd+Space take focus with no button down, the
+/// same way a Teams call or a system alert does; what tells them apart is the Command press
+/// that reaches the popover first. A local monitor sees only events dispatched to this process,
+/// so unlike a global key monitor it needs no Accessibility permission. The latch is seeded
+/// with the current state, so a Cmd-based shortcut that opened the popover does not arm it.
+fn watch_command_key(state: &mut TrayState) {
+    state
+        .command_latch
+        .set(super::blur::CommandLatch::new(command_down()));
+    if state.command_keys.is_some() {
+        return;
+    }
+    let latch = Rc::clone(&state.command_latch);
+    let block = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit hands the monitor a valid event for the duration of the call.
+        let flags = unsafe { event.as_ref() }.modifierFlags();
+        let mut current = latch.get();
+        current.observe(
+            flags.contains(NSEventModifierFlags::Command),
+            Instant::now(),
+        );
+        latch.set(current);
+        // Pass the event on unchanged; the monitor only watches.
+        event.as_ptr()
+    });
+    // SAFETY: the block returns the event it was given, which is what a local monitor that
+    // does not consume events must return.
+    state.command_keys = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::FlagsChanged, &block)
+    };
+}
+
+fn stop_watching_command_key(state: &mut TrayState) {
+    if let Some(monitor) = state.command_keys.take() {
+        // SAFETY: `monitor` is the object `addLocalMonitorForEventsMatchingMask:handler:`
+        // returned, which is exactly what `removeMonitor:` takes.
+        unsafe { NSEvent::removeMonitor(&monitor) };
+    }
+}
+
+fn command_down() -> bool {
+    NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command)
 }
 
 fn toggle_popover_from_keyboard(state: &mut TrayState) {
