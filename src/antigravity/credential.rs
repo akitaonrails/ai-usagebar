@@ -1,21 +1,28 @@
 //! Antigravity's saved Google session, read from the OS keyring or CLI file.
 //!
 //! Antigravity normally stores the OAuth token it obtained at sign-in through
-//! Go's `go-keyring`, under service `gemini` and account `antigravity`. On
-//! Windows that is a generic credential named `gemini:antigravity` in the
+//! Go's `go-keyring`, under service `gemini`. `agy` 1.5.30 and later use the
+//! account `antigravity-unified`; earlier versions used `antigravity`. On
+//! Windows that is a generic credential named `gemini:<account>` in the
 //! Credential Manager, on macOS a generic password in the login Keychain, and
-//! on Linux a Secret Service item. The `agy` CLI can instead use the
-//! JSON file `~/.gemini/antigravity-cli/antigravity-oauth-token`. Both shapes
-//! are accepted; the keyring is tried first.
+//! on Linux a Secret Service item. The `agy` CLI can instead use a JSON file in
+//! `~/.gemini/antigravity-cli/`: `antigravity-oauth-token-unified` from 1.5.30,
+//! `antigravity-oauth-token` before. Both shapes are accepted, and within one
+//! generation the keyring is tried first.
+//!
+//! An upgrade without a sign-out can leave both generations saved. When both
+//! name the same Google account the newer one is used. When they name
+//! different accounts, or either cannot be parsed or names none, [`read`]
+//! refuses rather than attribute one account's quota to the other (#763).
 //!
 //! This module only *reads* the blob and pulls out the tokens; the network
 //! side (refresh, quota) lives in `cloud.rs`. The keyring and CLI file are
 //! never written.
 //!
 //! [`read`] is deliberately forgiving: any keyring hiccup — no backend, a
-//! locked store, a denied ACL — falls through to the CLI file. If neither
-//! source is available, the caller gets `Ok(None)` and can produce its own
-//! "no session" message.
+//! locked store, a denied ACL — falls through to the CLI file. If no source
+//! is available, the caller gets `Ok(None)` and can produce its own
+//! "no session" message. Its one error is the two-sign-in refusal above.
 
 use std::path::Path;
 
@@ -26,8 +33,20 @@ use crate::error::{AppError, Result};
 
 /// `go-keyring` service name Antigravity registers its session under.
 pub const KEYRING_SERVICE: &str = "gemini";
-/// `go-keyring` account (user) name paired with [`KEYRING_SERVICE`].
-pub const KEYRING_ACCOUNT: &str = "antigravity";
+/// `go-keyring` account `agy` 1.5.30 and later save the session under (#763).
+pub const UNIFIED_KEYRING_ACCOUNT: &str = "antigravity-unified";
+/// `go-keyring` account earlier Antigravity versions saved the session under.
+pub const LEGACY_KEYRING_ACCOUNT: &str = "antigravity";
+/// Compatibility name for the legacy account paired with [`KEYRING_SERVICE`].
+pub const KEYRING_ACCOUNT: &str = LEGACY_KEYRING_ACCOUNT;
+/// CLI token file in `~/.gemini/antigravity-cli/` paired with
+/// [`UNIFIED_KEYRING_ACCOUNT`].
+const UNIFIED_CLI_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
+/// CLI token file paired with [`LEGACY_KEYRING_ACCOUNT`].
+const LEGACY_CLI_TOKEN_FILE: &str = "antigravity-oauth-token";
+/// Both generations are saved and cannot be confirmed as one account. Fixed
+/// text: it reaches the tooltip, so it names no account, path or secret.
+const AMBIGUOUS_SAVED_SESSION: &str = "Antigravity has two saved sign-ins (legacy and unified) that are not known to be the same account; sign out of agy and sign in again so only one remains";
 /// Prefix `go-keyring` adds when it had to base64-wrap the value.
 pub const GO_KEYRING_PREFIX: &str = "go-keyring-base64:";
 
@@ -169,19 +188,47 @@ fn epoch_to_datetime(epoch: f64) -> Option<DateTime<Utc>> {
 }
 
 /// The raw blob from the OS keyring or Antigravity CLI token file, or `None`
-/// when no saved session is available. Never errors on a backend failure — see
-/// the module docs.
+/// when no saved session is available. Never errors on a backend failure; the
+/// only error is two saved generations that cannot be confirmed as the same
+/// account — see the module docs.
 pub fn read() -> Result<Option<String>> {
-    let cli_path = crate::cache::home_dir().ok().map(|home| {
-        home.join(".gemini")
-            .join("antigravity-cli")
-            .join("antigravity-oauth-token")
-    });
-    Ok(read_saved_session(read_platform(), cli_path.as_deref()))
+    let cli_dir = crate::cache::home_dir()
+        .ok()
+        .map(|home| home.join(".gemini").join("antigravity-cli"));
+    read_saved_session(read_platform, cli_dir.as_deref())
 }
 
-fn read_saved_session(keyring: Option<String>, cli_path: Option<&Path>) -> Option<String> {
-    keyring.or_else(|| cli_path.and_then(read_cli_token_file))
+/// One blob per generation — its keyring item, else its CLI file in
+/// `cli_dir` — then [`select_saved_session`]. `keyring` looks up one
+/// account; it is the seam tests replace.
+fn read_saved_session(
+    mut keyring: impl FnMut(&str) -> Option<String>,
+    cli_dir: Option<&Path>,
+) -> Result<Option<String>> {
+    let mut generation = |account: &str, file: &str| -> Option<String> {
+        keyring(account).or_else(|| cli_dir.and_then(|dir| read_cli_token_file(&dir.join(file))))
+    };
+    let unified = generation(UNIFIED_KEYRING_ACCOUNT, UNIFIED_CLI_TOKEN_FILE);
+    let legacy = generation(LEGACY_KEYRING_ACCOUNT, LEGACY_CLI_TOKEN_FILE);
+    select_saved_session(unified, legacy)
+}
+
+/// The saved session to use, given at most one blob per generation. A lone
+/// generation is used as is. If both are present, use the unified one only
+/// when both parse and name the same account. Failure to parse only tells us
+/// what this reader understands, not which sign-in `agy` can use (#763).
+fn select_saved_session(unified: Option<String>, legacy: Option<String>) -> Result<Option<String>> {
+    match (unified, legacy) {
+        (None, None) => Ok(None),
+        (Some(only), None) | (None, Some(only)) => Ok(Some(only)),
+        (Some(unified), Some(legacy)) => {
+            let account = |raw: &str| parse_keyring_blob(raw).ok()?.account_hash;
+            match (account(&unified), account(&legacy)) {
+                (Some(new), Some(old)) if new == old => Ok(Some(unified)),
+                _ => Err(AppError::Credentials(AMBIGUOUS_SAVED_SESSION.into())),
+            }
+        }
+    }
 }
 
 /// Read the read-only OAuth file used by the Antigravity CLI when it cannot
@@ -239,16 +286,23 @@ fn decode_blob_bytes(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// The NUL-terminated UTF-16 Credential Manager target `CredReadW` looks up
+/// for one keyring account. Pure, so it is tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_credential_target(account: &str) -> Vec<u16> {
+    format!("{KEYRING_SERVICE}:{account}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
 #[cfg(windows)]
-fn read_platform() -> Option<String> {
+fn read_platform(account: &str) -> Option<String> {
     use windows_sys::Win32::Security::Credentials::{
         CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
     };
 
-    let target: Vec<u16> = format!("{KEYRING_SERVICE}:{KEYRING_ACCOUNT}")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let target = windows_credential_target(account);
     let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: `target` is a NUL-terminated UTF-16 string that outlives the
     // call; `credential` is a local out-slot the API fills on success.
@@ -277,8 +331,8 @@ fn read_platform() -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-fn read_platform() -> Option<String> {
-    let out = keyring_lookup_command().output().ok()?;
+fn read_platform(account: &str) -> Option<String> {
+    let out = keyring_lookup_command(account).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -288,7 +342,7 @@ fn read_platform() -> Option<String> {
 /// `security find-generic-password -s <service> -a <account> -w`, read-only;
 /// the secret arrives on stdout, never in argv.
 #[cfg(target_os = "macos")]
-fn keyring_lookup_command() -> std::process::Command {
+fn keyring_lookup_command(account: &str) -> std::process::Command {
     let mut command = std::process::Command::new("/usr/bin/security");
     command
         .args([
@@ -296,7 +350,7 @@ fn keyring_lookup_command() -> std::process::Command {
             "-s",
             KEYRING_SERVICE,
             "-a",
-            KEYRING_ACCOUNT,
+            account,
             "-w",
         ])
         .stdin(std::process::Stdio::null())
@@ -309,10 +363,10 @@ fn keyring_lookup_command() -> std::process::Command {
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn read_platform() -> Option<String> {
+fn read_platform(account: &str) -> Option<String> {
     secret_tool_value(
-        || keyring_lookup_command().output().ok(),
-        || keyring_search_command().output().ok(),
+        || keyring_lookup_command(account).output().ok(),
+        || keyring_search_command(account).output().ok(),
     )
 }
 
@@ -345,29 +399,23 @@ fn secret_tool_value(
 /// `secret-tool lookup service <service> username <account>`, read-only; the
 /// secret arrives on stdout, never in argv.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn keyring_lookup_command() -> std::process::Command {
-    secret_tool_command("lookup")
+fn keyring_lookup_command(account: &str) -> std::process::Command {
+    secret_tool_command("lookup", account)
 }
 
 /// `secret-tool search service <service> username <account>`, read-only. It
 /// reports the first matching item as `key = value` lines, the secret among
 /// them, on stdout. Without `--unlock` a locked item prints no `secret` line.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn keyring_search_command() -> std::process::Command {
-    secret_tool_command("search")
+fn keyring_search_command(account: &str) -> std::process::Command {
+    secret_tool_command("search", account)
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn secret_tool_command(action: &str) -> std::process::Command {
+fn secret_tool_command(action: &str, account: &str) -> std::process::Command {
     let mut command = std::process::Command::new("secret-tool");
     command
-        .args([
-            action,
-            "service",
-            KEYRING_SERVICE,
-            "username",
-            KEYRING_ACCOUNT,
-        ])
+        .args([action, "service", KEYRING_SERVICE, "username", account])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     // A credential lookup must not inherit this process's provider keys.
@@ -397,6 +445,41 @@ mod tests {
             "{GO_KEYRING_PREFIX}{}",
             base64::engine::general_purpose::STANDARD.encode(json)
         )
+    }
+
+    // The names `agy` writes, spelled out instead of reusing the reader's
+    // constants, so a typo in a constant fails here instead of passing
+    // against itself (#763).
+    const UNIFIED_FILE_ON_DISK: &str = "antigravity-oauth-token-unified";
+    const LEGACY_FILE_ON_DISK: &str = "antigravity-oauth-token";
+    const UNIFIED_ACCOUNT_IN_KEYRING: &str = "antigravity-unified";
+    const LEGACY_ACCOUNT_IN_KEYRING: &str = "antigravity";
+
+    /// A blob in the shape `agy` saves, distinguishable by its refresh token.
+    fn session_blob(email: Option<&str>, refresh_token: &str) -> String {
+        let mut root = serde_json::json!({
+            "auth_method": "oauth",
+            "token": {
+                "access_token": format!("at-{refresh_token}"),
+                "token_type": "Bearer",
+                "refresh_token": refresh_token,
+                "expiry": "2030-01-02T03:04:05Z",
+            },
+        });
+        if let Some(email) = email {
+            root["id_token_email"] = serde_json::Value::from(email);
+        }
+        root.to_string()
+    }
+
+    /// A fake keyring holding exactly these `(account, blob)` items.
+    fn keyring_holding(items: Vec<(&'static str, String)>) -> impl FnMut(&str) -> Option<String> {
+        move |account: &str| {
+            items
+                .iter()
+                .find(|(saved, _)| *saved == account)
+                .map(|(_, blob)| blob.clone())
+        }
     }
 
     #[test]
@@ -610,36 +693,254 @@ mod tests {
     #[test]
     fn cli_oauth_token_file_is_read_from_the_nested_token_shape() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir
-            .path()
-            .join(".gemini")
-            .join("antigravity-cli")
-            .join("antigravity-oauth-token");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
-            &path,
+            dir.path().join(LEGACY_FILE_ON_DISK),
             r#"{"token":{"access_token":"file-at","refresh_token":"file-rt","expiry":"2030-01-02T03:04:05Z"}}"#,
         )
         .unwrap();
 
-        let raw = read_saved_session(None, Some(&path)).expect("CLI OAuth file should be readable");
+        let raw = read_saved_session(keyring_holding(vec![]), Some(dir.path()))
+            .unwrap()
+            .expect("CLI OAuth file should be readable");
         let token = parse_keyring_blob(&raw).unwrap();
         assert_eq!(token.access_token, "file-at");
         assert_eq!(token.refresh_token.as_deref(), Some("file-rt"));
+    }
 
+    /// agy 1.5.30 saves under new names and its /logout deletes the old ones
+    /// (#763), so a session under the new names alone must be found.
+    #[test]
+    fn a_session_saved_only_under_the_unified_names_is_read() {
+        let unified = session_blob(Some("someone@example.com"), "unified-rt");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(UNIFIED_FILE_ON_DISK), &unified).unwrap();
         assert_eq!(
-            read_saved_session(Some("keyring".into()), Some(&path)).as_deref(),
-            Some("keyring")
+            read_saved_session(keyring_holding(vec![]), Some(dir.path())).unwrap(),
+            Some(unified.clone()),
+            "the unified CLI file"
+        );
+
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(
+            read_saved_session(
+                keyring_holding(vec![(UNIFIED_ACCOUNT_IN_KEYRING, unified.clone())]),
+                Some(empty.path())
+            )
+            .unwrap(),
+            Some(unified.clone()),
+            "the unified keyring item"
+        );
+
+        let keyring_copy = session_blob(Some("someone@example.com"), "unified-keyring-rt");
+        assert_eq!(
+            read_saved_session(
+                keyring_holding(vec![(UNIFIED_ACCOUNT_IN_KEYRING, keyring_copy.clone())]),
+                Some(dir.path())
+            )
+            .unwrap(),
+            Some(keyring_copy),
+            "within a generation the keyring wins over the file, as before"
         );
     }
 
-    /// Touches the real Credential Manager; asserts only that the read does
-    /// not error, and never inspects or prints the value.
+    #[test]
+    fn a_session_saved_only_under_the_legacy_names_is_still_read() {
+        let legacy = session_blob(Some("someone@example.com"), "legacy-rt");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(LEGACY_FILE_ON_DISK), &legacy).unwrap();
+        assert_eq!(
+            read_saved_session(keyring_holding(vec![]), Some(dir.path())).unwrap(),
+            Some(legacy.clone()),
+            "the legacy CLI file"
+        );
+        assert_eq!(
+            read_saved_session(
+                keyring_holding(vec![(LEGACY_ACCOUNT_IN_KEYRING, legacy.clone())]),
+                None
+            )
+            .unwrap(),
+            Some(legacy),
+            "with no home directory the keyring alone answers"
+        );
+        assert_eq!(
+            read_saved_session(keyring_holding(vec![]), None).unwrap(),
+            None
+        );
+    }
+
+    /// An upgrade without a sign-out leaves the legacy session behind. When
+    /// both name the same account the unified one is current, whichever store
+    /// holds either.
+    #[test]
+    fn both_sessions_for_the_same_account_resolve_to_the_unified_one() {
+        let unified = session_blob(Some("someone@example.com"), "unified-rt");
+        let legacy = session_blob(Some(" Someone@Example.COM "), "legacy-rt");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(UNIFIED_FILE_ON_DISK), &unified).unwrap();
+        let read = || {
+            read_saved_session(
+                keyring_holding(vec![(LEGACY_ACCOUNT_IN_KEYRING, legacy.clone())]),
+                Some(dir.path()),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            read(),
+            Some(unified.clone()),
+            "a legacy keyring item must not shadow the unified file"
+        );
+        assert_eq!(
+            read(),
+            read(),
+            "the choice is deterministic, so fetch.rs's before/after check holds"
+        );
+    }
+
+    /// Which session agy runs as is unknown when the two name different
+    /// accounts; attributing either one's quota could be wrong (#763).
+    #[test]
+    fn both_sessions_for_different_accounts_are_refused() {
+        let unified = session_blob(Some("first@example.com"), "unified-rt");
+        let legacy = session_blob(Some("second@example.com"), "legacy-rt");
+        let error = read_saved_session(
+            keyring_holding(vec![
+                (UNIFIED_ACCOUNT_IN_KEYRING, unified),
+                (LEGACY_ACCOUNT_IN_KEYRING, legacy),
+            ]),
+            None,
+        )
+        .unwrap_err();
+        let AppError::Credentials(message) = &error else {
+            panic!("expected a credentials error, got {error:?}");
+        };
+        assert_eq!(message, AMBIGUOUS_SAVED_SESSION);
+        let shown = error.to_string();
+        for secret in [
+            "first@example.com",
+            "second@example.com",
+            "unified-rt",
+            "legacy-rt",
+        ] {
+            assert!(!shown.contains(secret), "{secret} leaked into {shown}");
+        }
+    }
+
+    /// Without an identity on both sides there is nothing to compare, so the
+    /// pair is refused the same way.
+    #[test]
+    fn both_sessions_without_a_comparable_identity_are_refused() {
+        let with_identity = session_blob(Some("someone@example.com"), "with-rt");
+        let without_identity = session_blob(None, "without-rt");
+        let without_identity_too = session_blob(None, "without-too-rt");
+        for (unified, legacy) in [
+            (with_identity.clone(), without_identity.clone()),
+            (without_identity.clone(), with_identity.clone()),
+            (without_identity.clone(), without_identity_too.clone()),
+        ] {
+            let error = read_saved_session(
+                keyring_holding(vec![
+                    (UNIFIED_ACCOUNT_IN_KEYRING, unified),
+                    (LEGACY_ACCOUNT_IN_KEYRING, legacy),
+                ]),
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(&error, AppError::Credentials(message) if message == AMBIGUOUS_SAVED_SESSION),
+                "{error:?}"
+            );
+        }
+    }
+
+    /// Our parser's failure cannot identify the sign-in the CLI will use.
+    /// A refresh-only session, for example, cannot identify a comparable
+    /// account via our parser even when it contains a saved email.
+    #[test]
+    fn two_saved_sessions_are_ambiguous_when_either_cannot_be_parsed() {
+        let usable = session_blob(Some("someone@example.com"), "usable-rt");
+        let no_access_token =
+            r#"{"id_token_email":"other@example.com","token":{"refresh_token":"refresh-only"}}"#;
+        for (unified, legacy) in [
+            (usable.as_str(), "not a session"),
+            ("not a session", usable.as_str()),
+            (usable.as_str(), no_access_token),
+            (no_access_token, usable.as_str()),
+            ("not a session", no_access_token),
+        ] {
+            let error = read_saved_session(
+                keyring_holding(vec![
+                    (UNIFIED_ACCOUNT_IN_KEYRING, unified.to_string()),
+                    (LEGACY_ACCOUNT_IN_KEYRING, legacy.to_string()),
+                ]),
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, AppError::Credentials(message) if message == AMBIGUOUS_SAVED_SESSION)
+            );
+        }
+    }
+
+    /// A lone blob is returned as found, even when it does not parse, so the
+    /// caller reports its parse error instead of "no session".
+    #[test]
+    fn a_lone_corrupt_session_is_kept_for_its_parse_error() {
+        for corrupt in [
+            "not a session",
+            r#"{"id_token_email":"someone@example.com","token":{"refresh_token":"rt"}}"#,
+        ] {
+            for account in [UNIFIED_ACCOUNT_IN_KEYRING, LEGACY_ACCOUNT_IN_KEYRING] {
+                assert_eq!(
+                    read_saved_session(keyring_holding(vec![(account, corrupt.to_string())]), None)
+                        .unwrap()
+                        .as_deref(),
+                    Some(corrupt),
+                    "{account}"
+                );
+            }
+        }
+    }
+
+    /// Documents the two 1.5.30 shapes seen so far (the reporter's, with
+    /// `writer_id`, and one without it). This passes on `main` too, since the
+    /// parser ignores unknown keys; it is not the regression guard for #763.
+    #[test]
+    fn a_unified_blob_parses_like_the_legacy_one() {
+        let legacy = r#"{"auth_method":"oauth","id_token_email":"someone@example.com","token":{"access_token":"at","token_type":"Bearer","refresh_token":"rt","expiry":"2030-01-02T03:04:05Z"}}"#;
+        let expected = parse_keyring_blob(legacy).unwrap();
+        for unified in [
+            r#"{"auth_method":"oauth","id_token_email":"someone@example.com","token":{"access_token":"at","token_type":"Bearer","refresh_token":"rt","expiry":"2030-01-02T03:04:05Z"},"unified":true}"#,
+            r#"{"auth_method":"oauth","id_token_email":"someone@example.com","token":{"access_token":"at","token_type":"Bearer","refresh_token":"rt","expiry":"2030-01-02T03:04:05Z"},"unified":true,"writer_id":"writer-1"}"#,
+        ] {
+            assert_eq!(parse_keyring_blob(unified).unwrap(), expected);
+            assert_eq!(parse_keyring_blob(&encode(unified)).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn windows_credential_targets_are_the_literal_nul_terminated_names() {
+        for (account, expected) in [
+            ("antigravity-unified", "gemini:antigravity-unified"),
+            ("antigravity", "gemini:antigravity"),
+        ] {
+            let mut units: Vec<u16> = expected.encode_utf16().collect();
+            units.push(0);
+            assert_eq!(windows_credential_target(account), units);
+        }
+    }
+
+    /// Touches the real Credential Manager; asserts only that the read is
+    /// either fine or the fixed ambiguity error (two sign-ins for different
+    /// accounts), and never inspects or prints the value.
     #[cfg(windows)]
     #[test]
     #[ignore = "reads the real Windows credential store"]
-    fn reading_the_real_windows_credential_never_errors() {
-        assert!(read().is_ok());
+    fn reading_the_real_windows_credential_never_errors_except_when_ambiguous() {
+        match read() {
+            Ok(_) => {}
+            Err(AppError::Credentials(message)) => assert_eq!(message, AMBIGUOUS_SAVED_SESSION),
+            Err(_) => panic!("unexpected error kind reading the Windows credential"),
+        }
     }
 
     /// The keyring lookup is a spawn on the user's PATH (Linux) or an Apple
@@ -648,7 +949,10 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn keyring_lookup_scrubs_vendor_secret_env_vars() {
-        let command = keyring_lookup_command();
+        // Snapshot first: a parallel test may register a name between the two
+        // reads of the global registry, which would fail the assertion below.
+        let expected_removed = crate::vendor::vendor_secret_env_vars_to_remove(&[]);
+        let command = keyring_lookup_command(UNIFIED_KEYRING_ACCOUNT);
         let expected = if cfg!(target_os = "macos") {
             "/usr/bin/security"
         } else {
@@ -660,7 +964,7 @@ mod tests {
             .filter(|(_, value)| value.is_none())
             .map(|(key, _)| key.to_string_lossy().into_owned())
             .collect();
-        for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
+        for var in expected_removed {
             assert!(
                 removed.iter().any(|key| key == var),
                 "expected {var} to be scrubbed from the keyring lookup"
@@ -668,29 +972,49 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn keyring_lookup_asks_for_the_requested_account() {
+        for account in [UNIFIED_ACCOUNT_IN_KEYRING, LEGACY_ACCOUNT_IN_KEYRING] {
+            let command = keyring_lookup_command(account);
+            let args: Vec<_> = command.get_args().collect();
+            let expected: Vec<&str> = if cfg!(target_os = "macos") {
+                vec![
+                    "find-generic-password",
+                    "-s",
+                    KEYRING_SERVICE,
+                    "-a",
+                    account,
+                    "-w",
+                ]
+            } else {
+                vec!["lookup", "service", KEYRING_SERVICE, "username", account]
+            };
+            assert_eq!(args, expected);
+        }
+    }
+
     #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn keyring_search_queries_the_same_item_and_scrubs_env() {
-        let command = keyring_search_command();
-        assert_eq!(command.get_program(), "secret-tool");
-        let args: Vec<_> = command.get_args().collect();
-        assert_eq!(
-            args,
-            [
-                "search",
-                "service",
-                KEYRING_SERVICE,
-                "username",
-                KEYRING_ACCOUNT
-            ]
-        );
-        let removed: Vec<String> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect();
-        for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
-            assert!(removed.iter().any(|key| key == var));
+        for account in [UNIFIED_ACCOUNT_IN_KEYRING, LEGACY_ACCOUNT_IN_KEYRING] {
+            // Snapshot first, as in the lookup test above.
+            let expected_removed = crate::vendor::vendor_secret_env_vars_to_remove(&[]);
+            let command = keyring_search_command(account);
+            assert_eq!(command.get_program(), "secret-tool");
+            let args: Vec<_> = command.get_args().collect();
+            assert_eq!(
+                args,
+                ["search", "service", KEYRING_SERVICE, "username", account]
+            );
+            let removed: Vec<String> = command
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .collect();
+            for var in expected_removed {
+                assert!(removed.iter().any(|key| key == var));
+            }
         }
     }
 

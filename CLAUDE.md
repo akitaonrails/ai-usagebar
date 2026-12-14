@@ -295,7 +295,19 @@ vendor's response shape drifts:
   token (a genuinely signed-out server keeps its own diagnosis), `fetch.rs`
   falls back to the Google
   OAuth session Antigravity saved in the OS keyring or the CLI file
-  `~/.gemini/antigravity-cli/antigravity-oauth-token` (`credential.rs`:
+  `~/.gemini/antigravity-cli/antigravity-oauth-token` (`credential.rs`;
+  `agy` 1.5.30+ uses the `-unified` keyring account and file, #763. The
+  keyring service is `gemini`, with account `antigravity-unified` checked
+  first, then `antigravity`. Within each generation the CLI file is tried only
+  when the keyring lookup yields no blob, so a keyring blob that later fails
+  to parse still shadows that generation's file. With two blobs, `read`
+  uses the unified one only when both parse and name the same account.
+  Otherwise it returns a fixed `Credentials` error. A lone blob is used
+  as is, so a lone corrupt one yields its original parse error. With no
+  blobs the caller takes the missing-session path. The ambiguity error blocks a new
+  fallback fetch, whether through `agy` or the Cloud Code request; an
+  eligible fresh cached reading can still be served first, and an eligible
+  older reading can remain visible as stale. Storage:
   Credential Manager on Windows, `security` on macOS, `secret-tool` on
   Linux; read-only) to bind the fallback reading to the correct sign-in.
   It asks `agy` itself when `agy` is installed:
@@ -317,7 +329,7 @@ vendor's response shape drifts:
   `Absent`, mockito `Endpoints`, `local_bases: Some(vec![])`, and `agy` left at
   `AgyCommand::Off` or set to `AgyCommand::At` a script), not their
   production wrappers. The two tests that touch the real keyring
-  (`reading_the_real_windows_credential_never_errors`, `antigravity_remote_live`)
+  (`reading_the_real_windows_credential_never_errors_except_when_ambiguous`, `antigravity_remote_live`)
   are `#[ignore]`d.
 - `src/kiro/` — Kiro CLI. Reads kiro-cli's own `data.sqlite3` (read-only) for
   the AWS SSO OIDC (`kirocli:odic:token`) or social (`kirocli:social:token`,

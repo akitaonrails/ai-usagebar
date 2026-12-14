@@ -71,6 +71,13 @@
   tray popover again. An app that brings itself forward with no click or
   Command, such as a Teams call or a system alert, still leaves it open (#759).
 
+- Antigravity reads the sign-in `agy` 1.5.30 saves under its new names (the
+  `antigravity-unified` keyring item, or
+  `~/.gemini/antigravity-cli/antigravity-oauth-token-unified`), so the `agy`
+  quota fallback works again after signing in with 1.5.30. The old names are
+  still read. If both sign-ins are found but cannot be confirmed as the same
+  account, Antigravity won't fetch new quota under an uncertain identity (#763).
+
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or
   login. The cooldown also holds for unreadable Claude, Codex and Devin
