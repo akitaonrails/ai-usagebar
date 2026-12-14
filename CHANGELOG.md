@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- Omarchy now filters and restores the exact account you selected when two
+  account labels differ only in capitalization.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
