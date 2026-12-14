@@ -166,28 +166,34 @@ pub fn decide(
     for row in &input.rows {
         let key = threshold_key(&input.entry_id, &row.window);
         let pct = row.percent as i32;
-        if pct >= threshold {
-            let armed = match state.entries.get(&key) {
-                None => true,
-                // A refill tick returns part of the same budget instead of
-                // opening a new window: only the hysteresis band re-arms it.
-                Some(_) if row.regen.is_some() => false,
-                Some(record) => reset_moved_later(row.reset_at, record.reset_at_snapshot),
-            };
-            if armed {
-                fired.push(threshold_notification(input, row, key.clone(), now));
-                state.entries.insert(
-                    key,
-                    KeyRecord {
-                        notified_at: now,
-                        reset_at_snapshot: row.reset_at,
-                    },
-                );
-            }
-        } else if pct < rearm_below {
+        if pct < rearm_below {
             // Drop below the hysteresis band: forget the crossing so the next
             // one can fire. Persisted by the caller like any other change.
             state.entries.remove(&key);
+            continue;
+        }
+        if let Some(record) = state.entries.get_mut(&key) {
+            // Partial refills only re-arm on a drop below the band.
+            if row.regen.is_some() {
+                continue;
+            }
+            if !reset_moved_later(row.reset_at, record.reset_at_snapshot) {
+                // Track small forward moves even inside the hysteresis band.
+                // Comparing every refresh to the first alert would eventually
+                // turn a continuously sliding reset into a new window.
+                record.reset_at_snapshot = record.reset_at_snapshot.max(row.reset_at);
+                continue;
+            }
+        }
+        if pct >= threshold {
+            fired.push(threshold_notification(input, row, key.clone(), now));
+            state.entries.insert(
+                key,
+                KeyRecord {
+                    notified_at: now,
+                    reset_at_snapshot: row.reset_at,
+                },
+            );
         }
     }
     for credit in &input.credits {
@@ -359,10 +365,9 @@ fn credit_notification(
 
 // ─── Persisted dedupe state ────────────────────────────────────────────────
 
-/// Map of dedupe key → when it was notified and the reset instant that was
-/// current at the time. `notified_at` is bookkeeping (inspectable state);
-/// re-arming reads `reset_at_snapshot`. On disk this is the bare map, not a
-/// wrapper object.
+/// Map of dedupe key → when it was notified and the latest reset instant
+/// seen in the same window. The map records `notified_at` for inspection
+/// and uses `reset_at_snapshot` to re-arm. It is stored directly on disk.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct NotifyState {
@@ -886,6 +891,39 @@ mod tests {
             Some(reset + chrono::Duration::hours(5)),
         )]);
         assert_eq!(decide(&next_window, 97, &mut state, now).len(), 1);
+    }
+
+    #[test]
+    fn a_sliding_reset_does_not_accumulate_into_a_new_window() {
+        let mut state = NotifyState::default();
+        let start = at(23, 12, 0);
+        let mut alerts = Vec::new();
+        for minute in (0..=120).step_by(5) {
+            let now = start + chrono::Duration::minutes(minute);
+            let reset = now + chrono::Duration::hours(5);
+            let fresh = input(vec![row("Rolling", 99, Some(reset))]);
+            if !decide(&fresh, 97, &mut state, now).is_empty() {
+                alerts.push(minute);
+            }
+        }
+        assert_eq!(alerts, [0]);
+        assert_eq!(state.entries["anthropic@gmail::Rolling"].notified_at, start);
+
+        // Time spent just below the threshold still belongs to this crossing.
+        for (minute, pct) in [(180, 96), (240, 99)] {
+            let now = start + chrono::Duration::minutes(minute);
+            let reset = now + chrono::Duration::hours(5);
+            let fresh = input(vec![row("Rolling", pct, Some(reset))]);
+            assert!(decide(&fresh, 97, &mut state, now).is_empty());
+        }
+
+        let later = start + chrono::Duration::hours(7);
+        let next = input(vec![row(
+            "Rolling",
+            99,
+            Some(later + chrono::Duration::hours(5)),
+        )]);
+        assert_eq!(decide(&next, 97, &mut state, later).len(), 1);
     }
 
     #[test]
