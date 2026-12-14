@@ -493,6 +493,12 @@ for (const id of ['antigravity', 'antigravity@work']) {
 const otherPools = parseHiddenMetrics(JSON.stringify({other: newPools}));
 assert.deepEqual(otherPools.other, newPools);
 assert.equal(headline(visibleEntry(poolReport('other', 'Third-party models'), otherPools)).percent, 33);
+const namedPreferences = parseHiddenMetrics(JSON.stringify({' antigravity@work ': newPools}));
+assert.deepEqual(namedPreferences, {'antigravity@work': oldPools});
+assert.equal(
+    headline(visibleEntry(poolReport('antigravity@work', 'Third-party models'), namedPreferences)).percent,
+    33,
+);
 
 const repeated = parseReport(JSON.stringify({entries: [{id: 'v', sections: [
     {type: 'metric', label: 'Pool', percent: 1},

@@ -9,6 +9,11 @@
     { "id": "supergrok", "label": "Grok Build", "key": "metric:Grok Build" },
     { "id": "supergrok@work", "label": "Weekly  Usage", "key": "metric:Weekly" },
     { "id": "grokbot", "label": "Weekly usage", "key": "metric:Weekly usage" },
-    { "id": "antigravity", "label": "Gemini", "group": "Session", "key": "metric:Gemini (Session)" }
+    { "id": "antigravity", "label": "Gemini", "group": "Session", "key": "metric:Gemini (Session)" },
+    { "id": "antigravity", "label": "Claude & GPT OSS", "group": "Session", "key": "metric:Third-party models (Session)" },
+    { "id": "antigravity", "label": "Third-party models", "group": "Session", "key": "metric:Third-party models (Session)" },
+    { "id": "antigravity@work", "label": "Claude & GPT OSS", "group": "Weekly", "key": "metric:Third-party models (Weekly)" },
+    { "id": "antigravity@work", "label": "Third-party models", "group": "Weekly", "key": "metric:Third-party models (Weekly)" },
+    { "id": "custom:antigravity", "label": "Claude & GPT OSS", "group": "Session", "key": "metric:Claude & GPT OSS (Session)" }
   ]
 }

@@ -461,7 +461,7 @@ export function parseHiddenMetrics(value) {
     for (const id of Object.keys(parsed).slice(0, 64)) {
         if (!Array.isArray(parsed[id]))
             continue;
-        const providerId = safeText(id, 60);
+        const providerId = safeText(id, 60).trim();
         // These names have special meaning on ordinary JavaScript objects.
         // Provider identifiers never use them, and ignoring them keeps a
         // hand-edited configuration from mutating the preferences object's

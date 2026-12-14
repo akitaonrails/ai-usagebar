@@ -1636,6 +1636,18 @@ assert.equal(quotaAlternate(null, 'left'), '');
   assert.deepEqual(layout.stars['antigravity@work'], [rowKey(card.rows[3])]);
   assert.deepEqual(layout.stars.other, [session]);
 
+  // The updated frontend can still be paired with an older report producer.
+  const legacyEntry = {
+    ...grouped.entries[0],
+    sections: grouped.entries[0].sections.map((section) => section.label === 'Third-party models'
+      ? { ...section, label: 'Claude & GPT OSS' } : section),
+  };
+  const legacyCard = projectCards({ ...grouped, entries: [legacyEntry] }, 0)[0];
+  assert.equal(legacyCard.rows[1].label, 'Claude & GPT OSS (Session)');
+  assert.deepEqual(legacyCard.rows.map(rowKey), card.rows.map(rowKey));
+  assert.ok(isStarred(layout.stars, legacyCard.id, rowKey(legacyCard.rows[1])));
+  assert.deepEqual(stripCommand(layout, [legacyCard]).hidden_rows, strip.hidden_rows);
+
   // ASSERT: the report's `model_pool` reaches the row it marks, and only that one (#453)
   const pooled = parseHostPayload({
     entries: [{
