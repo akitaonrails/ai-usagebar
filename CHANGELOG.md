@@ -78,6 +78,9 @@
   still read. If both sign-ins are found but cannot be confirmed as the same
   account, Antigravity won't fetch new quota under an uncertain identity (#763).
 
+- The tray popover and KDE plasmoid remember which Antigravity quotas
+  you hid or starred before the rename to **Third-party models**.
+
 - MiniMax, OrcaRouter, Grok, Command Code, OpenCode Go, GitHub Copilot and
   Cline honor rate limits when the cached reading belongs to a previous key or
   login. The cooldown also holds for unreadable Claude, Codex and Devin

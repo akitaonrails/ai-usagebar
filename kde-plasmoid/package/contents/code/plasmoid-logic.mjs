@@ -433,6 +433,18 @@ export function detailRows(entry) {
     return entry.sections.filter(s => s.type !== 'spacer');
 }
 
+// The CLI and plasmoid update independently. Keep the original preference
+// keys for both report labels and for settings saved during the rename.
+function storedMetricKey(providerId, key) {
+    if (providerId === 'antigravity' || providerId.startsWith('antigravity@')) {
+        if (key === 'Session / Third-party models')
+            return 'Session / Claude & GPT OSS';
+        if (key === 'Weekly / Third-party models')
+            return 'Weekly / Claude & GPT OSS';
+    }
+    return key;
+}
+
 // Metric visibility is stored per applet as JSON because KConfigXT has no map
 // type. Treat malformed or stale values as empty preferences, never as a
 // reason to blank the panel.
@@ -449,7 +461,7 @@ export function parseHiddenMetrics(value) {
     for (const id of Object.keys(parsed).slice(0, 64)) {
         if (!Array.isArray(parsed[id]))
             continue;
-        const providerId = safeText(id, 60);
+        const providerId = safeText(id, 60).trim();
         // These names have special meaning on ordinary JavaScript objects.
         // Provider identifiers never use them, and ignoring them keeps a
         // hand-edited configuration from mutating the preferences object's
@@ -458,7 +470,7 @@ export function parseHiddenMetrics(value) {
             continue;
         const keys = [];
         for (const rawKey of parsed[id].slice(0, 32)) {
-            const key = safeText(rawKey, 220).trim();
+            const key = storedMetricKey(providerId, safeText(rawKey, 220).trim());
             if (key && keys.indexOf(key) === -1)
                 keys.push(key);
         }
@@ -485,7 +497,7 @@ export function metricKeys(entry) {
         if (section.type !== 'metric')
             return null;
         const group = section.group.trim() || heading;
-        const base = group ? `${group} / ${section.label}` : section.label;
+        const base = storedMetricKey(entry.id, group ? `${group} / ${section.label}` : section.label);
         counts[base] = (counts[base] || 0) + 1;
         return {index: index, key: counts[base] === 1 ? base : `${base} #${counts[base]}`};
     });

@@ -271,6 +271,7 @@ pub fn parse_strip_ipc(value: &Value) -> (StripStyle, Stars, Vec<String>) {
                 for key in arr {
                     let Some(key) = key.as_str() else { continue };
                     let key = key.trim();
+                    let key = antigravity_metric_key_alias(id, key).unwrap_or(key);
                     if key.is_empty() || list.iter().any(|k| k == key) {
                         continue;
                     }
@@ -316,6 +317,7 @@ pub fn parse_hidden_rows(value: &Value) -> HiddenRows {
         };
         let mut list: Vec<String> = Vec::new();
         for key in keys.iter().filter_map(Value::as_str).map(str::trim) {
+            let key = antigravity_metric_key_alias(id, key).unwrap_or(key);
             if !key.is_empty() && !list.iter().any(|k| k == key) {
                 list.push(key.to_string());
             }
@@ -537,10 +539,27 @@ fn metrics_for_entry(entry: &Value, id: &str, name: &str) -> Vec<StripMetric> {
 /// tests/fixtures/strip_metric_keys.json.
 fn metric_key(entry_id: &str, raw_label: &str, group: &str) -> String {
     let label = metric_label(entry_id, raw_label);
-    if group.is_empty() {
+    let key = if group.is_empty() {
         format!("metric:{label}")
     } else {
         format!("metric:{label} ({group})")
+    };
+    antigravity_metric_key_alias(entry_id, &key).map_or(key, str::to_owned)
+}
+
+/// Match the popover's renamed pool identity on both report and IPC input.
+fn antigravity_metric_key_alias(entry_id: &str, key: &str) -> Option<&'static str> {
+    if !entry_id
+        .split('@')
+        .next()
+        .is_some_and(|slug| slug.eq_ignore_ascii_case("antigravity"))
+    {
+        return None;
+    }
+    match key {
+        "metric:Claude & GPT OSS (Session)" => Some("metric:Third-party models (Session)"),
+        "metric:Claude & GPT OSS (Weekly)" => Some("metric:Third-party models (Weekly)"),
+        _ => None,
     }
 }
 
@@ -930,6 +949,51 @@ mod tests {
         let content = content_from_payload(&payload, &Stars::new(), &[]);
         assert_eq!(content.groups[0].2[0].key, "metric:Gemini (Session)");
         assert_eq!(content.groups[0].2[1].key, "metric:Gemini (Weekly)");
+    }
+
+    #[test]
+    fn antigravity_strip_reads_old_and_new_keys_with_either_report_label() {
+        let id = "antigravity@work";
+        for key_label in ["Claude & GPT OSS", "Third-party models"] {
+            let session = format!("metric:{key_label} (Session)");
+            let weekly = format!("metric:{key_label} (Weekly)");
+            let prefs = json!({
+                "stars": {(id): [session, "metric:Third-party models (Session)", "metric:Gemini (Weekly)"]},
+                "hidden_rows": {(id): [weekly, "metric:Third-party models (Weekly)"]}
+            });
+            let (_, stars, order) = parse_strip_ipc(&prefs);
+            let hidden = parse_hidden_rows(&prefs);
+            assert_eq!(
+                stars[id],
+                [
+                    "metric:Third-party models (Session)",
+                    "metric:Gemini (Weekly)"
+                ],
+            );
+            assert_eq!(hidden[id], ["metric:Third-party models (Weekly)"]);
+            for report_label in ["Claude & GPT OSS", "Third-party models"] {
+                let payload = json!({"entries":[{"id":id, "sections":[
+                    {"type":"text", "label":"Session", "value":""},
+                    {"type":"metric", "label":report_label, "percent":11},
+                    {"type":"text", "label":"Weekly", "value":""},
+                    {"type":"metric", "label":"Gemini", "percent":40},
+                    {"type":"metric", "label":report_label, "percent":96}
+                ]}]});
+                let content = content_from_payload(&payload, &stars, &order);
+                assert_eq!(content.bars.len(), 2);
+                assert_eq!(content.bars[0].label, format!("{report_label} (Session)"));
+                assert_eq!(content.bars[0].value, "11%");
+                assert_eq!(content.bars[1].value, "40%");
+                let (_, _, shown) = quota_group(&payload, id, &hidden[id]).unwrap();
+                assert_eq!(
+                    shown
+                        .iter()
+                        .map(|row| row.value.as_str())
+                        .collect::<Vec<_>>(),
+                    ["11%", "40%"]
+                );
+            }
+        }
     }
 
     /// A metric that names its own group (#213's report field — SuperGrok's

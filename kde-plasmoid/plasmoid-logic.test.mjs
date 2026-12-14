@@ -463,6 +463,43 @@ assert.deepEqual(parseHiddenMetrics('{"__proto__":["Weekly (7d)"]}'), {},
 assert.deepEqual(parseHiddenMetrics('{"v":[" Pool ","Pool","Pool"]}'), {v: ['Pool']},
     'hand-edited preferences are trimmed and deduplicated');
 
+// The CLI and the plasmoid can be upgraded independently. Changing the pool's
+// display name must not bring a hidden quota back into the panel or its alarm.
+function poolReport(id, label) {
+    return parseReport(JSON.stringify({entries: [{id, sections: [
+        {type: 'text', label: 'Session', value: ''},
+        {type: 'metric', label: 'Gemini', percent: 21},
+        {type: 'metric', label, percent: 97, severity: 'critical'},
+        {type: 'text', label: 'Weekly', value: ''},
+        {type: 'metric', label: 'Gemini', percent: 33},
+        {type: 'metric', label, percent: 98, severity: 'critical'},
+    ]}]})).entries[0];
+}
+const oldPools = ['Session / Claude & GPT OSS', 'Weekly / Claude & GPT OSS'];
+const newPools = ['Session / Third-party models', 'Weekly / Third-party models'];
+for (const id of ['antigravity', 'antigravity@work']) {
+    const entry = poolReport(id, 'Third-party models');
+    const hidden = parseHiddenMetrics(JSON.stringify({[id]: oldPools}));
+    const visible = visibleEntry(entry, hidden);
+    assert.deepEqual(panelCells(visible).map(cell => cell.text), ['21%', '33%']);
+    assert.equal(isAlarming(visible), false);
+    const choices = metricChoices(entry, hidden).filter(choice => !choice.checked);
+    assert.deepEqual(choices.map(choice => choice.key), oldPools);
+    assert.deepEqual(choices.map(choice => choice.label), ['Third-party models', 'Third-party models']);
+    const recent = parseHiddenMetrics(JSON.stringify({[id]: newPools}));
+    assert.deepEqual(recent, hidden);
+    assert.equal(headline(visibleEntry(poolReport(id, 'Claude & GPT OSS'), recent)).percent, 33);
+}
+const otherPools = parseHiddenMetrics(JSON.stringify({other: newPools}));
+assert.deepEqual(otherPools.other, newPools);
+assert.equal(headline(visibleEntry(poolReport('other', 'Third-party models'), otherPools)).percent, 33);
+const namedPreferences = parseHiddenMetrics(JSON.stringify({' antigravity@work ': newPools}));
+assert.deepEqual(namedPreferences, {'antigravity@work': oldPools});
+assert.equal(
+    headline(visibleEntry(poolReport('antigravity@work', 'Third-party models'), namedPreferences)).percent,
+    33,
+);
+
 const repeated = parseReport(JSON.stringify({entries: [{id: 'v', sections: [
     {type: 'metric', label: 'Pool', percent: 1},
     {type: 'metric', label: 'Pool', percent: 2},

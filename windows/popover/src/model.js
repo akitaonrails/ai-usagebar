@@ -1153,7 +1153,7 @@ function resetCreditsRow(credits) {
 // both follow tests/fixtures/strip_metric_keys.json.
 export function metricRowKey(entryId, label, group) {
   const name = metricLabel(entryId, label);
-  return "metric:" + (group ? name + " (" + group + ")" : name);
+  return canonicalAntigravityRowKey(entryId, "metric:" + (group ? name + " (" + group + ")" : name));
 }
 
 function metricLabel(entryId, label) {
@@ -1256,9 +1256,21 @@ function isLegacyAnthropicSpendKey(key) {
   return /^(metric|text):(?:Month to date \(through [^)]+\)|Completed daily buckets this month)$/.test(key);
 }
 
+// Layout settings and CLI reports may come from different versions. Normalize
+// only the identity of the renamed pool; labels shown on the card stay intact.
+function canonicalAntigravityRowKey(providerId, key) {
+  if (vendorSlug(providerId) === "antigravity") {
+    if (key === "metric:Claude & GPT OSS (Session)") return "metric:Third-party models (Session)";
+    if (key === "metric:Claude & GPT OSS (Weekly)") return "metric:Third-party models (Weekly)";
+  }
+  return key;
+}
+
 function canonicalStoredRowKey(providerId, key) {
-  if (vendorSlug(providerId) !== "anthropic_api" || !isLegacyAnthropicSpendKey(key)) return key;
-  return key.slice(0, key.indexOf(":")) + ":Spend (mo)";
+  if (vendorSlug(providerId) === "anthropic_api" && isLegacyAnthropicSpendKey(key)) {
+    return key.slice(0, key.indexOf(":")) + ":Spend (mo)";
+  }
+  return canonicalAntigravityRowKey(providerId, key);
 }
 
 function normalizeStoredRowKeys(providerId, raw) {

@@ -1668,6 +1668,33 @@ assert.equal(quotaAlternate(null, 'left'), '');
   assert.equal(metricCount(card), 4);
   assert.ok(card.rows.every((r) => r.modelPool === false), 'no row claims to be a model pool');
 
+  // Saved layouts used the old pool name in stars and row visibility.
+  const session = 'metric:Claude & GPT OSS (Session)';
+  const weekly = 'metric:Claude & GPT OSS (Weekly)';
+  const layout = normalizeLayout({
+    stars: { antigravity: [session], 'antigravity@work': [weekly], other: [session] },
+    rows: { antigravity: { always: [session], demand: [weekly], off: { [weekly]: true } } },
+  });
+  const strip = stripCommand(layout, [card]);
+  assert.deepEqual(strip.stars.antigravity, [rowKey(card.rows[1])]);
+  assert.deepEqual(strip.hidden_rows.antigravity, [rowKey(card.rows[3])]);
+  assert.deepEqual(layout.rows.antigravity.always, [rowKey(card.rows[1])]);
+  assert.deepEqual(layout.rows.antigravity.demand, [rowKey(card.rows[3])]);
+  assert.deepEqual(layout.stars['antigravity@work'], [rowKey(card.rows[3])]);
+  assert.deepEqual(layout.stars.other, [session]);
+
+  // The updated frontend can still be paired with an older report producer.
+  const legacyEntry = {
+    ...grouped.entries[0],
+    sections: grouped.entries[0].sections.map((section) => section.label === 'Third-party models'
+      ? { ...section, label: 'Claude & GPT OSS' } : section),
+  };
+  const legacyCard = projectCards({ ...grouped, entries: [legacyEntry] }, 0)[0];
+  assert.equal(legacyCard.rows[1].label, 'Claude & GPT OSS (Session)');
+  assert.deepEqual(legacyCard.rows.map(rowKey), card.rows.map(rowKey));
+  assert.ok(isStarred(layout.stars, legacyCard.id, rowKey(legacyCard.rows[1])));
+  assert.deepEqual(stripCommand(layout, [legacyCard]).hidden_rows, strip.hidden_rows);
+
   // ASSERT: the report's `model_pool` reaches the row it marks, and only that one (#453)
   const pooled = parseHostPayload({
     entries: [{
