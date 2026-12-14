@@ -53,8 +53,8 @@ enabled, Cloud Code. It may come from the OS keyring or the CLI token file
 (`~/.gemini/antigravity-cli/antigravity-oauth-token-unified`, or
 `antigravity-oauth-token` before agy 1.5.30). The lookup uses keyring service
 `gemini`, account `antigravity-unified` then `antigravity`, and per generation
-the keyring before the CLI file. When both sign-ins are saved and parse, they
-must name the same account, or no new fallback fetch runs.
+the keyring before the CLI file. When both sign-ins are found, they must both
+parse and name the same account before a new fallback fetch runs.
 
 If a local product's RPC listener confirms it requires a
 CSRF token it did not publish, a bare unauthorized reply from its own

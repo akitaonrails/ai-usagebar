@@ -612,6 +612,10 @@ enabled = false
 # comes from `agy` itself when installed (`agy usage --json` on 1.5.22+,
 # `agy -p "/quota"` on older versions, at most every two minutes).
 # Otherwise the last usable reading is shown as stale.
+# The saved sign-in may be in the OS keyring or under ~/.gemini/antigravity-cli/
+# as antigravity-oauth-token-unified (agy 1.5.30) or antigravity-oauth-token.
+# If both sign-ins are found, a new reading requires both to identify the same
+# Google account. If they don't, sign out of agy and then sign back in.
 # By default `agy` is discovered on PATH and in ~/.local/bin. Pin the exact
 # executable when the refresh process must not trust the ambient PATH:
 # agy_binary = "~/.local/bin/agy"

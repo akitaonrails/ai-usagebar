@@ -12,9 +12,8 @@
 //!
 //! An upgrade without a sign-out can leave both generations saved. When both
 //! name the same Google account the newer one is used. When they name
-//! different accounts, or either names none, there is no telling which one
-//! `agy` is using, so [`read`] refuses rather than attribute one account's
-//! quota to the other (#763).
+//! different accounts, or either cannot be parsed or names none, [`read`]
+//! refuses rather than attribute one account's quota to the other (#763).
 //!
 //! This module only *reads* the blob and pulls out the tokens; the network
 //! side (refresh, quota) lives in `cloud.rs`. The keyring and CLI file are
@@ -38,6 +37,8 @@ pub const KEYRING_SERVICE: &str = "gemini";
 pub const UNIFIED_KEYRING_ACCOUNT: &str = "antigravity-unified";
 /// `go-keyring` account earlier Antigravity versions saved the session under.
 pub const LEGACY_KEYRING_ACCOUNT: &str = "antigravity";
+/// Compatibility name for the legacy account paired with [`KEYRING_SERVICE`].
+pub const KEYRING_ACCOUNT: &str = LEGACY_KEYRING_ACCOUNT;
 /// CLI token file in `~/.gemini/antigravity-cli/` paired with
 /// [`UNIFIED_KEYRING_ACCOUNT`].
 const UNIFIED_CLI_TOKEN_FILE: &str = "antigravity-oauth-token-unified";
@@ -213,27 +214,18 @@ fn read_saved_session(
 }
 
 /// The saved session to use, given at most one blob per generation. A lone
-/// generation is used as is. With both, one that does not parse counts as
-/// absent (neither `agy` nor we can use it); with both parsing, the unified
-/// one is used only when both name the same account, and anything else is
-/// refused, because which one `agy` runs as is then unknown (#763).
+/// generation is used as is. If both are present, use the unified one only
+/// when both parse and name the same account. Failure to parse only tells us
+/// what this reader understands, not which sign-in `agy` can use (#763).
 fn select_saved_session(unified: Option<String>, legacy: Option<String>) -> Result<Option<String>> {
     match (unified, legacy) {
         (None, None) => Ok(None),
         (Some(only), None) | (None, Some(only)) => Ok(Some(only)),
         (Some(unified), Some(legacy)) => {
-            let parsed = |raw: &str| parse_keyring_blob(raw).ok();
-            match (parsed(&unified), parsed(&legacy)) {
-                (Some(unified_token), Some(legacy_token)) => {
-                    match (unified_token.account_hash, legacy_token.account_hash) {
-                        (Some(new), Some(old)) if new == old => Ok(Some(unified)),
-                        _ => Err(AppError::Credentials(AMBIGUOUS_SAVED_SESSION.into())),
-                    }
-                }
-                (None, Some(_)) => Ok(Some(legacy)),
-                // Unified usable alone, or neither usable: the unified blob,
-                // whose parse error the caller then reports.
-                (Some(_), None) | (None, None) => Ok(Some(unified)),
+            let account = |raw: &str| parse_keyring_blob(raw).ok()?.account_hash;
+            match (account(&unified), account(&legacy)) {
+                (Some(new), Some(old)) if new == old => Ok(Some(unified)),
+                _ => Err(AppError::Credentials(AMBIGUOUS_SAVED_SESSION.into())),
             }
         }
     }
@@ -860,41 +852,33 @@ mod tests {
         }
     }
 
-    /// A blob that does not parse is unusable to agy and to us, so it counts
-    /// as absent beside a usable one. With neither usable the unified one is
-    /// returned, so its parse error reaches the user as before.
+    /// Our parser's failure cannot identify the sign-in the CLI will use.
+    /// A refresh-only session, for example, cannot identify a comparable
+    /// account via our parser even when it contains a saved email.
     #[test]
-    fn an_unparseable_session_counts_as_absent_beside_a_usable_one() {
+    fn two_saved_sessions_are_ambiguous_when_either_cannot_be_parsed() {
         let usable = session_blob(Some("someone@example.com"), "usable-rt");
         let no_access_token =
-            r#"{"id_token_email":"someone@example.com","token":{"refresh_token":"rt"}}"#;
-        let read = |unified: &str, legacy: &str| {
-            read_saved_session(
+            r#"{"id_token_email":"other@example.com","token":{"refresh_token":"refresh-only"}}"#;
+        for (unified, legacy) in [
+            (usable.as_str(), "not a session"),
+            ("not a session", usable.as_str()),
+            (usable.as_str(), no_access_token),
+            (no_access_token, usable.as_str()),
+            ("not a session", no_access_token),
+        ] {
+            let error = read_saved_session(
                 keyring_holding(vec![
                     (UNIFIED_ACCOUNT_IN_KEYRING, unified.to_string()),
                     (LEGACY_ACCOUNT_IN_KEYRING, legacy.to_string()),
                 ]),
                 None,
             )
-            .unwrap()
-        };
-        for broken in ["not a session", no_access_token] {
-            assert_eq!(
-                read(&usable, broken),
-                Some(usable.clone()),
-                "a broken legacy leftover must not block the unified sign-in"
-            );
-            assert_eq!(
-                read(broken, &usable),
-                Some(usable.clone()),
-                "a broken unified blob falls back to the usable legacy one"
+            .unwrap_err();
+            assert!(
+                matches!(error, AppError::Credentials(message) if message == AMBIGUOUS_SAVED_SESSION)
             );
         }
-        assert_eq!(
-            read("not a session", no_access_token).as_deref(),
-            Some("not a session"),
-            "neither usable: the unified blob, so its parse error is reported"
-        );
     }
 
     /// A lone blob is returned as found, even when it does not parse, so the

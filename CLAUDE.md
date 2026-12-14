@@ -300,14 +300,11 @@ vendor's response shape drifts:
   keyring service is `gemini`, with account `antigravity-unified` checked
   first, then `antigravity`. Within each generation the CLI file is tried only
   when the keyring lookup yields no blob, so a keyring blob that later fails
-  to parse still shadows that generation's file. With two parseable blobs,
-  `read` uses the unified one only when both name the same account, and
-  otherwise (different or missing identity on either side) returns a fixed
-  `Credentials` error. A lone blob is used as is, identity or not, and a
-  lone corrupt one yields its own parse error. With both present, one that
-  parses beats one that does not; when neither parses, the unified blob is
-  returned and the caller reports its parse error. With no blobs at all the
-  caller takes the missing-session path. The ambiguity error blocks a new
+  to parse still shadows that generation's file. With two blobs, `read`
+  uses the unified one only when both parse and name the same account.
+  Otherwise it returns a fixed `Credentials` error. A lone blob is used
+  as is, so a lone corrupt one yields its original parse error. With no
+  blobs the caller takes the missing-session path. The ambiguity error blocks a new
   fallback fetch, whether through `agy` or the Cloud Code request; an
   eligible fresh cached reading can still be served first, and an eligible
   older reading can remain visible as stale. Storage:

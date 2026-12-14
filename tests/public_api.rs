@@ -1,4 +1,4 @@
-//! Source-compatibility checks for renderer helpers used by library consumers.
+//! Source-compatibility checks for public exports used by library consumers.
 
 use ai_usagebar::kimi::vendor as kimi_vendor;
 use ai_usagebar::minimax::vendor as minimax_vendor;
@@ -7,6 +7,13 @@ use ai_usagebar::tooltip::{self, WindowRow};
 use ai_usagebar::usage::{KimiSnapshot, MinimaxSnapshot, UsageWindow, ZaiSnapshot};
 use ai_usagebar::zai::vendor as zai_vendor;
 use chrono::{TimeZone, Utc};
+
+#[test]
+fn antigravity_keeps_the_original_public_keyring_account_name() {
+    use ai_usagebar::antigravity::credential::KEYRING_ACCOUNT;
+
+    assert_eq!(KEYRING_ACCOUNT, "antigravity");
+}
 
 #[test]
 fn pace_placeholder_builders_keep_their_two_argument_api() {
