@@ -294,16 +294,23 @@ fn decode_blob_bytes(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// The NUL-terminated UTF-16 Credential Manager target `CredReadW` looks up
+/// for one keyring account. Pure, so it is tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_credential_target(account: &str) -> Vec<u16> {
+    format!("{KEYRING_SERVICE}:{account}")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
 #[cfg(windows)]
 fn read_platform(account: &str) -> Option<String> {
     use windows_sys::Win32::Security::Credentials::{
         CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
     };
 
-    let target: Vec<u16> = format!("{KEYRING_SERVICE}:{account}")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let target = windows_credential_target(account);
     let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
     // SAFETY: `target` is a NUL-terminated UTF-16 string that outlives the
     // call; `credential` is a local out-slot the API fills on success.
@@ -923,6 +930,18 @@ mod tests {
         ] {
             assert_eq!(parse_keyring_blob(unified).unwrap(), expected);
             assert_eq!(parse_keyring_blob(&encode(unified)).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn windows_credential_targets_are_the_literal_nul_terminated_names() {
+        for (account, expected) in [
+            ("antigravity-unified", "gemini:antigravity-unified"),
+            ("antigravity", "gemini:antigravity"),
+        ] {
+            let mut units: Vec<u16> = expected.encode_utf16().collect();
+            units.push(0);
+            assert_eq!(windows_credential_target(account), units);
         }
     }
 

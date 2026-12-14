@@ -332,7 +332,7 @@ vendor's response shape drifts:
   `Absent`, mockito `Endpoints`, `local_bases: Some(vec![])`, and `agy` left at
   `AgyCommand::Off` or set to `AgyCommand::At` a script), not their
   production wrappers. The two tests that touch the real keyring
-  (`reading_the_real_windows_credential_never_errors`, `antigravity_remote_live`)
+  (`reading_the_real_windows_credential_never_errors_except_when_ambiguous`, `antigravity_remote_live`)
   are `#[ignore]`d.
 - `src/kiro/` — Kiro CLI. Reads kiro-cli's own `data.sqlite3` (read-only) for
   the AWS SSO OIDC (`kirocli:odic:token`) or social (`kirocli:social:token`,
