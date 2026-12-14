@@ -143,21 +143,14 @@ fn recent_rate(
         return None;
     }
     let used = metric["percent"].as_f64()?;
-    let window_secs = metric["window_secs"].as_u64();
-    // Older history lacks the duration. Only reuse it when the label
-    // identifies a single metric in the current report.
-    let unique_label = entry["metrics"].as_array().is_some_and(|metrics| {
-        metrics
-            .iter()
-            .filter(|m| m["label"] == metric["label"])
-            .count()
-            == 1
-    });
+    // A sibling window can disappear between reports. Even a unique label
+    // today cannot identify the duration of a sample from an older build.
+    let window_secs = metric["window_secs"].as_u64()?;
     let mut chain: Vec<&Sample> = Vec::new();
     for s in samples.iter().filter(|s| {
         Some(s.entry.as_str()) == entry["id"].as_str()
             && Some(s.label.as_str()) == metric["label"].as_str()
-            && (s.window_secs == window_secs || (s.window_secs.is_none() && unique_label))
+            && s.window_secs == Some(window_secs)
             && (s.reset - reset).abs() <= 120
             && s.at >= at - i64::from(recent_hours.clamp(1, MAX_RECENT_HOURS)) * 3600
             && s.at <= at
@@ -624,22 +617,20 @@ mod tests {
     }
 
     #[test]
-    fn legacy_history_needs_an_unambiguous_label() {
+    fn a_weekly_only_report_cannot_identify_a_legacy_session_sample() {
+        // Older reports could store only the first Gemini row (Session).
+        // A later report may have just Weekly with the same reset.
         let old: Sample = serde_json::from_value(json!({
-            "entry":"a", "label":"Weekly", "at":NOW-1800, "reset":NOW+86400, "percent":20
+            "entry": "antigravity", "label": "Gemini", "at": NOW - 1800,
+            "reset": NOW + 7200, "percent": 10
         }))
         .unwrap();
-        let mut e = entry("a", 21);
-        let samples = [old];
-        assert_eq!(
-            rank(std::slice::from_ref(&e), &samples, now())[0]["recent_percent_per_hour"],
-            2.0
+        let weekly = provider(
+            "antigravity",
+            vec![metric("Gemini", 61.0, Some(604_800), 7200)],
         );
-        e["metrics"]
-            .as_array_mut()
-            .unwrap()
-            .push(metric("Weekly", 5.0, Some(18_000), 3600));
-        assert!(rank(&[e], &samples, now())[0]["recent_percent_per_hour"].is_null());
+        let rows = rank(&[weekly], &[old], now());
+        assert_eq!(rows[0]["recent_percent_per_hour"], Value::Null);
     }
 
     #[test]
