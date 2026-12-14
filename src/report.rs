@@ -96,6 +96,9 @@ impl Entry {
         if self.stale || self.error.is_some() {
             return;
         }
+        // As in notify::metric_rows, a heading scopes the following metrics
+        // across spacers. Session and Weekly can both contain "Gemini".
+        let mut heading = None;
         for section in &mut self.sections {
             let ReportSection::Metric {
                 label,
@@ -112,6 +115,13 @@ impl Entry {
                 ..
             } = section
             else {
+                match section {
+                    ReportSection::Text { label, value, .. } if value.is_empty() => {
+                        heading = Some(label.as_str());
+                    }
+                    ReportSection::Spacer => {}
+                    _ => heading = None,
+                }
                 continue;
             };
             if group.as_deref() == Some(SESSIONS_GROUP)
@@ -128,7 +138,7 @@ impl Entry {
                     usage_pace(usage, *reset_at, *window_secs, now);
             }
             if let Some(history) = history.as_deref_mut() {
-                let key = crate::history::metric_key(&self.id, group.as_deref(), label);
+                let key = crate::history::metric_key(&self.id, group.as_deref().or(heading), label);
                 if let Some((line, points)) = history.record(key, *reset_at, *percent, now) {
                     *spark = Some(line);
                     *spark_points = Some(points);
@@ -1927,6 +1937,33 @@ mod tests {
             serde_json::from_slice(&std::fs::read(directory.join("history.json")).unwrap())
                 .unwrap();
         assert_eq!(state["series"].as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn trend_keeps_same_named_session_and_weekly_pools_separate() {
+        let tab = TabId::vendor(VendorId::Antigravity);
+        let (mut account, _, now) = antigravity_readings();
+        // With distant resets the two series used to clear each other. When
+        // both windows end together, one percentage overwrote the other.
+        for weekly_reset in [chrono::Duration::days(7), chrono::Duration::hours(5)] {
+            let temp = tempfile::tempdir().unwrap();
+            account.snapshot.weekly.as_mut().unwrap().resets_at = Some(now + weekly_reset);
+            let mut rows = Vec::new();
+            for step in 0..3 {
+                let at = now + chrono::Duration::minutes(5 * i64::from(step));
+                account.updated_at = at;
+                account.snapshot.session.as_mut().unwrap().utilization_pct = 10 + step;
+                account.snapshot.weekly.as_mut().unwrap().utilization_pct = 60 + step;
+                let mut entries = [entry_from_antigravity_account(&tab, &account, at)];
+                annotate_usage(&mut entries, Some(temp.path()), at);
+                rows = json_rows(&entries);
+            }
+            let metrics = &rows[0]["metrics"];
+            assert_eq!(metrics[0]["label"], "Gemini");
+            assert_eq!(metrics[1]["label"], "Gemini");
+            assert_eq!(metrics[0]["spark_points"], json!([10, 11, 12]));
+            assert_eq!(metrics[1]["spark_points"], json!([60, 61, 62]));
+        }
     }
 
     #[test]

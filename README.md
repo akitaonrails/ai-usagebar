@@ -900,7 +900,9 @@ contains the same percentages (clamped to 100), with up to 12 points from one
 reset window. The cache retains up to 256 metric/window series and prunes
 samples older than eight days on the next update. It contains percentages,
 timestamps and hashed metric identities, not account names or credentials.
-Samples follow the configured report entry. A reset that moves by up to
+Samples follow the configured report entry. Metrics with the same label
+under different headings, such as Antigravity's session and weekly Gemini
+quotas, have separate trends. A reset that moves by up to
 90 minutes is the same window, since vendors report it with sub-second jitter.
 Replacing the account in the same entry can reuse its samples until the reset
 moves further or the samples expire.
