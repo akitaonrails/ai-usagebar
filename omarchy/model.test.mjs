@@ -335,12 +335,13 @@ assert.match(barWidgetSource, /x:\s*chipHit\.hitGaps\.left/);
 // says which entry the panel belongs to. The placeholders for a lone, vertical
 // or empty bar carry no id, so they never dim, and the click column above the
 // content keeps full opacity.
-assert.match(barWidgetSource, /opacity:\s*root\.opened\s*&&\s*root\.panelItem\s*&&\s*modelData\.id\s*\n\s*&&\s*modelData\.id\s*!==\s*root\.panelItem\.selectedEntryId\s*\?\s*0\.45\s*:\s*1/);
+assert.match(barWidgetSource, /opacity:\s*root\.opened\s*&&\s*root\.panelItem\s*&&\s*chipId\s*\n\s*&&\s*chipId\s*!==\s*root\.panelItem\.selectedEntryId\s*\?\s*0\.45\s*:\s*1/);
 assert.match(barWidgetSource, /Behavior on opacity\s*\{\s*\n\s*NumberAnimation\s*\{\s*duration:\s*140/);
 // The chip row's own spacing is the whole gap between the brand mark and its
 // value; a spacer item there gets that spacing on both sides, so the icon sits
 // nearer the previous chip's value than its own.
-assert.match(barWidgetSource, /id:\s*chipContent[\s\S]*?spacing:\s*Style\.space\(4\)/);
+assert.match(barWidgetSource, /component ChipContent: Row \{[\s\S]*?spacing:\s*Style\.space\(4\)/);
+assert.match(barWidgetSource, /id:\s*chipContent\s*\n\s*x:\s*chipHit\.hitGaps\.left\s*\n\s*anchors\.verticalCenter:\s*parent\.verticalCenter\s*\n\s*chip:\s*chipHit\.chip/);
 assert.doesNotMatch(barWidgetSource, /BrandMark\s*\{[^}]*\}\s*\n\s*Item\s*\{/);
 assert.match(barWidgetSource, /function\s+triggerPress\s*\(buttonCode\)/);
 assert.match(barWidgetSource, /root\.panelItem\.openEntry\(chipHit\.chip\.id\s*\|\|\s*""\)/);
@@ -2259,7 +2260,7 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.match(settingsForm, /Keys\.onEscapePressed:\s*closeRequested\(\)/);
   assert.match(panel, /labelOnly:\s*chip\.labelOnly/);
   assert.match(panel, /if \(showProvider \|\| chip\.labelOnly === true\)/);
-  assert.match(barWidgetSource, /visible:\s*chipHit\.chip\.labelOnly !== true/);
+  assert.match(barWidgetSource, /visible:\s*!content\.labelOnly/);
   assert.match(settingsForm, /signal showAsRequested\(string value\)/);
   assert.match(settingsForm, /modelData\.labelKey !== ""\s*\? root\.tr\(modelData\.labelKey\)/, 'window rows are worded in the UI language');
   assert.match(settingsForm, /signal metricToggleRequested\(string entryId, string key\)/);
@@ -2351,10 +2352,27 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.match(panel, /function selectAdjacentBarEntry\(delta\)/);
   assert.match(panel, /Model\.adjacentBarEntryId\(barEntries, selectedEntryId, delta\)/);
   assert.match(panel, /selectEntry\(root\.entryIndex \+ dx\)/, 'panel keys still walk every tab');
-  assert.match(barWidgetSource, /function nextEntry\(\) \{\n\s*if \(panelItem\) panelItem\.selectAdjacentBarEntry\(1\)/);
+  assert.match(barWidgetSource, /function stepEntry\(direction\) \{\s*if \(!panelItem \|\| !direction\) return\s*var dir = direction > 0 \? 1 : -1\s*pendingStepDirection = dir\s*pendingStepAt = Date\.now\(\)\s*panelItem\.selectAdjacentBarEntry\(dir\)/);
+  assert.match(barWidgetSource, /function nextEntry\(\) \{\s*root\.stepEntry\(1\)/);
   assert.match(barWidgetSource, /function handleEntryWheel\(wheel\)/);
   assert.match(barWidgetSource, /Model\.barScrollStep\(wheel\.pixelDelta\.x, wheel\.pixelDelta\.y,\s*wheel\.angleDelta\.x, wheel\.angleDelta\.y, wheel\.inverted\)/);
-  assert.match(barWidgetSource, /selectAdjacentBarEntry\(entryScrollTravel > 0 \? 1 : -1\)/);
+  assert.match(barWidgetSource, /root\.stepEntry\(entryScrollTravel > 0 \? 1 : -1\)/);
+  assert.doesNotMatch(barWidgetSource, /selectAdjacentBarEntry\(entryScrollTravel/);
+  assert.doesNotMatch(barWidgetSource, /selectAdjacentBarEntry\(1\)/);
+  // Chip switch transition matches the hardware monitor carousel: departing
+  // chip slides out (110 ms) while fading (85 ms), incoming slides in with
+  // OutBack overshoot (210 ms) while fading (130 ms), only for one horizontal
+  // chip, with the departing chip mirrored as an overlay.
+  assert.match(barWidgetSource, /function startChipSwitch\(chip, direction\) \{\s*var dir = direction > 0 \? 1 : -1\s*var span = Math\.max\(button\.width, chipRow\.implicitWidth, 48\)/);
+  assert.match(barWidgetSource, /departingChip = chip\s*\n\s*incomingChipOffset = -dir \* span\s*\n\s*outgoingChipOffset = 0\s*\n\s*outgoingChipTarget = dir \* span\s*\n\s*incomingChipOpacity = 0\s*\n\s*outgoingChipOpacity = 1\s*\n\s*chipSwitch\.restart\(\)/);
+  assert.match(barWidgetSource, /NumberAnimation \{\s*\n\s*target: root\s*\n\s*property: "incomingChipOffset"\s*\n\s*to: 0\s*\n\s*duration: 210\s*\n\s*easing\.type: Easing\.OutBack\s*\n\s*easing\.overshoot: 0\.8/);
+  assert.match(barWidgetSource, /NumberAnimation \{\s*\n\s*target: root\s*\n\s*property: "incomingChipOpacity"\s*\n\s*to: 1\s*\n\s*duration: 130\s*\n\s*easing\.type: Easing\.OutCubic/);
+  assert.match(barWidgetSource, /NumberAnimation \{\s*\n\s*target: root\s*\n\s*property: "outgoingChipOffset"\s*\n\s*to: root\.outgoingChipTarget\s*\n\s*duration: 110\s*\n\s*easing\.type: Easing\.OutCubic/);
+  assert.match(barWidgetSource, /NumberAnimation \{\s*\n\s*target: root\s*\n\s*property: "outgoingChipOpacity"\s*\n\s*to: 0\s*\n\s*duration: 85\s*\n\s*\}/);
+  assert.match(barWidgetSource, /function canAnimateChipSwitch\(previous, next\) \{\s*if \(!previous \|\| !next \|\| previous\.length !== 1 \|\| next\.length !== 1\) return false\s*if \(root\.bar && root\.bar\.vertical\) return false/);
+  assert.match(barWidgetSource, /onBarChipListChanged: root\.handleBarChipsChanged\(\)/);
+  assert.match(barWidgetSource, /id: departingChipView\s*\n\s*visible: root\.departingChip !== null\s*\n\s*anchors\.centerIn: parent\s*\n\s*chip: root\.departingChip\s*\n\s*opacity: root\.departingChip !== null \? root\.outgoingChipOpacity : 0\s*\n\s*transform: Translate \{ x: root\.outgoingChipOffset \}/);
+  assert.match(barWidgetSource, /onFinished: root\.departingChip = null/);
   assert.match(barWidgetSource, /acceptedButtons:\s*Qt\.NoButton\s*\n\s*onWheel:\s*function\(wheel\)\s*\{\s*wheel\.accepted = root\.handleEntryWheel\(wheel\)/);
   assert.doesNotMatch(barWidgetSource, /onWheelMoved:/, 'the overlay owns the wheel so a swipe cannot step twice');
   assert.doesNotMatch(barWidgetSource, /selectEntry\(/);

@@ -5,6 +5,9 @@
 - **Omarchy bar: two-finger scroll switches the shown provider.** A touchpad
   swipe on either axis, or the mouse wheel, steps through the providers the
   bar is showing, one entry per gesture like the hardware monitor carousel.
+  When the bar shows one provider, the outgoing chip slides out while fading
+  and the incoming chip slides in with the same timing and easing as that
+  carousel.
 
 ## [1.59.0] — 2026-12-14
 
