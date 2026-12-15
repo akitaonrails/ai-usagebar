@@ -88,7 +88,8 @@ enabled = false           # opt in, then press c in ai-usagebar-tui
 # Quota-threshold desktop notifications. On by default at 97%: a window that
 # crosses the threshold raises one notification per crossing (Linux uses
 # notify-send; macOS uses Notification Center; Windows delivery follows). A window re-arms only when
-# usage drops 7 points below the threshold or its reset moves later, and
+# usage drops 7 points below the threshold (0% for thresholds of 7 or less)
+# or its reset moves later, and
 # banked reset credits (Codex, SuperGrok) notify 48h before they expire.
 # [notifications]
 # enabled = true    # false turns every quota/expiry notification off
@@ -526,7 +527,8 @@ the enable switch and
 threshold in Preferences. Windows delivery is planned for a later release.
 
 One crossing is one notification. A key re-arms only when usage drops 7
-percentage points below the threshold (97 → below 90) or when the window's
+percentage points below the threshold (97 → below 90; for thresholds of 7 or
+less, when usage falls to 0%) or when the window's
 reset moves to a later instant by more than an hour and a half — a smaller move
 is the same window reported again, since vendors report the instant with
 sub-second drift between fetches and a rolling window slides it forward with

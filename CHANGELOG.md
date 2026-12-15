@@ -11,6 +11,11 @@
 - The legacy macOS menu now lists named accounts when their TOML table
   headers have trailing comments and respects `show_default_account = false`.
 
+- **Low notification thresholds re-arm:** With `[notifications] threshold` of 7
+  or less, the re-arm bound `threshold - 7` was zero or negative, so a metric
+  with no reset path could never notify again. Usage falling to 0% now re-arms
+  it; thresholds of 8 and above are unchanged (#769).
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
