@@ -20,6 +20,7 @@ import MinimaxMark from "~icons/aiub/minimax";
 import MoonshotMark from "~icons/aiub/moonshot";
 import OpenaiMark from "~icons/aiub/openai";
 import OpencodeGoMark from "~icons/aiub/opencode-go";
+import OpenkodoMark from "~icons/aiub/openkodo";
 import OpenrouterMark from "~icons/aiub/openrouter";
 import ZaiMark from "~icons/aiub/zai";
 
@@ -48,6 +49,7 @@ const MARKS: Record<string, Mark> = {
   moonshot: MoonshotMark,
   openai: OpenaiMark,
   "opencode-go": OpencodeGoMark,
+  openkodo: OpenkodoMark,
   openrouter: OpenrouterMark,
   // SuperGrok is xAI's Grok plan: same mark (the menu bar's `tray/marks.rs` agrees).
   supergrok: GrokMark,

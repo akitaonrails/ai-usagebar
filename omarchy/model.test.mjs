@@ -724,6 +724,13 @@ assert.doesNotMatch(droidMark, /<(?:script|image|foreignObject|use)\b|\bhref\s*=
 assert.equal(model.brandIconFile({id: 'zai'}), 'zhipu.svg');
 assert.equal(model.brandIconFile({id: 'kimi'}), 'kimi.svg');
 assert.equal(model.brandIconFile({id: 'opencode-go'}), 'opencode.svg');
+assert.equal(model.brandIconFile({id: 'openkodo'}), 'openkodo.svg');
+assert.equal(model.brandIconFile({id: 'openkodo@work'}), 'openkodo.svg');
+const openkodoMark = fs.readFileSync(new URL('./icons/openkodo.svg', import.meta.url), 'utf8');
+// White source artwork is needed for BrandMark's runtime colorization.
+assert.match(openkodoMark, /<svg\b[^>]*\bfill="#ffffff"/);
+assert.match(openkodoMark, /\bstroke="#ffffff"/);
+assert.doesNotMatch(openkodoMark, /currentColor|<(?:script|image|foreignObject|use)\b|\bhref\s*=|\bon\w+\s*=/i);
 assert.equal(model.brandIconFile({id: 'ollama'}), 'ollama.svg');
 assert.equal(model.brandIconFile({id: 'ollama@work'}), 'ollama.svg');
 assert.equal(model.brandIconFile({id: 'custom:ollama', brand: 'ollama'}), 'ollama.svg');
@@ -791,7 +798,7 @@ assert.equal(model.brandIconFile({id: 'anthropic', brand: 'openai'}), 'openai.sv
 const slugs = [
   'anthropic', 'anthropic_api', 'openai', 'copilot', 'zai', 'openrouter',
   'deepseek', 'kimi', 'kilo', 'novita', 'moonshot', 'grok', 'supergrok', 'grokbot',
-  'antigravity', 'cursor', 'minimax', 'kiro', 'nous', 'opencode-go', 'lyceum', 'commandcode', 'devin', 'ollama', 'orcarouter', 'muse-code', 'droid', 'mistral'
+  'antigravity', 'cursor', 'minimax', 'kiro', 'nous', 'opencode-go', 'lyceum', 'commandcode', 'devin', 'ollama', 'orcarouter', 'muse-code', 'droid', 'mistral', 'openkodo'
 ];
 const byMark = {};
 for (const slug of slugs) {

@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- **OpenKodo plan usage:** Enable `[openkodo]` with a regular API key to see
+  the 5-hour, weekly and monthly plan windows with their resets, plus the
+  estimated 5-hour requests per model (#780).
+
 ### Fixed
 
 - Anthropic API monthly limits retain cents in the bar, tooltip, placeholders,

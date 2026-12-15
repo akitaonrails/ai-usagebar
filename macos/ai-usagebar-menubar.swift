@@ -106,6 +106,7 @@ let POINT_CRITICAL_MIN = 10
 // `{explabs_balance}` (70) carries Experiential Labs's wallet balance.
 // {fw_monthly_cost} (71) carries Fireworks' rated month-to-date USD cost.
 // {ve_usd} (72) carries Venice's USD balance.
+// {okd_monthly_pct} / {okd_monthly_reset} (73-74) carry OpenKodo's monthly pool.
 // A final literal sentinel absorbs the widget's stale
 // suffix, preserving these fields.
 let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_reset};;" +
@@ -128,7 +129,8 @@ let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_rese
              "{cline_30d_pct};;{cline_30d_reset};;" +
              "{mst_monthly_pct};;{mst_monthly_reset};;" +
              "{synthetic_pct};;{synthetic_reset};;" +
-             "{kimi_monthly_pct};;{kimi_monthly_reset};;{ull_balance};;{explabs_balance};;{fw_monthly_cost};;{ve_usd}"
+             "{kimi_monthly_pct};;{kimi_monthly_reset};;{ull_balance};;{explabs_balance};;{fw_monthly_cost};;{ve_usd};;" +
+             "{okd_monthly_pct};;{okd_monthly_reset}"
 
 let FORMAT_WITH_SENTINEL = FORMAT + ";;__aiub_end__"
 
@@ -623,6 +625,11 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
         }
     } else if vendor == "kimi" {
         if let w = quotaWindow(67, 68, -1) {
+            sonnet = w
+            sonnetLabel = "Monthly"
+        }
+    } else if vendor == "openkodo" {
+        if let w = quotaWindow(73, 74, -1) {
             sonnet = w
             sonnetLabel = "Monthly"
         }

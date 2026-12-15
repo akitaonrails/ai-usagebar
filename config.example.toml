@@ -16,7 +16,7 @@
 # missing, locked or denied, the error names the Keychain item.
 # Served sections: anthropic_api, zai, openrouter, deepseek, deepinfra, kilo,
 # novita, moonshot, grok, minimax, orcarouter, lyceum, synthetic, deeprelay,
-# explabs, martllm, fireworks, mistral, venice. Other sections are invalid here.
+# explabs, martllm, fireworks, mistral, venice, openkodo. Other sections are invalid here.
 # macOS only. On other platforms an entry is validated but never read, and
 # it does not mark the vendor as configured.
 [keychain]
@@ -835,6 +835,12 @@ api_key_env = "MARTLLM_API_KEY"
 enabled = false
 api_key_env = "VENICE_API_KEY"
 # api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[openkodo]
+# 5-hour, weekly and monthly plan usage, plus estimated per-model requests.
+enabled = false
+api_key_env = "OPENKODO_API_KEY"
+# api_key = "ok_live_..."     # inline fallback; chmod 600 the file if used
 
 [explabs]
 # Wallet and reported daily plan usage from Experiential Labs' credits API.

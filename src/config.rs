@@ -87,6 +87,7 @@ pub struct Config {
     pub explabs: ExperientialLabsConfig,
     pub martllm: MartLlmConfig,
     pub venice: VeniceConfig,
+    pub openkodo: OpenKodoConfig,
     pub fireworks: FireworksConfig,
     pub mistral: MistralConfig,
     /// Generic macOS Keychain source for vendor API keys: vendor slug (or
@@ -2276,6 +2277,25 @@ impl Default for VeniceConfig {
     }
 }
 
+/// OpenKodo's documented plan-usage endpoint.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct OpenKodoConfig {
+    pub enabled: bool,
+    pub api_key_env: String,
+    pub api_key: Option<String>,
+}
+
+impl Default for OpenKodoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_key_env: VendorId::OpenKodo.api_key_env().into(),
+            api_key: None,
+        }
+    }
+}
+
 /// Fireworks' account billing-summary endpoint.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -3374,6 +3394,7 @@ impl Config {
             self.explabs.api_key.as_deref(),
             self.martllm.api_key.as_deref(),
             self.venice.api_key.as_deref(),
+            self.openkodo.api_key.as_deref(),
             self.fireworks.api_key.as_deref(),
             self.mistral.api_key.as_deref(),
         ]
@@ -3486,6 +3507,7 @@ impl Config {
             VendorId::ExperientialLabs => self.explabs.enabled,
             VendorId::MartLlm => self.martllm.enabled,
             VendorId::Venice => self.venice.enabled,
+            VendorId::OpenKodo => self.openkodo.enabled,
             VendorId::Fireworks => self.fireworks.enabled,
             VendorId::Mistral => self.mistral.enabled,
         }
@@ -3519,6 +3541,7 @@ impl Config {
             VendorId::ExperientialLabs => &self.explabs.api_key_env,
             VendorId::MartLlm => &self.martllm.api_key_env,
             VendorId::Venice => &self.venice.api_key_env,
+            VendorId::OpenKodo => &self.openkodo.api_key_env,
             VendorId::Fireworks => &self.fireworks.api_key_env,
             VendorId::Mistral => &self.mistral.api_key_env,
             VendorId::Cline => &self.cline.api_key_env,
@@ -3566,6 +3589,7 @@ impl Config {
             VendorId::ExperientialLabs => self.explabs.api_key.as_deref(),
             VendorId::MartLlm => self.martllm.api_key.as_deref(),
             VendorId::Venice => self.venice.api_key.as_deref(),
+            VendorId::OpenKodo => self.openkodo.api_key.as_deref(),
             VendorId::Fireworks => self.fireworks.api_key.as_deref(),
             VendorId::Mistral => self.mistral.api_key.as_deref(),
             VendorId::Cline => self.cline.api_key.as_deref(),
@@ -3609,7 +3633,7 @@ impl Config {
     /// [`Config::resolve_account_api_key_for`] — the shared chain the
     /// `[keychain]` table serves both the account-array vendors and the
     /// single-key vendors the widget and TUI route the same way.
-    pub const KEYCHAIN_VENDORS: [VendorId; 19] = [
+    pub const KEYCHAIN_VENDORS: [VendorId; 20] = [
         VendorId::AnthropicApi,
         VendorId::Zai,
         VendorId::Openrouter,
@@ -3627,6 +3651,7 @@ impl Config {
         VendorId::ExperientialLabs,
         VendorId::MartLlm,
         VendorId::Venice,
+        VendorId::OpenKodo,
         VendorId::Fireworks,
         VendorId::Mistral,
     ];
@@ -5269,6 +5294,28 @@ enabled = false
         assert_eq!(Config::default().api_key_env_for(vendor), "VENICE_API_KEY");
         let config: Config = toml::from_str(
             "[venice]\nenabled = true\napi_key_env = \"\"\napi_key = \"example-key\"",
+        )
+        .unwrap();
+        assert!(config.is_enabled(vendor));
+        assert_eq!(
+            config.resolve_account_api_key_for(vendor, None).unwrap(),
+            "example-key"
+        );
+        #[cfg(unix)]
+        assert!(config.has_inline_secrets());
+    }
+
+    #[test]
+    fn openkodo_is_opt_in_and_resolves_its_inline_key() {
+        let vendor = VendorId::OpenKodo;
+        assert!(!Config::default().is_enabled(vendor));
+        assert!(!vendor.auto_detectable());
+        assert_eq!(
+            Config::default().api_key_env_for(vendor),
+            "OPENKODO_API_KEY"
+        );
+        let config: Config = toml::from_str(
+            "[openkodo]\nenabled = true\napi_key_env = \"\"\napi_key = \"example-key\"",
         )
         .unwrap();
         assert!(config.is_enabled(vendor));
