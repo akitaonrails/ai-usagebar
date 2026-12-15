@@ -58,6 +58,8 @@ impl Alert {
 pub struct Sample {
     entry: String,
     label: String,
+    #[serde(default)]
+    window_secs: Option<u64>,
     at: i64,
     reset: i64,
     percent: f64,
@@ -99,15 +101,20 @@ pub fn update_history(path: &Path, entries: &[Value], now: i64) -> std::io::Resu
             if m["headline"] != "percent" || !(0.0..=100.0).contains(&percent) {
                 continue;
             }
-            if samples
-                .iter()
-                .any(|s| s.entry == id && s.label == label && s.at == at && s.reset == reset)
-            {
+            let window_secs = m["window_secs"].as_u64();
+            if samples.iter().any(|s| {
+                s.entry == id
+                    && s.label == label
+                    && s.window_secs == window_secs
+                    && s.at == at
+                    && s.reset == reset
+            }) {
                 continue;
             }
             samples.push(Sample {
                 entry: id.into(),
                 label: label.into(),
+                window_secs,
                 at,
                 reset,
                 percent,
@@ -136,10 +143,14 @@ fn recent_rate(
         return None;
     }
     let used = metric["percent"].as_f64()?;
+    // A sibling window can disappear between reports. Even a unique label
+    // today cannot identify the duration of a sample from an older build.
+    let window_secs = metric["window_secs"].as_u64()?;
     let mut chain: Vec<&Sample> = Vec::new();
     for s in samples.iter().filter(|s| {
         Some(s.entry.as_str()) == entry["id"].as_str()
             && Some(s.label.as_str()) == metric["label"].as_str()
+            && s.window_secs == Some(window_secs)
             && (s.reset - reset).abs() <= 120
             && s.at >= at - i64::from(recent_hours.clamp(1, MAX_RECENT_HOURS)) * 3600
             && s.at <= at
@@ -394,6 +405,7 @@ mod tests {
         Sample {
             entry: "a".into(),
             label: "Weekly".into(),
+            window_secs: Some(604_800),
             at,
             reset: NOW + 86400,
             percent: p,
@@ -581,6 +593,46 @@ mod tests {
     fn provider(id: &str, metrics: Vec<Value>) -> Value {
         json!({"id":id,"display_name":id,"status":"ready","stale":false,"fetched_at":now().to_rfc3339(),"metrics":metrics})
     }
+    #[test]
+    fn recent_rate_uses_the_weekly_pool_when_resets_coincide() {
+        let dir = tempfile::tempdir().unwrap();
+        // Antigravity reports Gemini under both Session and Weekly. The
+        // session comes first, and both windows can end at the same instant.
+        for (at, session, weekly) in [(NOW - 1800, 10.0, 60.0), (NOW, 11.0, 61.0)] {
+            let mut e = provider(
+                "antigravity",
+                vec![
+                    metric("Gemini", session, Some(18_000), 7200),
+                    metric("Gemini", weekly, Some(604_800), 7200),
+                ],
+            );
+            e["fetched_at"] = json!(DateTime::from_timestamp(at, 0).unwrap().to_rfc3339());
+            let samples = update_history(dir.path(), std::slice::from_ref(&e), at).unwrap();
+            if at == NOW {
+                assert_eq!(samples.len(), 4);
+                let rows = rank(&[e], &samples, now());
+                assert_eq!(rows[0]["recent_percent_per_hour"], 2.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_weekly_only_report_cannot_identify_a_legacy_session_sample() {
+        // Older reports could store only the first Gemini row (Session).
+        // A later report may have just Weekly with the same reset.
+        let old: Sample = serde_json::from_value(json!({
+            "entry": "antigravity", "label": "Gemini", "at": NOW - 1800,
+            "reset": NOW + 7200, "percent": 10
+        }))
+        .unwrap();
+        let weekly = provider(
+            "antigravity",
+            vec![metric("Gemini", 61.0, Some(604_800), 7200)],
+        );
+        let rows = rank(&[weekly], &[old], now());
+        assert_eq!(rows[0]["recent_percent_per_hour"], Value::Null);
+    }
+
     #[test]
     fn the_binding_weekly_window_is_the_measure() {
         // Claude: session, shared week and a lighter per-model week.

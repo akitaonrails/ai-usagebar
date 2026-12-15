@@ -313,9 +313,13 @@ off removes the switcher, the bar alert and the shortcut.
 While the view is on, the plugin runs `usage --json --priorities` with the
 settings below. While it is off, the plugin runs the plain `usage --json` and
 nothing is recorded. The Rust backend owns the ranking, the rates and the
-urgency rule; the plugin only formats them. The history lives in
-`~/.cache/ai-usagebar/priority/history.json`: provider and metric ids,
-percentages and timestamps for the last 25 hours, at most 16,384 samples.
+urgency rule. The plugin only formats them. The history lives in
+`~/.cache/ai-usagebar/priority/history.json` and stores provider and metric IDs,
+window durations, percentages, and timestamps for the last 25 hours, up to
+16,384 samples. Different windows keep separate rates even when their labels
+and reset times match. Older samples without a window duration cannot
+identify the quota. After upgrading, the recent rate becomes available
+again once matching readings span at least 30 minutes.
 
 Each card shows the provider's position, its state (urgent, spare quota, on
 pace, exhausted, unavailable or no forecast) and a one-line summary. Hover for

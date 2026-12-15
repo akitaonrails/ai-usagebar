@@ -19,6 +19,9 @@
 - Quota alerts no longer repeat when small advances of a rolling reset
   add up to more than 90 minutes without a new threshold crossing.
 
+- `usage --json --priorities` keeps the weekly Gemini consumption rate
+  separate from session usage even when the two windows reset together.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
