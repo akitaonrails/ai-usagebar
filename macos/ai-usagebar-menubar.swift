@@ -3021,8 +3021,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard let snap = parse(text, vendor: baseVendorId(VENDOR)) else {
             lastSnapshot = nil
-            let appearance = statusItem.button?.effectiveAppearance ?? NSApp.effectiveAppearance
-            statusItem.button?.attributedTitle = run(stripMarkup(text), menuBarTextColor(appearance))  // Loading… / ⚠
+            for item in rows.values { item.isHidden = true }
+            if let button = statusItem?.button {
+                button.attributedTitle = run(stripMarkup(text), menuBarTextColor(button.effectiveAppearance))
+            }
             let errorMsg = (obj["tooltip"] as? String).flatMap { $0.isEmpty ? nil : stripMarkup($0) }
                 ?? "\(entryDisplayName(VENDOR)) · \(stripMarkup(text))"
             headerItem.attributedTitle = run(errorMsg, .labelColor, NSFont.boldSystemFont(ofSize: 13))

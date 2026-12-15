@@ -5,6 +5,9 @@
 - Anthropic API monthly limits retain cents in the bar, tooltip, placeholders,
   TUI, and usage report. A $0.40 limit no longer appears as $0.
 
+- The legacy macOS dropdown hides old quota values when a refresh returns
+  only a loading message or warning for the selected provider.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
