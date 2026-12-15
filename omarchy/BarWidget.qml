@@ -237,39 +237,15 @@ BarWidget {
   }
 
   // Wheel and two-finger scrolling over the bar step through the providers it
-  // is showing, on whichever axis dominates the gesture. A swipe arrives as a
-  // burst of small deltas, so accumulate travel until the step threshold and
-  // ignore the rest of the gesture until it settles, like the hardware monitor
-  // carousel.
-  property real entryScrollTravel: 0
-  property string entryScrollUnit: ""
-  property bool entryScrollStepped: false
-  property real lastEntryWheelAt: 0
-
-  function resetEntryScroll() {
-    entryScrollTravel = 0
-    entryScrollUnit = ""
-    entryScrollStepped = false
-  }
+  // is showing (Model.barWheelStep): one step per wheel notch, one per swipe.
+  // The swipe's latch clears once the deltas stop for 220 ms.
+  property var entryWheel: ({})
 
   function handleEntryWheel(wheel) {
-    var now = Date.now()
-    if (now - lastEntryWheelAt > 240) resetEntryScroll()
-    lastEntryWheelAt = now
     entryScrollResetTimer.restart()
-
-    var scroll = Model.barScrollStep(wheel.pixelDelta.x, wheel.pixelDelta.y,
-      wheel.angleDelta.x, wheel.angleDelta.y, wheel.inverted)
-    if (!scroll) return false
-    if (entryScrollStepped) return true
-    if (entryScrollUnit !== scroll.unit || entryScrollTravel * scroll.delta < 0)
-      entryScrollTravel = 0
-    entryScrollUnit = scroll.unit
-    entryScrollTravel += scroll.delta
-    if (Math.abs(entryScrollTravel) >= scroll.threshold) {
-      root.stepEntry(entryScrollTravel > 0 ? 1 : -1)
-      entryScrollStepped = true
-    }
+    root.entryWheel = Model.barWheelStep(root.entryWheel, wheel.pixelDelta.x,
+      wheel.pixelDelta.y, wheel.angleDelta.x, wheel.angleDelta.y)
+    if (root.entryWheel.step !== 0) root.stepEntry(root.entryWheel.step)
     return true
   }
 
@@ -624,7 +600,7 @@ BarWidget {
     id: entryScrollResetTimer
     interval: 220
     repeat: false
-    onTriggered: root.resetEntryScroll()
+    onTriggered: root.entryWheel = ({})
   }
 
   // Own the wheel above the button's MouseArea so a touchpad swipe cannot step

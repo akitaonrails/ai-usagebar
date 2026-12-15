@@ -2344,22 +2344,37 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.equal(model.adjacentBarEntryId(bar, 'a', 0), '');
   assert.equal(model.adjacentBarEntryId(null, 'a', 1), '');
 
-  // Two-finger trackpad gestures switch on either axis, using pixels when the
-  // platform sends them and angle deltas otherwise, like the hardware monitor
-  // carousel. Zero, non-finite, and inverted inputs keep the same contract.
-  assert.deepEqual(
-    { ...model.barScrollStep(0, 0, 0, 120, false) },
-    { delta: 120, unit: 'angle', threshold: 20 });
-  assert.deepEqual(
-    { ...model.barScrollStep(8, 15, 0, 0, false) },
-    { delta: 15, unit: 'pixels', threshold: 12 });
-  assert.deepEqual(
-    { ...model.barScrollStep(15, 0, 120, 0, false) },
-    { delta: 15, unit: 'pixels', threshold: 12 });
-  assert.equal(model.barScrollStep(0, 0, -120, 0, false).delta, -120);
-  assert.equal(model.barScrollStep(0, 0, 120, 0, true).delta, -120);
-  assert.equal(model.barScrollStep(NaN, 0, 0, 0, false), null);
-  assert.equal(model.barScrollStep(0, 0, 0, 0, false), null);
+  // Feed a sequence of [pixelX, pixelY, angleX, angleY] events through the
+  // reducer, as the bar does, and collect the provider steps it takes.
+  const wheelSteps = (events, state = {}) => events.map(([px, py, ax, ay]) => {
+    state = model.barWheelStep(state, px, py, ax, ay);
+    return state.step;
+  }).filter(step => step !== 0);
+  // A mouse notch is one step; wheel down (negative) is next, as in the
+  // shell's Workspaces and media widgets.
+  assert.deepEqual(wheelSteps([[0, 0, 0, -120]]), [1]);
+  assert.deepEqual(wheelSteps([[0, 0, 0, 120]]), [-1]);
+  assert.deepEqual(wheelSteps([[0, 0, 0, -120], [0, 0, 0, -120], [0, 0, 0, -120]]), [1, 1, 1],
+    'a fast spin moves once per notch, not once per burst');
+  assert.deepEqual(wheelSteps([[0, 0, 0, -40], [0, 0, 0, -40], [0, 0, 0, -40]]), [1],
+    'high-resolution wheels add up to a notch');
+  assert.deepEqual(wheelSteps([[0, 0, 0, -480]]), [1], 'a scaled notch still moves once');
+  assert.deepEqual(wheelSteps([[0, 0, 0, -60], [0, 0, 0, 60]]), [], 'a reversal starts over');
+  // A two-finger swipe steps once on either axis, whatever its length.
+  const swipe = (dx, dy) => Array.from({length: 30}, () => [dx, dy, dx * 8, dy * 8]);
+  assert.deepEqual(wheelSteps(swipe(0, -3)), [1]);
+  assert.deepEqual(wheelSteps(swipe(0, 3)), [-1]);
+  assert.deepEqual(wheelSteps(swipe(-3, 1)), [1], 'the dominant axis decides');
+  assert.deepEqual(wheelSteps(swipe(3, -1)), [-1]);
+  assert.deepEqual(wheelSteps([[0, -5, 0, 0], [0, -5, 0, 0]]), [], 'below 12 px nothing moves');
+  // Once the gesture settles (the bar resets the state), the next swipe steps.
+  const latched = model.barWheelStep({}, 0, -20, 0, 0);
+  assert.equal(latched.step, 1);
+  assert.equal(model.barWheelStep(latched, 0, -20, 0, 0).step, 0);
+  assert.equal(model.barWheelStep({}, 0, -20, 0, 0).step, 1);
+  assert.equal(model.barWheelStep({}, NaN, 0, 0, 0).step, 0);
+  assert.equal(model.barWheelStep({}, 0, 0, 0, 0).step, 0);
+  assert.equal(model.barWheelStep(null, 0, 0, 0, -120).step, 1);
 }
 
 {
@@ -2377,9 +2392,10 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.match(barWidgetSource, /function stepEntry\(direction\) \{\s*if \(!panelItem \|\| !direction\) return\s*var dir = direction > 0 \? 1 : -1\s*pendingStepDirection = dir\s*pendingStepAt = Date\.now\(\)\s*panelItem\.selectAdjacentBarEntry\(dir\)/);
   assert.match(barWidgetSource, /function nextEntry\(\) \{\s*root\.stepEntry\(1\)/);
   assert.match(barWidgetSource, /function handleEntryWheel\(wheel\)/);
-  assert.match(barWidgetSource, /Model\.barScrollStep\(wheel\.pixelDelta\.x, wheel\.pixelDelta\.y,\s*wheel\.angleDelta\.x, wheel\.angleDelta\.y, wheel\.inverted\)/);
-  assert.match(barWidgetSource, /root\.stepEntry\(entryScrollTravel > 0 \? 1 : -1\)/);
-  assert.doesNotMatch(barWidgetSource, /selectAdjacentBarEntry\(entryScrollTravel/);
+  assert.match(barWidgetSource, /root\.entryWheel = Model\.barWheelStep\(root\.entryWheel, wheel\.pixelDelta\.x,\s*wheel\.pixelDelta\.y, wheel\.angleDelta\.x, wheel\.angleDelta\.y\)/);
+  assert.match(barWidgetSource, /if \(root\.entryWheel\.step !== 0\) root\.stepEntry\(root\.entryWheel\.step\)/);
+  assert.match(barWidgetSource, /onTriggered: root\.entryWheel = \(\{\}\)/);
+  assert.doesNotMatch(barWidgetSource, /wheel\.inverted/, 'direction follows the shell widgets, not the finger');
   assert.doesNotMatch(barWidgetSource, /selectAdjacentBarEntry\(1\)/);
   // Chip switch transition matches the hardware monitor carousel: departing
   // chip slides out (110 ms) while fading (85 ms), incoming slides in with

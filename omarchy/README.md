@@ -39,10 +39,11 @@ omarchy plugin remove akitaonrails.ai-usagebar
 ## Controls
 
 - Bar: left-click opens the native Quattro usage panel; right-click
-  intentionally launches `ai-usagebar-tui` in a terminal; middle-click, the
-  mouse wheel, or a two-finger touchpad scroll switches to the next provider
-  the bar is showing, one entry per gesture on either axis, sliding the single
-  provider chip out and the next one in like the hardware monitor carousel. A provider
+  intentionally launches `ai-usagebar-tui` in a terminal; middle-click switches
+  to the next provider the bar is showing. The mouse wheel moves one provider
+  per notch (down is next, as in the workspace switcher), and a two-finger
+  touchpad swipe on either axis moves one provider per swipe. A single
+  provider chip slides out and the next one slides in. A provider
   hidden from the bar stays in the panel. With **Show all providers** on the
   bar draws one chip per entry, and left-clicking a chip opens the panel on
   the entry that chip stands for (clicking the chip the panel already shows

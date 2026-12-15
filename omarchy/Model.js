@@ -1938,23 +1938,38 @@ function adjacentBarEntryId(entries, selectedId, delta) {
     ? String(entry.id) : ""
 }
 
-// Wheel and touchpad gestures over the bar step through the providers it is
-// showing. A two-finger swipe can arrive on either axis and as a burst of small
-// pixel deltas, so take the dominant axis and let the caller accumulate travel
-// against a unit-specific threshold (the hardware monitor carousel does the
-// same). Inverted scrolling reverses the direction.
-function barScrollStep(pixelX, pixelY, angleX, angleY, inverted) {
+// Wheel and touchpad input over the bar, reduced to provider steps. Pass the
+// previous result back as `state` (or {} once the gesture settles); `step` is
+// 1 for the next provider, -1 for the previous one, 0 for none.
+//
+// Direction follows the shell's own widgets (Workspaces, media): a negative
+// delta, wheel down, is the next entry. A mouse notch (angle units only) is one
+// step, adding up smaller high-resolution deltas to 120 like Util.wheelSteps,
+// so a fast spin still moves once per notch. A two-finger swipe sends many
+// small pixel deltas on either axis; it steps once at 12 px and then holds
+// until the gesture settles.
+function barWheelStep(state, pixelX, pixelY, angleX, angleY) {
+  var prev = state || {}
+  var travel = Number(prev.travel) || 0
+  var held = {travel: travel, unit: prev.unit || "", latched: prev.latched === true, step: 0}
   var pixels = pixelX !== 0 || pixelY !== 0
   var x = pixels ? pixelX : angleX
   var y = pixels ? pixelY : angleY
-  if (!isFinite(x) || !isFinite(y)) return null
-  var dominant = Math.abs(x) >= Math.abs(y) ? x : y
-  if (dominant === 0) return null
-  return {
-    delta: inverted ? -dominant : dominant,
-    unit: pixels ? "pixels" : "angle",
-    threshold: pixels ? 12 : 20
+  if (!isFinite(x) || !isFinite(y)) return held
+  var delta = Math.abs(x) >= Math.abs(y) ? x : y
+  if (delta === 0) return held
+  var unit = pixels ? "pixels" : "angle"
+  if (prev.unit !== unit || travel * delta < 0) travel = 0
+  if (unit === "angle") {
+    travel += Math.max(-120, Math.min(120, delta))
+    if (Math.abs(travel) < 120) return {travel: travel, unit: unit, latched: false, step: 0}
+    var notch = travel < 0 ? -120 : 120
+    return {travel: travel - notch, unit: unit, latched: false, step: notch < 0 ? 1 : -1}
   }
+  if (prev.latched === true && prev.unit === unit) return held
+  travel += delta
+  if (Math.abs(travel) < 12) return {travel: travel, unit: unit, latched: false, step: 0}
+  return {travel: 0, unit: unit, latched: true, step: travel < 0 ? 1 : -1}
 }
 
 function providerDisplaySummary(rows) {
