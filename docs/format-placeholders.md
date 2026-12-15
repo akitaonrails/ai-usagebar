@@ -435,7 +435,8 @@ spend from completed daily buckets in the Admin API `cost_report`.
 empty when the report has no dated bucket).
 
 - With a positive finite `monthly_limit`, the headline looks like
-  `$1.34 / $1000 · 0%`.
+  `$1.34 / $1000 · 0%`. The headline and `{aapi_limit}` keep cents for
+  fractional limits, as in `$3.75 / $7.50 · 50%`.
 - Without a limit, it looks like `$1.34/mo`.
 - `{plan}`, `{session_pct}`, and `{weekly_pct}` are generic aliases. Both
   percentage aliases use spend versus limit.
