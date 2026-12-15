@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The legacy macOS dropdown hides old quota values when a refresh returns
+  only a loading message or warning for the selected provider.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added

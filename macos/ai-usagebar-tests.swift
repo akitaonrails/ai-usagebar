@@ -9,7 +9,7 @@
 // Run:  ./macos/run-tests.sh
 // Gate: pure-logic regression coverage for the review fixes.
 
-import Foundation
+import AppKit
 
 private var failures = 0
 
@@ -244,6 +244,22 @@ func snapshot(_ format: String, vendor: String, fields: [String]) -> Snapshot? {
         return tok
     }.joined(separator: ";;")
     return parse(joined + ";;__aiub_end__", vendor: vendor)
+}
+
+func testUnavailableReadingHidesPreviousUsage() {
+    for status in ["Loading…", "⚠"] {
+        let app = AppDelegate()
+        for key in ["session", "weekly", "sonnet", "extra"] {
+            app.rows[key] = NSMenuItem()
+        }
+        app.lastSnapshot = parse("Pro;;62;;1h;;81;;2d;;;;;;;;;;", vendor: "anthropic")
+        app.consume(#"{"text":"\#(status)","tooltip":"No reading"}"#)
+        assertNil(app.lastSnapshot, "\(status) clears the previous snapshot")
+        assertEqual(app.rows.values.allSatisfy { $0.isHidden }, true,
+                    "\(status) hides the previous usage rows")
+        assertEqual(app.headerItem.attributedTitle?.string, "No reading",
+                    "\(status) keeps the CLI explanation")
+    }
 }
 
 func testParserBalances() {
@@ -1677,6 +1693,7 @@ struct TestRunner {
         testRingArc()
         testTomlParsing()
         testParserBalances()
+        testUnavailableReadingHidesPreviousUsage()
         testKimiMonthlyMirror()
         testOverviewHeadline()
         testVendorCycle()

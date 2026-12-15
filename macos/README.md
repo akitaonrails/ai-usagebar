@@ -360,6 +360,9 @@ Runs `ai-usagebar --vendor <v> --format '{plan};;{session_pct};;…'`, parses th
 Waybar JSON (`{text, …}`), and draws the bars as colored `NSAttributedString`s
 in the status item and the dropdown. The subprocess runs **off the main thread**
 (`DispatchQueue.global` → back to `.main` for UI), so the UI never blocks.
+In single-provider mode, a loading or warning response without a reading
+hides previous usage rows. The dropdown shows the CLI message until the
+next usable reading arrives.
 
 ### Enable a connected provider
 
