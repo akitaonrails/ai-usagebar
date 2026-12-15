@@ -1026,7 +1026,7 @@ fn anthropic_api_sections(s: &crate::usage::AnthropicApiSnapshot) -> SectionBuil
     // notification dedupe key, the popover's stars and hidden rows, Omarchy's
     // pick of a balance row. The covered day changes daily, so it gets a row of
     // its own instead (#470).
-    match (s.limit.filter(|l| *l > 0.0), s.pct()) {
+    match (s.fmt_limit(), s.pct()) {
         (Some(limit), Some(pct)) => {
             let p = pct.clamp(0, 100) as u16;
             v.push_metric(
@@ -1034,7 +1034,7 @@ fn anthropic_api_sections(s: &crate::usage::AnthropicApiSnapshot) -> SectionBuil
                     label: "Spend (mo)".into(),
                     pct: p,
                     severity: severity_for(pct),
-                    value_label: format!("{} of ${:.0}", usd(s.spent), limit),
+                    value_label: format!("{} of {limit}", usd(s.spent)),
                     footnote: format!("{pct}% of monthly limit"),
                 },
                 None,
@@ -3427,6 +3427,21 @@ mod tests {
         assert_eq!(headline_pct(&snapshot), None);
         let (_, cells) = compact_cells(&snapshot);
         assert_eq!(cells[0].0, "$42.50");
+    }
+
+    #[test]
+    fn fractional_monthly_limit_keeps_cents_in_anthropic_api_spend() {
+        let snapshot = VendorSnapshot::AnthropicApi(crate::usage::AnthropicApiSnapshot {
+            spent: 3.75,
+            limit: Some(7.50),
+            covered_through: None,
+        });
+        let sections = sections_for(&ready(snapshot), now(), 5);
+        let spend = sections.iter().find_map(|section| match section {
+            Section::Metric { value_label, .. } => Some(value_label.as_str()),
+            _ => None,
+        });
+        assert_eq!(spend, Some("$3.75 of $7.50"));
     }
 
     /// The spend row's label is its name to the notification dedupe key, the

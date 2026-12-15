@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- Anthropic API monthly limits retain cents in the bar, tooltip, placeholders,
+  TUI, and usage report. A $0.40 limit no longer appears as $0.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added

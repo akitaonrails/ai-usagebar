@@ -22,14 +22,13 @@ pub const DEFAULT_FORMAT: &str = "{aapi_headline}";
 /// Bar headline: spend-vs-limit with a % when a limit is configured, otherwise
 /// just the month-to-date spend.
 fn headline(snap: &AnthropicApiSnapshot) -> String {
-    match snap.limit {
-        Some(l) if l > 0.0 => format!(
-            "{} / ${:.0} · {}%",
+    match snap.fmt_limit() {
+        Some(limit) => format!(
+            "{} / {limit} · {}%",
             usd(snap.spent),
-            l,
             snap.pct().unwrap_or(0)
         ),
-        _ => format!("{}/mo", usd(snap.spent)),
+        None => format!("{}/mo", usd(snap.spent)),
     }
 }
 
@@ -55,12 +54,7 @@ pub fn build_placeholders(snap: &AnthropicApiSnapshot) -> HashMap<&'static str, 
                 .map(|date| date.to_string())
                 .unwrap_or_default(),
         ),
-        (
-            "aapi_limit",
-            snap.limit
-                .map(|l| format!("${l:.0}"))
-                .unwrap_or_else(|| "—".into()),
-        ),
+        ("aapi_limit", snap.fmt_limit().unwrap_or_else(|| "—".into())),
         ("aapi_pct", pct.to_string()),
     ])
 }
@@ -139,14 +133,14 @@ fn render_tooltip(
         "   <span font_weight='bold' foreground='{color}'>{spent}</span>",
         spent = escape(&usd(snap.spent))
     )));
-    match snap.limit {
-        Some(l) if l > 0.0 => {
+    match snap.fmt_limit() {
+        Some(limit) => {
             lines.push(TooltipLine::Body(format!(
-                " <span foreground='{dim}'>     of ${l:.0} limit ({pct}%)</span>",
+                " <span foreground='{dim}'>     of {limit} limit ({pct}%)</span>",
                 pct = snap.pct().unwrap_or(0)
             )));
         }
-        _ => {
+        None => {
             lines.push(TooltipLine::Body(format!(
                 " <span foreground='{dim}'>     no monthly limit set (add `monthly_limit` under [anthropic_api])</span>"
             )));
@@ -262,10 +256,20 @@ mod tests {
     }
 
     #[test]
+    fn fractional_monthly_limit_keeps_cents_in_the_bar_and_tooltip() {
+        let (snap, o) = outcome(0.20, Some(0.40));
+        let out = render(&o, &snap, &Theme::default(), &opts(), Utc::now());
+        assert!(out.text.contains("$0.20 / $0.40 · 50%"), "{}", out.text);
+        assert!(out.tooltip.contains("of $0.40 limit (50%)"));
+        assert_eq!(build_placeholders(&snap)["aapi_limit"], "$0.40");
+    }
+
+    #[test]
     fn headline_without_limit_shows_monthly_spend() {
         let (snap, o) = outcome(1.34, None);
         let out = render(&o, &snap, &Theme::default(), &opts(), Utc::now());
         assert!(out.text.contains("$1.34/mo"));
+        assert_eq!(build_placeholders(&snap)["aapi_limit"], "—");
         assert!(out.tooltip.contains("no monthly limit set"));
         assert!(out.tooltip.contains("Month to date (through Oct 17)"));
     }

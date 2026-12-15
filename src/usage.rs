@@ -676,6 +676,13 @@ pub struct AnthropicApiSnapshot {
 impl Eq for AnthropicApiSnapshot {}
 
 impl AnthropicApiSnapshot {
+    /// Keep whole-dollar budgets compact while preserving cents.
+    pub fn fmt_limit(&self) -> Option<String> {
+        self.limit
+            .filter(|l| l.is_finite() && *l > 0.0)
+            .map(|limit| crate::format::usd(limit).trim_end_matches(".00").to_owned())
+    }
+
     /// Spend as an integer percentage of the configured limit; `None` when no
     /// positive limit is set.
     pub fn pct(&self) -> Option<i32> {
