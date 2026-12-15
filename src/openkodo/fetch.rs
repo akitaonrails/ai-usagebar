@@ -171,13 +171,19 @@ mod tests {
             .unwrap();
         ok.remove_async().await;
 
-        let _rejected = server
-            .mock("GET", ROUTE)
-            .with_status(401)
-            .with_body("request declined for user@example.test")
-            .expect(2)
-            .create_async()
-            .await;
+        let mut rejected = Vec::new();
+        for key in ["example-first-key", "example-second-key"] {
+            rejected.push(
+                server
+                    .mock("GET", ROUTE)
+                    .match_header("authorization", format!("Bearer {key}").as_str())
+                    .with_status(401)
+                    .with_body("request declined for user@example.test")
+                    .expect(1)
+                    .create_async()
+                    .await,
+            );
+        }
         let stale = fetch_snapshot_at(&client, "example-first-key", &cache, Duration::ZERO, &url)
             .await
             .unwrap();
@@ -197,6 +203,9 @@ mod tests {
         assert!(
             matches!(error, AppError::Http { status: 401, body } if body == AUTH_FAILURE_MESSAGE)
         );
+        for mock in rejected {
+            mock.assert_async().await;
+        }
     }
 
     #[tokio::test]

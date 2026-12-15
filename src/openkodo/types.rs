@@ -20,8 +20,10 @@ struct Response {
     resets_7d_at: Option<DateTime<Utc>>,
     plan_used_pct: Option<f64>,
     period_end: Option<DateTime<Utc>>,
+    /// Raw rows: the docs call these estimates and give no field types, so a
+    /// row that does not parse is dropped instead of failing the windows.
     #[serde(default)]
-    model_windows: Option<Vec<OpenKodoModel>>,
+    model_windows: Option<Vec<serde_json::Value>>,
 }
 
 /// A percentage the response leaves out is an unreported window, never 0%.
@@ -57,7 +59,12 @@ pub(super) fn parse_snapshot(bytes: &[u8]) -> Result<OpenKodoSnapshot> {
         session: window(response.window_5h_used_pct, response.resets_5h_at),
         weekly: window(response.window_7d_used_pct, response.resets_7d_at),
         monthly: window(response.plan_used_pct, response.period_end),
-        models: response.model_windows.unwrap_or_default(),
+        models: response
+            .model_windows
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| serde_json::from_value::<OpenKodoModel>(row).ok())
+            .collect(),
     })
 }
 
@@ -91,6 +98,23 @@ mod tests {
         assert_eq!(snap.weekly, None);
         assert_eq!(snap.monthly.unwrap().pct(), 0);
         assert!(snap.models.is_empty());
+    }
+
+    #[test]
+    fn a_malformed_model_row_is_dropped_without_losing_the_windows() {
+        let snap = parse_snapshot(
+            br#"{"window_5h_used_pct": 12, "model_windows": [
+                {"model": "kodo-1", "used": 10, "limit": 19323.4},
+                {"model": "kodo-2", "used": 3, "limit": null},
+                {"used": 1, "limit": 2},
+                "kodo-3",
+                {"model": "kodo-4", "used": 5, "limit": 50}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(snap.session.unwrap().pct(), 12);
+        assert_eq!(snap.models.len(), 1);
+        assert_eq!(snap.models[0].model, "kodo-4");
     }
 
     #[test]
