@@ -10,10 +10,15 @@
 //! pointers. The projection is small, holds only what the user chose, and
 //! round-trips through serde, so the fallback parse is `serde_json::from_slice`.
 //!
-//! A projection is already in the units its rows' `scale` asked for, so the
-//! payload also identifies those scales. A cache written under different ones is
-//! skipped on both paths, fresh reuse and stale fallback: a changed `scale`
-//! must never leave the old units on screen until the cache ages out.
+//! A projection is only right for the settings that produced it, so the payload
+//! carries a digest of them: the request (`url`, `headers`), the plan mapping,
+//! every metric and text row in order (pointers, currency, window), and the
+//! rows' `scale`. The key is not part of it — a rotated key still reads the
+//! same account. A cache written under other settings is skipped on both
+//! paths, fresh reuse and stale fallback: an edited pointer, currency or scale
+//! must never leave the old figures on screen until the cache ages out (#768).
+//! A bare snapshot from an older build cannot say which settings made it, so it
+//! is refetched once instead of trusted.
 
 use std::time::Duration;
 
@@ -59,17 +64,17 @@ pub(crate) async fn fetch_snapshot_scaled(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let scale_key = scale_key(scales)?;
-    let parse = |bytes: &[u8]| parse_cache(bytes, scale_key);
+    let key = projection_key(spec, scales)?;
+    let parse = |bytes: &[u8]| parse_cache(bytes, &key);
     if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, parse)? {
         return Ok(outcome);
     }
-    // Refetch an unreadable projection or one made with different scales
+    // Refetch an unreadable projection or one made with different settings
     // once any active 429 cooldown ends.
 
     match fetch_live(client, spec, scales, api_key).await {
         Ok(snap) => {
-            let bytes = serialize_cache(&snap, scale_key)?;
+            let bytes = serialize_cache(&snap, &key)?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
@@ -87,41 +92,55 @@ pub(crate) async fn fetch_snapshot_scaled(
     }
 }
 
-/// Keep scaled snapshots nested so old builds cannot display them as bare
-/// unscaled snapshots after a downgrade.
+/// The snapshot nested under the digest of the settings that produced it. The
+/// nesting also keeps builds that cached a bare snapshot from displaying it.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct ScaledProjection<S> {
-    scale_key: [u8; 32],
+struct Projection<S> {
+    projection_key: [u8; 32],
     snapshot: S,
 }
 
-fn scale_key(scales: &CustomRowScales) -> Result<Option<[u8; 32]>> {
-    if scales.is_empty() {
-        return Ok(None);
-    }
-    // Sorted row maps have a stable representation. Hash it so cache
-    // validation never has to round-trip a float or store a redacted string.
-    Ok(Some(Sha256::digest(serde_json::to_vec(scales)?).into()))
+/// Everything in `spec` and `scales` that decides the projected figures, and
+/// nothing that names the credential.
+#[derive(serde::Serialize)]
+struct ProjectionSettings<'a> {
+    url: &'a str,
+    headers: &'a std::collections::BTreeMap<String, String>,
+    plan: &'a Option<String>,
+    plan_path: &'a Option<String>,
+    metrics: &'a [crate::config::CustomMetricSpec],
+    texts: &'a [crate::config::CustomTextSpec],
+    scales: &'a CustomRowScales,
 }
 
-fn serialize_cache(snapshot: &CustomSnapshot, scale_key: Option<[u8; 32]>) -> Result<Vec<u8>> {
-    Ok(match scale_key {
-        Some(scale_key) => serde_json::to_vec(&ScaledProjection {
-            scale_key,
-            snapshot,
-        })?,
-        None => serde_json::to_vec(snapshot)?,
-    })
-}
-
-fn parse_cache(bytes: &[u8], scale_key: Option<[u8; 32]>) -> Result<CustomSnapshot> {
-    let Some(scale_key) = scale_key else {
-        return Ok(serde_json::from_slice(bytes)?);
+fn projection_key(spec: &CustomProviderConfig, scales: &CustomRowScales) -> Result<[u8; 32]> {
+    let settings = ProjectionSettings {
+        url: &spec.url,
+        headers: &spec.headers,
+        plan: &spec.plan,
+        plan_path: &spec.plan_path,
+        metrics: &spec.metrics,
+        texts: &spec.texts,
+        scales,
     };
-    let cached: ScaledProjection<CustomSnapshot> = serde_json::from_slice(bytes)?;
-    if cached.scale_key != scale_key {
+    // Fields serialize in declaration order and the maps are sorted, so the
+    // digest is stable. Hashing keeps the URL (which may carry a query token)
+    // off disk and never round-trips a float.
+    Ok(Sha256::digest(serde_json::to_vec(&settings)?).into())
+}
+
+fn serialize_cache(snapshot: &CustomSnapshot, key: &[u8; 32]) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&Projection {
+        projection_key: *key,
+        snapshot,
+    })?)
+}
+
+fn parse_cache(bytes: &[u8], key: &[u8; 32]) -> Result<CustomSnapshot> {
+    let cached: Projection<CustomSnapshot> = serde_json::from_slice(bytes)?;
+    if cached.projection_key != *key {
         return Err(AppError::Schema(
-            "cached custom projection was made with a different `scale`".to_string(),
+            "cached custom projection was made with different settings".to_string(),
         ));
     }
     Ok(cached.snapshot)
@@ -259,6 +278,14 @@ mod tests {
         }
     }
 
+    /// Cache `warm_snapshot` as if `spec` (unscaled) had produced it.
+    fn warm(cache: &Cache, spec: &CustomProviderConfig) {
+        let key = projection_key(spec, &CustomRowScales::default()).unwrap();
+        cache
+            .write_payload(&serialize_cache(&warm_snapshot(), &key).unwrap())
+            .unwrap();
+    }
+
     async fn fetch(
         spec: &CustomProviderConfig,
         key: &str,
@@ -341,10 +368,9 @@ mod tests {
             .await;
 
         let (_td, cache) = cache_fixture();
-        cache
-            .write_payload(&serde_json::to_vec(&warm_snapshot()).unwrap())
-            .unwrap();
-        let out = fetch(&spec_for(&server), KEY, &cache, Duration::from_secs(3600))
+        let spec = spec_for(&server);
+        warm(&cache, &spec);
+        let out = fetch(&spec, KEY, &cache, Duration::from_secs(3600))
             .await
             .unwrap();
         mock.assert_async().await;
@@ -473,28 +499,175 @@ mod tests {
         assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
     }
 
-    #[test]
-    fn an_unscaled_payload_is_the_bare_snapshot() {
-        // Caches written before `scale` existed must keep reading, and an
-        // unscaled provider keeps writing exactly what they contain.
-        let bare = serde_json::to_vec(&warm_snapshot()).unwrap();
-        let wrapped = serialize_cache(&warm_snapshot(), None).unwrap();
-        assert_eq!(wrapped, bare);
-        let read = parse_cache(&bare, None).unwrap();
-        assert_eq!(read, warm_snapshot());
-        let key = scale_key(&scales(0.01)).unwrap();
-        assert!(parse_cache(&bare, key).is_err());
+    #[tokio::test]
+    async fn a_bare_snapshot_from_an_older_build_is_refetched_once() {
+        // It cannot say which pointers produced it (#768), so it is neither
+        // reused while fresh nor offered as a stale fallback.
+        let mut server = mockito::Server::new_async().await;
+        let failing = server
+            .mock("GET", "/v1/usage")
+            .with_status(500)
+            .with_body("upstream exploded")
+            .expect(1)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let spec = spec_for(&server);
+        let ttl = Duration::from_secs(3600);
+        cache
+            .write_payload(&serde_json::to_vec(&warm_snapshot()).unwrap())
+            .unwrap();
+        let err = fetch(&spec, KEY, &cache, ttl).await.unwrap_err();
+        assert!(matches!(&err, AppError::Http { status: 500, .. }), "{err}");
+        failing.assert_async().await;
+        failing.remove_async().await;
+
+        let ok = server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(body())
+            .expect(1)
+            .create_async()
+            .await;
+        assert_eq!(
+            fetch(&spec, KEY, &cache, ttl)
+                .await
+                .unwrap()
+                .snapshot
+                .metrics[0]
+                .pct,
+            25
+        );
+        // Rewritten with its settings, the cache answers the next read.
+        assert_eq!(
+            fetch(&spec, KEY, &cache, ttl)
+                .await
+                .unwrap()
+                .snapshot
+                .metrics[0]
+                .pct,
+            25
+        );
+        ok.assert_async().await;
     }
 
     #[test]
-    fn a_pre_scale_build_cannot_reuse_a_scaled_projection() {
-        let key = scale_key(&scales(0.01)).unwrap();
-        let wrapped = serialize_cache(&warm_snapshot(), key).unwrap();
-        // The pre-scale parser deserialized CustomSnapshot directly. Losing
+    fn an_older_build_cannot_reuse_a_keyed_projection() {
+        let key = projection_key(&spec_at("https://x.test/u".into()), &scales(0.01)).unwrap();
+        let wrapped = serialize_cache(&warm_snapshot(), &key).unwrap();
+        // Builds before `scale` deserialized CustomSnapshot directly. Losing
         // the setting on downgrade should refetch, not display scaled units.
         assert!(serde_json::from_slice::<CustomSnapshot>(&wrapped).is_err());
-        assert!(parse_cache(&wrapped, None).is_err());
-        assert_eq!(parse_cache(&wrapped, key).unwrap(), warm_snapshot());
+        assert_eq!(parse_cache(&wrapped, &key).unwrap(), warm_snapshot());
+    }
+
+    #[test]
+    fn the_projection_key_follows_every_setting_but_the_credential() {
+        let base = spec_at("https://x.test/u".into());
+        let none = CustomRowScales::default();
+        let key = |spec: &CustomProviderConfig| projection_key(spec, &none).unwrap();
+        let edits: [fn(&mut CustomProviderConfig); 9] = [
+            |s| s.url = "https://x.test/other".into(),
+            |s| {
+                s.headers.insert("X-Org-Id".into(), "org_2".into());
+            },
+            |s| s.plan = Some("Pro".into()),
+            |s| s.plan_path = Some("/plan".into()),
+            |s| s.metrics[0].used = Some("/requests/remaining".into()),
+            |s| s.metrics[0].currency = Some("EUR".into()),
+            |s| s.metrics[0].window_secs = Some(3600),
+            |s| {
+                s.metrics.push(CustomMetricSpec {
+                    label: "Tokens".into(),
+                    percent: Some("/tokens/pct".into()),
+                    ..CustomMetricSpec::default()
+                })
+            },
+            |s| {
+                s.texts.push(crate::config::CustomTextSpec {
+                    label: "Tier".into(),
+                    value: "/tier".into(),
+                    currency: None,
+                })
+            },
+        ];
+        for (i, edit) in edits.iter().enumerate() {
+            let mut changed = base.clone();
+            edit(&mut changed);
+            assert_ne!(key(&changed), key(&base), "edit {i}");
+        }
+        assert_ne!(projection_key(&base, &scales(0.01)).unwrap(), key(&base));
+
+        let mut rotated = base.clone();
+        rotated.api_key = Some("sk-rotated".into());
+        rotated.api_key_env = "OTHER_KEY".into();
+        assert_eq!(key(&rotated), key(&base));
+    }
+
+    #[tokio::test]
+    async fn an_edited_pointer_refetches_instead_of_reusing_a_fresh_cache() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(r#"{"requests": {"used": 25, "remaining": 75, "limit": 100}}"#)
+            .expect(2)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let mut spec = spec_for(&server);
+        spec.metrics[0].used = Some("/requests/remaining".into());
+        let ttl = Duration::from_secs(3600);
+        let pct = |out: FetchOutcome| out.snapshot.metrics[0].pct;
+        assert_eq!(
+            pct(fetch_scaled(&spec, &scales(0.01), &cache, ttl)
+                .await
+                .unwrap()),
+            75
+        );
+        spec.metrics[0].used = Some("/requests/used".into());
+        assert_eq!(
+            pct(fetch_scaled(&spec, &scales(0.01), &cache, ttl)
+                .await
+                .unwrap()),
+            25
+        );
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn an_edited_currency_never_falls_back_to_the_old_symbol() {
+        let mut server = mockito::Server::new_async().await;
+        let ok = server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(body())
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let mut spec = spec_for(&server);
+        spec.metrics[0].currency = Some("USD".into());
+        let usd = fetch(&spec, KEY, &cache, Duration::ZERO).await.unwrap();
+        assert_eq!(usd.snapshot.metrics[0].footnote, "$25.00 of $100.00");
+        ok.remove_async().await;
+        server
+            .mock("GET", "/v1/usage")
+            .with_status(500)
+            .with_body("upstream exploded")
+            .create_async()
+            .await;
+
+        // Unchanged settings: the last projection is still right, marked stale.
+        assert!(
+            fetch(&spec, KEY, &cache, Duration::ZERO)
+                .await
+                .unwrap()
+                .stale
+        );
+        // Edited currency: the cached row carries the old symbol.
+        spec.metrics[0].currency = Some("EUR".into());
+        let err = fetch(&spec, KEY, &cache, Duration::ZERO).await.unwrap_err();
+        assert!(matches!(&err, AppError::Http { status: 500, .. }), "{err}");
     }
 
     #[tokio::test]
@@ -508,12 +681,9 @@ mod tests {
             .await;
 
         let (_td, cache) = cache_fixture();
-        cache
-            .write_payload(&serde_json::to_vec(&warm_snapshot()).unwrap())
-            .unwrap();
-        let out = fetch(&spec_for(&server), KEY, &cache, Duration::ZERO)
-            .await
-            .unwrap();
+        let spec = spec_for(&server);
+        warm(&cache, &spec);
+        let out = fetch(&spec, KEY, &cache, Duration::ZERO).await.unwrap();
         assert!(out.stale);
         assert_eq!(out.snapshot, warm_snapshot());
         let (code, msg) = out.last_error.expect("the 500 must be reported");
