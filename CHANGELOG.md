@@ -45,8 +45,6 @@
 - The KDE panel now stays within the selected vendor ring when a provider
   disappears. Tabs, cards, and scrolling follow the same visible vendor.
 
-### Fixed
-
 - Editing a `[[custom]]` provider's pointer, currency, plan mapping, URL, or
   headers now refetches instead of reusing or falling back to the cached
   reading made with the old settings. A cache written by an earlier version is
