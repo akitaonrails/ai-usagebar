@@ -61,6 +61,7 @@ ICON_FILES = {
     "antigravity": "antigravity.svg", "cursor": "cursor.svg",
     "minimax": "minimax.svg", "kiro": "kiro.svg", "nous": "nous.svg",
     "opencode-go": "opencode.svg", "opencode_go": "opencode.svg",
+    "openkodo": "openkodo.svg",
 }
 
 

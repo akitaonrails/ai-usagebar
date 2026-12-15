@@ -198,7 +198,7 @@ export const PROVIDER_ICON_SLUGS = new Set([
     'anthropic', 'anthropic_api', 'antigravity', 'copilot', 'cursor', 'deepseek',
     'devin', 'grok', 'grokbot', 'kilo', 'kimi', 'kiro', 'minimax', 'moonshot',
     'muse-code', 'nous', 'novita', 'ollama', 'openai', 'opencode-go',
-    'openrouter', 'zai',
+    'openkodo', 'openrouter', 'zai',
 ]);
 
 // Map report brand/id to a shipped SVG stem. Matches tray marks.rs: strip

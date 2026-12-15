@@ -23,6 +23,7 @@ const MOONSHOT: &[u8] = include_bytes!("../../windows/popover/src/icons/provider
 const OPENAI: &[u8] = include_bytes!("../../windows/popover/src/icons/providers/openai.svg");
 const OPENCODE_GO: &[u8] =
     include_bytes!("../../windows/popover/src/icons/providers/opencode-go.svg");
+const OPENKODO: &[u8] = include_bytes!("../../windows/popover/src/icons/providers/openkodo.svg");
 const OPENROUTER: &[u8] =
     include_bytes!("../../windows/popover/src/icons/providers/openrouter.svg");
 const ZAI: &[u8] = include_bytes!("../../windows/popover/src/icons/providers/zai.svg");
@@ -59,6 +60,7 @@ pub(super) fn mark_svg(slug_or_id: &str) -> Option<&'static [u8]> {
         "moonshot" => Some(MOONSHOT),
         "openai" => Some(OPENAI),
         "opencode-go" => Some(OPENCODE_GO),
+        "openkodo" => Some(OPENKODO),
         "openrouter" => Some(OPENROUTER),
         "zai" => Some(ZAI),
         _ => None,

@@ -1,0 +1,25 @@
+{
+  "api_version": 1,
+  "email": "user@example.test",
+  "plan": "Pro",
+  "plan_code": "pro",
+  "credits_remaining_micros": 201731189,
+  "credits_included_micros": 250000000,
+  "credits_per_5h_micros": 40000000,
+  "cost_5h_micros": 37760000,
+  "credits_per_week_micros": 60000000,
+  "cost_7d_micros": 28968811,
+  "requests_5h": 9056,
+  "requests_limit_5h": 140000,
+  "model_window": {"model": "deepseek-v4.1-flash-1017", "used": 9056, "limit": 140000},
+  "model_windows": [
+    {"model": "deepseek-v4.1-flash-1017", "used": 9056, "limit": 140000}
+  ],
+  "plan_used_pct": 19.3,
+  "window_5h_used_pct": 94.4,
+  "window_7d_used_pct": 48.3,
+  "resets_5h_at": "2026-11-30T16:11:44Z",
+  "resets_7d_at": "2026-12-07T10:02:22Z",
+  "period_end": "2026-12-30T10:02:22Z",
+  "usage": {"requests": 0, "input_tokens": 0, "output_tokens": 0, "cost_micros": 0}
+}

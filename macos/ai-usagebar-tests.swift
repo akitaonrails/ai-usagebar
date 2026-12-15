@@ -826,7 +826,16 @@ func testKimiMonthlyMirror() {
     assertEqual(tokens[69], "{ull_balance}", "MartLLM balance is appended to FORMAT")
     assertEqual(tokens[70], "{explabs_balance}", "Experiential Labs balance is appended to FORMAT")
     assertEqual(tokens[71], "{fw_monthly_cost}", "Fireworks cost retains its FORMAT index")
-    assertEqual(tokens[72], "{ve_usd}", "Venice balance is appended to FORMAT")
+    assertEqual(tokens[72], "{ve_usd}", "Venice balance retains its FORMAT index")
+    assertEqual(Array(tokens[73...74]), ["{okd_monthly_pct}", "{okd_monthly_reset}"],
+                "OpenKodo fields are appended to FORMAT")
+    let openkodo = snapshot(FORMAT, vendor: "openkodo", fields: fields(through: 74, set: [
+        0: "OpenKodo Pro", 1: "94", 2: "2h 30m", 3: "48", 4: "6d 1h", 16: "okd", 73: "19", 74: "29d 1h"
+    ]))
+    assertEqual(openkodo?.session?.pct, 94, "OpenKodo 5-hour window")
+    assertEqual(openkodo?.weekly?.pct, 48, "OpenKodo weekly window")
+    assertEqual(openkodo?.sonnet?.pct, 19, "OpenKodo monthly window")
+    assertEqual(openkodo?.sonnetLabel, "Monthly", "OpenKodo monthly label")
     let venice = snapshot(FORMAT, vendor: "venice", fields: fields(through: 72, set: [
         0: "Venice", 16: "ven", 72: "$50.23"
     ]))

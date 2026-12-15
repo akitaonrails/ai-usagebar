@@ -642,6 +642,8 @@ function brandFileFor(provider) {
       return "nous.svg"
     case "opencode-go":
       return "opencode.svg"
+    case "openkodo":
+      return "openkodo.svg"
     case "ollama":
       return "ollama.svg"
     case "muse-code":

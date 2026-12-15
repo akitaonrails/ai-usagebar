@@ -33,3 +33,4 @@ badge exceptions is needed; icons can also be hidden in preferences.
 | `kiro-symbolic.svg` | Kiro | lobe-icons `kiro` | MIT |
 | `nous-symbolic.svg` | Nous Research | lobe-icons `nousresearch` | MIT |
 | `opencode-go-symbolic.svg` | OpenCode Go | lobe-icons `opencode` | MIT |
+| `openkodo-symbolic.svg` | OpenKodo | Single-ink mark from the official [monochrome lockup](https://openkodo.ai/brand), path geometry preserved, viewBox cropped to the mark | Identification use; OpenKodo trademark |

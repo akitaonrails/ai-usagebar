@@ -79,7 +79,7 @@ slide rather than reset, so every weekly reset placeholder is empty by design.
 | Devin | `dvn` | Cline | `cln` |
 | Muse Code | `msc` | Synthetic | `syn` |
 | Droid | `drd` | DeepRelay | `drl` |
-| Mistral | `mis` | | |
+| Mistral | `mis` | OpenKodo | `okd` |
 
 The same codes ride the `ai-usagebar usage --json` report as each entry's
 `short_name`, so a native frontend can draw a Waybar-style provider tag without
@@ -641,6 +641,17 @@ No quota percentage or reset is reported. The vendor short name is `ull`.
 `{ve_usd}`, `{ve_diem}`, and `{ve_credits}` show the three separate
 balances. `{ve_access}` is `available` or `blocked`. The bar defaults to
 `{ve_usd}`; the short name is `ven`. No percentage or reset is reported.
+
+## OpenKodo
+
+`{okd_5h_pct}`, `{okd_7d_pct}`, and `{okd_monthly_pct}` are the used shares of
+the 5-hour window, the 7-day window, and the whole plan; each has a matching
+`_reset`. The 5-hour and 7-day windows also have `_elapsed`, `_pace`, and
+`_pace_indicator`, and fill the generic `{session_*}` and `{weekly_*}`
+placeholders. The monthly period follows the subscription date, so it is not
+paced. `{okd_plan}` is the plan name. A window the API does not report shows
+`—`. The bar defaults to `{okd_5h_pct}% · {okd_5h_reset}`; the short name is
+`okd`.
 
 ## Experiential Labs
 
