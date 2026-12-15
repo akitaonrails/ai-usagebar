@@ -2321,6 +2321,22 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.equal(model.adjacentBarEntryId(bar, 'a', 0), '');
   assert.equal(model.adjacentBarEntryId(null, 'a', 1), '');
 
+  // Two-finger trackpad gestures switch on either axis, using pixels when the
+  // platform sends them and angle deltas otherwise, like the hardware monitor
+  // carousel. Zero, non-finite, and inverted inputs keep the same contract.
+  assert.deepEqual(
+    { ...model.barScrollStep(0, 0, 0, 120, false) },
+    { delta: 120, unit: 'angle', threshold: 20 });
+  assert.deepEqual(
+    { ...model.barScrollStep(8, 15, 0, 0, false) },
+    { delta: 15, unit: 'pixels', threshold: 12 });
+  assert.deepEqual(
+    { ...model.barScrollStep(15, 0, 120, 0, false) },
+    { delta: 15, unit: 'pixels', threshold: 12 });
+  assert.equal(model.barScrollStep(0, 0, -120, 0, false).delta, -120);
+  assert.equal(model.barScrollStep(0, 0, 120, 0, true).delta, -120);
+  assert.equal(model.barScrollStep(NaN, 0, 0, 0, false), null);
+  assert.equal(model.barScrollStep(0, 0, 0, 0, false), null);
 }
 
 {
@@ -2336,7 +2352,11 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.match(panel, /Model\.adjacentBarEntryId\(barEntries, selectedEntryId, delta\)/);
   assert.match(panel, /selectEntry\(root\.entryIndex \+ dx\)/, 'panel keys still walk every tab');
   assert.match(barWidgetSource, /function nextEntry\(\) \{\n\s*if \(panelItem\) panelItem\.selectAdjacentBarEntry\(1\)/);
-  assert.match(barWidgetSource, /selectAdjacentBarEntry\(delta < 0 \? 1 : -1\)/);
+  assert.match(barWidgetSource, /function handleEntryWheel\(wheel\)/);
+  assert.match(barWidgetSource, /Model\.barScrollStep\(wheel\.pixelDelta\.x, wheel\.pixelDelta\.y,\s*wheel\.angleDelta\.x, wheel\.angleDelta\.y, wheel\.inverted\)/);
+  assert.match(barWidgetSource, /selectAdjacentBarEntry\(entryScrollTravel > 0 \? 1 : -1\)/);
+  assert.match(barWidgetSource, /acceptedButtons:\s*Qt\.NoButton\s*\n\s*onWheel:\s*function\(wheel\)\s*\{\s*wheel\.accepted = root\.handleEntryWheel\(wheel\)/);
+  assert.doesNotMatch(barWidgetSource, /onWheelMoved:/, 'the overlay owns the wheel so a swipe cannot step twice');
   assert.doesNotMatch(barWidgetSource, /selectEntry\(/);
   const chips=model.barChips([],null,true,true,true,false,false,false,'auto','used',true);
   assert.equal(chips.length,1,'all hidden retains a generic clickable icon');

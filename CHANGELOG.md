@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- **Omarchy bar: two-finger scroll switches the shown provider.** A touchpad
+  swipe on either axis, or the mouse wheel, steps through the providers the
+  bar is showing, one entry per gesture like the hardware monitor carousel.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added

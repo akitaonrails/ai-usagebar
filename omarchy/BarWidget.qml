@@ -106,6 +106,44 @@ BarWidget {
     if (panelItem) panelItem.selectAdjacentBarEntry(1)
   }
 
+  // Wheel and two-finger scrolling over the bar step through the providers it
+  // is showing, on whichever axis dominates the gesture. A swipe arrives as a
+  // burst of small deltas, so accumulate travel until the step threshold and
+  // ignore the rest of the gesture until it settles, like the hardware monitor
+  // carousel.
+  property real entryScrollTravel: 0
+  property string entryScrollUnit: ""
+  property bool entryScrollStepped: false
+  property real lastEntryWheelAt: 0
+
+  function resetEntryScroll() {
+    entryScrollTravel = 0
+    entryScrollUnit = ""
+    entryScrollStepped = false
+  }
+
+  function handleEntryWheel(wheel) {
+    var now = Date.now()
+    if (now - lastEntryWheelAt > 240) resetEntryScroll()
+    lastEntryWheelAt = now
+    entryScrollResetTimer.restart()
+
+    var scroll = Model.barScrollStep(wheel.pixelDelta.x, wheel.pixelDelta.y,
+      wheel.angleDelta.x, wheel.angleDelta.y, wheel.inverted)
+    if (!scroll) return false
+    if (entryScrollStepped) return true
+    if (entryScrollUnit !== scroll.unit || entryScrollTravel * scroll.delta < 0)
+      entryScrollTravel = 0
+    entryScrollUnit = scroll.unit
+    entryScrollTravel += scroll.delta
+    if (Math.abs(entryScrollTravel) >= scroll.threshold) {
+      if (root.panelItem)
+        root.panelItem.selectAdjacentBarEntry(entryScrollTravel > 0 ? 1 : -1)
+      entryScrollStepped = true
+    }
+    return true
+  }
+
   function launchDashboard() {
     if (root.bar) root.bar.run("omarchy-launch-floating-terminal-with-presentation " + Util.shellQuote(root.panelItem ? root.panelItem.tuiBinary : "ai-usagebar-tui"))
     root.close()
@@ -329,11 +367,6 @@ BarWidget {
       else root.toggle()
     }
 
-    onWheelMoved: function(delta) {
-      if (delta !== 0 && root.panelItem)
-        root.panelItem.selectAdjacentBarEntry(delta < 0 ? 1 : -1)
-    }
-
     Row {
       id: chipRow
       anchors.centerIn: parent
@@ -486,6 +519,23 @@ BarWidget {
       font.family: button.fontFamily
       font.pixelSize: button.fontSize
       rotation: button.textRotation
+    }
+  }
+
+  Timer {
+    id: entryScrollResetTimer
+    interval: 220
+    repeat: false
+    onTriggered: root.resetEntryScroll()
+  }
+
+  // Own the wheel above the button's MouseArea so a touchpad swipe cannot step
+  // once per tiny delta; buttons pass through because only the wheel is taken.
+  MouseArea {
+    anchors.fill: parent
+    acceptedButtons: Qt.NoButton
+    onWheel: function(wheel) {
+      wheel.accepted = root.handleEntryWheel(wheel)
     }
   }
 

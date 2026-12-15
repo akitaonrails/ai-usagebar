@@ -1928,6 +1928,25 @@ function adjacentBarEntryId(entries, selectedId, delta) {
     ? String(entry.id) : ""
 }
 
+// Wheel and touchpad gestures over the bar step through the providers it is
+// showing. A two-finger swipe can arrive on either axis and as a burst of small
+// pixel deltas, so take the dominant axis and let the caller accumulate travel
+// against a unit-specific threshold (the hardware monitor carousel does the
+// same). Inverted scrolling reverses the direction.
+function barScrollStep(pixelX, pixelY, angleX, angleY, inverted) {
+  var pixels = pixelX !== 0 || pixelY !== 0
+  var x = pixels ? pixelX : angleX
+  var y = pixels ? pixelY : angleY
+  if (!isFinite(x) || !isFinite(y)) return null
+  var dominant = Math.abs(x) >= Math.abs(y) ? x : y
+  if (dominant === 0) return null
+  return {
+    delta: inverted ? -dominant : dominant,
+    unit: pixels ? "pixels" : "angle",
+    threshold: pixels ? 12 : 20
+  }
+}
+
 function providerDisplaySummary(rows) {
   var on = 0
   for (var i = 0; i < rows.length; i++) if (rows[i].checked) on++

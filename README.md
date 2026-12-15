@@ -169,9 +169,10 @@ omarchy plugin disable omarchy.agents
 Once enabled, **left-click the AI Usage widget** to open the native Quattro
 usage panel. From that panel, click the **gear** or press `s` to open the native
 QML settings page. **Right-click intentionally opens `ai-usagebar-tui` in a
-terminal**; it is not the settings shortcut. Middle-click or use the mouse
-wheel to switch providers. In QML settings, turn off **Show usage value in the
-top bar** for an icon-only widget; the panel and tooltip keep the full details.
+terminal**; it is not the settings shortcut. Middle-click, the mouse wheel,
+or a two-finger touchpad scroll switches providers. In QML settings, turn off
+**Show usage value in the top bar** for an icon-only widget; the panel and
+tooltip keep the full details.
 Turn on **Show provider name in the top bar** to prefix the entry with the same
 three-letter code Waybar's `{vendor_short}` prints, so a bar cycling several
 providers says which one it is showing. Use **Top bar usage window** to pin the
@@ -1042,7 +1043,7 @@ The widget reads the providers and accounts already enabled in
   Cursor Models/Other Models and Gemini/Third-party models. With both pools on,
   the bar shows both figures, one per pool.
 - Right-click launches the TUI.
-- Middle-click or the mouse wheel switches providers.
+- Middle-click, the mouse wheel, or a two-finger touchpad scroll switches providers.
 - The selected provider or named account is remembered across shell reloads
   and sleep/unlock cycles. If it is later disabled, the configured primary is
   used instead.
