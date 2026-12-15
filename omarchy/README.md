@@ -214,8 +214,11 @@ omarchy bar set akitaonrails.ai-usagebar showAntigravityClaudeGpt false --json
 ```
 
 The refresh interval is clamped to 30–3600 seconds. The `provider` setting
-prefers an exact entry id; if there is no exact match, a base id such as
-`anthropic` selects all accounts for that provider. `showValue`,
+prefers the exact spelling of an entry ID, as does the saved selection.
+For example, `openrouter@work` takes precedence over `openrouter@Work`.
+If the exact spelling is absent, matching ignores case. A base ID such as
+`anthropic` selects all accounts when there is no matching default entry.
+`showValue`,
 `showProvider`, and `showAll` change only the top-bar label; `colorCodeUsage`
 also recolors the panel meters and tooltip; `paceMarker` only adds or removes
 the tick on the panel meters; `barWindow`

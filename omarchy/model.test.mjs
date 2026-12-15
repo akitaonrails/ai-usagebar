@@ -617,6 +617,20 @@ assert.equal(model.preferredEntryId(openRouterAccounts, 'openrouter', 'openroute
 assert.equal(model.preferredEntryId(openRouterAccounts, 'openrouter', 'openrouter@missing'),
   'openrouter@work');
 
+// Distinct labels may differ only in case. The first case-insensitive match
+// must not displace a later exact match on selection or settings reload.
+const mixedCaseAccounts = model.parseReport(JSON.stringify({entries: [
+  {id: 'openrouter@Work', sections: [{type: 'metric', label: 'Spend', percent: 2}]},
+  {id: 'openrouter@work', sections: [{type: 'metric', label: 'Spend', percent: 93}]}
+]})).entries;
+assert.deepEqual(Array.from(model.filteredEntries(mixedCaseAccounts, 'openrouter@work'),
+  entry => entry.id), ['openrouter@work']);
+assert.equal(model.preferredEntryId(mixedCaseAccounts, 'openrouter', 'openrouter@work'),
+  'openrouter@work');
+assert.equal(model.preferredEntryId(mixedCaseAccounts, 'openrouter@work'), 'openrouter@work');
+assert.equal(model.filteredEntries(mixedCaseAccounts, 'openrouter').length, 2);
+assert.equal(model.filteredEntries(openRouterAccounts, 'OPENROUTER@WORK')[0].id, 'openrouter@work');
+
 const priorWidgetSettings = {
   provider: '', refreshIntervalSec: 90, futureSetting: {keep: true}, id: 'stale-id'
 };

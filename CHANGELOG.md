@@ -22,6 +22,9 @@
 - `usage --json --priorities` keeps the weekly Gemini consumption rate
   separate from session usage even when the two windows reset together.
 
+- Omarchy now filters and restores the exact account you selected when two
+  account labels differ only in capitalization.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added

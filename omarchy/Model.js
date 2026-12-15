@@ -180,13 +180,23 @@ function providerIcon(entry) {
   return icon === "" ? "󰚩" : icon
 }
 
+// Account labels preserve case. Try the saved spelling before accepting a
+// case-insensitive match from older settings.
+function entriesMatchingId(list, wanted) {
+  var exact = list.filter(function(entry) { return entry.id === wanted })
+  if (exact.length > 0) return exact
+  var folded = wanted.toLowerCase()
+  return list.filter(function(entry) { return String(entry.id).toLowerCase() === folded })
+}
+
 function filteredEntries(entries, configuredProvider) {
   var list = Array.isArray(entries) ? entries : []
-  var wanted = String(configuredProvider || "").trim().toLowerCase()
+  var wanted = String(configuredProvider || "").trim()
   if (wanted === "") return list.slice()
-  var exact = list.filter(function(entry) { return String(entry.id).toLowerCase() === wanted })
-  if (exact.length > 0) return exact
-  return list.filter(function(entry) { return baseProvider(entry.id).toLowerCase() === wanted })
+  var matches = entriesMatchingId(list, wanted)
+  if (matches.length > 0) return matches
+  var base = wanted.toLowerCase()
+  return list.filter(function(entry) { return baseProvider(entry.id).toLowerCase() === base })
 }
 
 function selectedIndex(entries, selectedId) {
@@ -198,15 +208,13 @@ function selectedIndex(entries, selectedId) {
 function preferredEntryId(entries, primaryProvider, rememberedEntryId) {
   var list = Array.isArray(entries) ? entries : []
   if (list.length === 0) return ""
-  var remembered = cleanText(rememberedEntryId, 180).trim().toLowerCase()
-  for (var r = 0; r < list.length; r++)
-    if (String(list[r].id).toLowerCase() === remembered) return list[r].id
-  var primary = String(primaryProvider || "").toLowerCase()
-  for (var i = 0; i < list.length; i++)
-    if (String(list[i].id).toLowerCase() === primary) return list[i].id
-  for (var j = 0; j < list.length; j++)
-    if (baseProvider(list[j].id).toLowerCase() === primary) return list[j].id
-  return list[0].id
+  var remembered = cleanText(rememberedEntryId, 180).trim()
+  if (remembered !== "") {
+    var matches = entriesMatchingId(list, remembered)
+    if (matches.length > 0) return matches[0].id
+  }
+  var preferred = filteredEntries(list, primaryProvider)
+  return preferred.length > 0 ? preferred[0].id : list[0].id
 }
 
 function settingsWithOverrides(settings, moduleName, overrides) {
