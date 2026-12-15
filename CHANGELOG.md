@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The legacy macOS menu now lists named accounts when their TOML table
+  headers have trailing comments and respects `show_default_account = false`.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added

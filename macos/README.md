@@ -350,7 +350,8 @@ mid-edit is ignored (the running config is kept until the file parses again).
 The TUI does the same, polling the file every couple of seconds.
 
 The legacy menu bar's preference readers accept LF and CRLF line endings and
-comments after section headers, such as `[openai] # Work accounts`.
+comments after section and account headers, such as `[openai] # Work accounts`
+and `[[openai.accounts]] # Office`.
 These do not change whether `show_default_account = false` hides the unnamed
 account when named accounts are configured.
 
