@@ -1570,11 +1570,17 @@ func testCodexAccounts() {
                 ["openai"], "show_default_account = false is ignored without named Codex accounts")
     for header in ["[openai]", "[openai] # Work accounts"] {
         for newline in ["\n", "\r\n"] {
-            let text = [header, "show_default_account = false"].joined(separator: newline)
+            let text = [
+                header, "show_default_account = false",
+                "[[openai.accounts]] # Office", "label = \"work\"",
+                "[[openrouter.accounts]] # Another provider", "label = 'router'",
+                "[[openai.accounts]]# Home", "label = 'personal'",
+            ].joined(separator: newline)
+            let named = accountLabels(inTOML: text, vendor: "openai")
             let parsed: (String) -> String? = {
                 tomlValueInText(text, section: $0, key: "show_default_account")
             }
-            assertEqual(vendorEntries(active: "overview", catalog: ready, codexLabels: { labels },
+            assertEqual(vendorEntries(active: "overview", catalog: ready, codexLabels: { named },
                                       showDefaultSetting: parsed).map { $0.id },
                         ["openai@work", "openai@personal"],
                         "real TOML parsing keeps the default Codex account hidden across line endings and header comments")

@@ -1157,7 +1157,7 @@ func accountLabels(inTOML text: String, vendor: String) -> [String] {
     for rawLine in text.components(separatedBy: .newlines) {
         let line = rawLine.trimmingCharacters(in: .whitespaces)
         if line.hasPrefix("[") {
-            inBlock = line == header
+            inBlock = tomlLineWithoutComment(line).trimmingCharacters(in: .whitespaces) == header
             continue
         }
         guard inBlock, line.hasPrefix("label") else { continue }
