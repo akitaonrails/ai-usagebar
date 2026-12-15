@@ -2494,8 +2494,10 @@ mod tests {
         assert!(!persisted.contains(key), "{persisted}");
         assert!(persisted.contains("[key]"), "{persisted}");
 
-        let mut ok_server = mockito::Server::new_async().await;
-        ok_server
+        // The same endpoint answers once, then starts failing: the cached
+        // projection belongs to these settings, so it is the stale fallback.
+        let mut flaky_server = mockito::Server::new_async().await;
+        let ok = flaky_server
             .mock("GET", "/v1/usage")
             .with_status(200)
             .with_body(r#"{"plan":"Pro","requests":{"used":1,"limit":10}}"#)
@@ -2503,27 +2505,23 @@ mod tests {
             .await;
         let td2 = tempfile::TempDir::new().unwrap();
         let dir = td2.path().join("custom").join("mytool");
-        let ok_spec = CustomProviderConfig {
+        let fail_spec = CustomProviderConfig {
             cache_ttl_secs: 0,
-            ..custom_fetch_spec(format!("{}/v1/usage", ok_server.url()))
+            ..custom_fetch_spec(format!("{}/v1/usage", flaky_server.url()))
         };
         let c = Cache::at(dir.clone());
-        let warm = fetch_custom_outcome(&client, &ok_spec, &Default::default(), key, c)
+        let warm = fetch_custom_outcome(&client, &fail_spec, &Default::default(), key, c)
             .await
             .unwrap();
         assert!(!warm.stale);
 
-        let mut fail_server = mockito::Server::new_async().await;
-        fail_server
+        ok.remove_async().await;
+        flaky_server
             .mock("GET", "/v1/usage")
             .with_status(500)
             .with_body(format!("bad prefix {prefix}"))
             .create_async()
             .await;
-        let fail_spec = CustomProviderConfig {
-            cache_ttl_secs: 0,
-            ..custom_fetch_spec(format!("{}/v1/usage", fail_server.url()))
-        };
         let c = Cache::at(dir.clone());
         let stale = fetch_custom_outcome(&client, &fail_spec, &Default::default(), key, c)
             .await
