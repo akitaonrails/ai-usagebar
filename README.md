@@ -566,8 +566,10 @@ currencies use their symbol; other codes follow the amount (for example,
 widget, draw a built-in vendor's mark for the custom entry; omit it to keep the
 `short_name` tag. The cache under `<cache>/ai-usagebar/custom/<id>` holds the
 projected snapshot (only the values the pointers selected, never the response
-body) with the same stale-while-revalidate rules as the built-in vendors, and
-an error names the failing pointer, never the response body or the key. The
+body) with the same stale-while-revalidate rules as the built-in vendors. It
+is tied to the `url`, `headers`, plan and row settings that produced it: edit a
+pointer, currency or `scale` and the next refresh fetches again instead of
+showing, or falling back to, the old figures. An error names the failing pointer, never the response body or the key. The
 `api_key_env` variable is scrubbed from every child process ai-usagebar
 spawns, like the built-in ones.
 
