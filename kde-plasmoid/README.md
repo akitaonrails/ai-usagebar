@@ -127,6 +127,11 @@ reads `~/.cache/ai-usagebar/active_vendor` — that file belongs to Waybar's
 `--cycle-next`. Two instances on one panel track two vendors, and scrolling one
 never moves the other.
 
+If the selected vendor disappears from the report, the panel uses the report's
+primary vendor if it is visible, then the first visible vendor in ring order.
+If the ring is empty or none of its vendors remain, all report entries are
+available. The saved selection stays in place until you choose another vendor.
+
 ## Translations
 
 The applet's settings, popup controls, and status messages are available in

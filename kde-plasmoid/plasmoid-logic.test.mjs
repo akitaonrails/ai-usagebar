@@ -281,6 +281,25 @@ assert.deepEqual(entriesForRing(report, ['zai', 'anthropic']).map(e => e.id),
 assert.deepEqual(entriesForRing(report, ['missing']).map(e => e.id),
     ['anthropic', 'openai', 'zai'],
     'a ring that matches nothing must fall back to the full report');
+
+// DeepSeek disappeared from the report. Codex is primary but unticked.
+{
+    const ring = ['deepseek', 'zai', 'anthropic'];
+    const current = entryFor(report, 'deepseek', ring);
+    assert.equal(current.id, 'zai', 'fall back to the first visible vendor in ring order');
+    assert.deepEqual(vendorTabs(report, 'deepseek', ring).map(t => t.active), [true, false]);
+    assert.equal(nextVendor(ringOrder(report, ring), current.id, 1), 'anthropic');
+    assert.equal(entryFor(report, 'openai', ring).id, 'zai', 'ignore an unticked selection');
+    assert.equal(entryFor(report, 'deepseek', [...ring, 'openai']).id, 'openai',
+        'prefer the report primary when it is visible');
+    assert.equal(entryFor(report, 'deepseek', ['missing']).id, 'openai',
+        'a fully obsolete ring still uses the full report');
+    assert.match(mainQml,
+        /Logic\.entryFor\(\s*root\.report,\s*Plasmoid\.configuration\.vendor,\s*Plasmoid\.configuration\.vendorRing\s*\)/);
+    assert.match(mainQml, /property string vendor:\s*root\.entry \? root\.entry\.id :/,
+        'card selection and scroll must use the vendor displayed in the panel');
+}
+
 assert.deepEqual(moveRing(['anthropic', 'cursor', 'zai'], 'cursor', -1),
     ['cursor', 'anthropic', 'zai']);
 assert.deepEqual(moveRing(['anthropic', 'cursor'], 'anthropic', -1),

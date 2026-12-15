@@ -28,6 +28,9 @@
 - `usage --json --trend` keeps Synthetic's weekly quota history across
   partial credit refills. The countdown still shows the next refill.
 
+- The KDE panel now stays within the selected vendor ring when a provider
+  disappears. Tabs, cards, and scrolling follow the same visible vendor.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
