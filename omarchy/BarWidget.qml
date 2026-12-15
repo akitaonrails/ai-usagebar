@@ -513,7 +513,7 @@ BarWidget {
       Item {
         id: providerSlot
         width: chipStrip.implicitWidth
-        height: chipRow.height
+        height: button.height
 
         Row {
           id: chipStrip

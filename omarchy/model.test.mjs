@@ -329,6 +329,7 @@ assert.match(barWidgetSource, /Model\.chipHitGaps\(index,\s*chipRepeater\.count,
 // added to the widget's width a second time.
 assert.match(barWidgetSource, /fixedWidth:\s*root\.bar\s*&&\s*root\.bar\.vertical\s*\?\s*-1\s*:\s*chipRow\.implicitWidth\n/);
 assert.match(barWidgetSource, /height:\s*button\.height/);
+assert.match(barWidgetSource, /id:\s*providerSlot\s*\n\s*width:\s*chipStrip\.implicitWidth\s*\n\s*height:\s*button\.height/, 'provider slot height must not bind back to chipRow.height');
 assert.match(barWidgetSource, /width:\s*chipContent\.implicitWidth\s*\+\s*hitGaps\.left\s*\+\s*hitGaps\.right/);
 assert.match(barWidgetSource, /x:\s*chipHit\.hitGaps\.left/);
 // While the panel is open the chips it is not showing step back, so the bar
