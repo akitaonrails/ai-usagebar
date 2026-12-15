@@ -102,8 +102,175 @@ BarWidget {
     if (panelItem) panelItem.refresh()
   }
 
+  // One provider step, remembering which way it went so the chip transition
+  // slides the departing chip out on the side the incoming one comes from,
+  // like the hardware monitor carousel.
+  property int pendingStepDirection: 0
+  property real pendingStepAt: 0
+
+  function stepEntry(direction) {
+    if (!panelItem || !direction) return
+    var dir = direction > 0 ? 1 : -1
+    pendingStepDirection = dir
+    pendingStepAt = Date.now()
+    panelItem.selectAdjacentBarEntry(dir)
+  }
+
   function nextEntry() {
-    if (panelItem) panelItem.selectAdjacentBarEntry(1)
+    root.stepEntry(1)
+  }
+
+  // Chip switch transition, same timing and easing as the hardware monitor
+  // carousel (vxavierr.sysmon): the departing chip slides out over 110 ms
+  // while fading over 85 ms, and the incoming chip slides in over 210 ms with
+  // OutBack's small overshoot while fading in over 130 ms. It runs only when
+  // the bar shows one horizontal chip: "Show all providers" already shows
+  // every chip at once, and a vertical bar only draws the glyph.
+  readonly property var barChipList: root.panelItem ? root.panelItem.barChips : []
+  property var lastBarChips: []
+  property var departingChip: null
+  property real incomingChipOffset: 0
+  property real outgoingChipOffset: 0
+  property real outgoingChipTarget: 0
+  property real incomingChipOpacity: 1
+  property real outgoingChipOpacity: 0
+
+  function clearChipTransition() {
+    if (chipSwitch) chipSwitch.stop()
+    departingChip = null
+    incomingChipOffset = 0
+    outgoingChipOffset = 0
+    outgoingChipTarget = 0
+    incomingChipOpacity = 1
+    outgoingChipOpacity = 0
+  }
+
+  function canAnimateChipSwitch(previous, next) {
+    if (!previous || !next || previous.length !== 1 || next.length !== 1) return false
+    if (root.bar && root.bar.vertical) return false
+    var from = previous[0]
+    var to = next[0]
+    if (!from || !to || !from.id || !to.id) return false
+    return String(from.id) !== String(to.id)
+  }
+
+  function chipDirection(fromChip, toChip) {
+    var entries = root.panelItem && root.panelItem.barEntries ? root.panelItem.barEntries : []
+    var fromIndex = -1
+    var toIndex = -1
+    for (var i = 0; i < entries.length; i++) {
+      var id = String(entries[i].id || "")
+      if (id === String(fromChip && fromChip.id || "")) fromIndex = i
+      if (id === String(toChip && toChip.id || "")) toIndex = i
+    }
+    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return 1
+    // The bar wraps at either end; a wrap forwards is still forwards.
+    if (fromIndex === entries.length - 1 && toIndex === 0) return 1
+    if (fromIndex === 0 && toIndex === entries.length - 1) return -1
+    return toIndex > fromIndex ? 1 : -1
+  }
+
+  function startChipSwitch(chip, direction) {
+    var dir = direction > 0 ? 1 : -1
+    var span = Math.max(button.width, chipRow.implicitWidth, 48)
+    if (chipSwitch) chipSwitch.stop()
+    departingChip = chip
+    incomingChipOffset = -dir * span
+    outgoingChipOffset = 0
+    outgoingChipTarget = dir * span
+    incomingChipOpacity = 0
+    outgoingChipOpacity = 1
+    chipSwitch.restart()
+  }
+
+  function handleBarChipsChanged() {
+    var next = root.barChipList || []
+    var previous = root.lastBarChips || []
+    root.lastBarChips = next
+    if (root.canAnimateChipSwitch(previous, next)) {
+      var direction = root.pendingStepDirection
+      if (direction === 0 || Date.now() - root.pendingStepAt > 300)
+        direction = root.chipDirection(previous[0], next[0])
+      root.pendingStepDirection = 0
+      root.startChipSwitch(previous[0], direction)
+      return
+    }
+    // Leave a running transition alone when only the values refreshed; drop
+    // it when the row is no longer a single horizontal chip.
+    if (next.length !== 1 || (root.bar && root.bar.vertical))
+      root.clearChipTransition()
+  }
+
+  onBarChipListChanged: root.handleBarChipsChanged()
+
+  ParallelAnimation {
+    id: chipSwitch
+    NumberAnimation {
+      target: root
+      property: "incomingChipOffset"
+      to: 0
+      duration: 210
+      easing.type: Easing.OutBack
+      easing.overshoot: 0.8
+    }
+    NumberAnimation {
+      target: root
+      property: "incomingChipOpacity"
+      to: 1
+      duration: 130
+      easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+      target: root
+      property: "outgoingChipOffset"
+      to: root.outgoingChipTarget
+      duration: 110
+      easing.type: Easing.OutCubic
+    }
+    NumberAnimation {
+      target: root
+      property: "outgoingChipOpacity"
+      to: 0
+      duration: 85
+    }
+    onFinished: root.departingChip = null
+  }
+
+  // Wheel and two-finger scrolling over the bar step through the providers it
+  // is showing, on whichever axis dominates the gesture. A swipe arrives as a
+  // burst of small deltas, so accumulate travel until the step threshold and
+  // ignore the rest of the gesture until it settles, like the hardware monitor
+  // carousel.
+  property real entryScrollTravel: 0
+  property string entryScrollUnit: ""
+  property bool entryScrollStepped: false
+  property real lastEntryWheelAt: 0
+
+  function resetEntryScroll() {
+    entryScrollTravel = 0
+    entryScrollUnit = ""
+    entryScrollStepped = false
+  }
+
+  function handleEntryWheel(wheel) {
+    var now = Date.now()
+    if (now - lastEntryWheelAt > 240) resetEntryScroll()
+    lastEntryWheelAt = now
+    entryScrollResetTimer.restart()
+
+    var scroll = Model.barScrollStep(wheel.pixelDelta.x, wheel.pixelDelta.y,
+      wheel.angleDelta.x, wheel.angleDelta.y, wheel.inverted)
+    if (!scroll) return false
+    if (entryScrollStepped) return true
+    if (entryScrollUnit !== scroll.unit || entryScrollTravel * scroll.delta < 0)
+      entryScrollTravel = 0
+    entryScrollUnit = scroll.unit
+    entryScrollTravel += scroll.delta
+    if (Math.abs(entryScrollTravel) >= scroll.threshold) {
+      root.stepEntry(entryScrollTravel > 0 ? 1 : -1)
+      entryScrollStepped = true
+    }
+    return true
   }
 
   function launchDashboard() {
@@ -321,17 +488,19 @@ BarWidget {
     horizontalMargin: 8.5
     // The row's outer chips carry the edge padding, so it is not added here.
     fixedWidth: root.bar && root.bar.vertical ? -1 : chipRow.implicitWidth
+    // Smooth the slot's width change when a switch lands on a chip of another
+    // width, so the rest of the bar does not jump under the transition.
+    Behavior on fixedWidth {
+      enabled: !(root.bar && root.bar.vertical)
+      NumberAnimation { duration: 210; easing.type: Easing.OutCubic }
+    }
+    clip: true
 
     onPressed: function(buttonCode) {
       root.armClickLock()
       if (buttonCode === Qt.RightButton) root.launchDashboard()
       else if (buttonCode === Qt.MiddleButton) root.nextEntry()
       else root.toggle()
-    }
-
-    onWheelMoved: function(delta) {
-      if (delta !== 0 && root.panelItem)
-        root.panelItem.selectAdjacentBarEntry(delta < 0 ? 1 : -1)
     }
 
     Row {
@@ -341,108 +510,70 @@ BarWidget {
       spacing: 0
       visible: !(root.bar && root.bar.vertical)
 
-      Repeater {
-        id: chipRepeater
-        model: root.panelItem ? root.panelItem.barChips : []
-        // The model is rebuilt when the report changes, which replaces every
-        // delegate and the click targets that point at them.
-        onModelChanged: Qt.callLater(root.syncChipTargets)
+      Item {
+        id: providerSlot
+        width: chipStrip.implicitWidth
+        height: button.height
 
-        // The bar presses a slot's widget by geometry, so the registered target
-        // is the chip's whole column of the slot rather than the glyph inside
-        // it: a press on the padding above, below or beside the glyph would
-        // otherwise reach the button and toggle whichever entry was already
-        // selected. The column owns half of every gap beside it, split at the
-        // midpoint with its neighbour, and the outer columns own the button's
-        // padding at either end, which leaves the widget's width and each
-        // chip's place in it exactly as the plain spacing and padding drew them.
-        Item {
-          id: chipHit
-          readonly property var chip: modelData
-          readonly property var hitGaps: Model.chipHitGaps(index, chipRepeater.count, Style.space(10), Style.spaceReal(17) / 2)
-          height: button.height
-          width: chipContent.implicitWidth + hitGaps.left + hitGaps.right
+        Row {
+          id: chipStrip
+          spacing: 0
+          // Incoming chip: rest at 0/1, and the transition starts it just
+          // outside the clip and fades it in.
+          opacity: root.incomingChipOpacity
+          transform: Translate { x: root.incomingChipOffset }
 
-          // One chip per provider, and the one the pointer is on is the one
-          // the bar presses: left opens that provider's page, while the other
-          // buttons keep their panel-wide meaning.
-          function triggerPress(buttonCode) {
-            root.armClickLock()
-            if (buttonCode === Qt.RightButton) root.launchDashboard()
-            else if (buttonCode === Qt.MiddleButton) root.nextEntry()
-            else if (root.panelItem) root.panelItem.openEntry(chipHit.chip.id || "")
-          }
+          Repeater {
+            id: chipRepeater
+            model: root.barChipList
+            // The model is rebuilt when the report changes, which replaces every
+            // delegate and the click targets that point at them.
+            onModelChanged: Qt.callLater(root.syncChipTargets)
 
-          Row {
-            id: chipContent
-            x: chipHit.hitGaps.left
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(4)
-            // While the panel is open, the chips it is not showing step back.
-            opacity: root.opened && root.panelItem && modelData.id
-              && modelData.id !== root.panelItem.selectedEntryId ? 0.45 : 1
+            // The bar presses a slot's widget by geometry, so the registered
+            // target is the chip's whole column of the slot rather than the
+            // glyph inside it: a press on the padding above, below or beside
+            // the glyph would otherwise reach the button and toggle whichever
+            // entry was already selected. The column owns half of every gap
+            // beside it, split at the midpoint with its neighbour, and the
+            // outer columns own the button's padding at either end, which
+            // leaves the widget's width and each chip's place in it exactly as
+            // the plain spacing and padding drew them.
+            Item {
+              id: chipHit
+              readonly property var chip: modelData
+              readonly property var hitGaps: Model.chipHitGaps(index, chipRepeater.count, Style.space(10), Style.spaceReal(17) / 2)
+              height: button.height
+              width: chipContent.implicitWidth + hitGaps.left + hitGaps.right
 
-            Behavior on opacity {
-              NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
-            }
+              // One chip per provider, and the one the pointer is on is the
+              // one the bar presses: left opens that provider's page, while
+              // the other buttons keep their panel-wide meaning.
+              function triggerPress(buttonCode) {
+                root.armClickLock()
+                if (buttonCode === Qt.RightButton) root.launchDashboard()
+                else if (buttonCode === Qt.MiddleButton) root.nextEntry()
+                else if (root.panelItem) root.panelItem.openEntry(chipHit.chip.id || "")
+              }
 
-            BrandMark {
-              visible: chipHit.chip.labelOnly !== true
-              anchors.verticalCenter: parent.verticalCenter
-              brand: chipHit.chip.brand || ""
-              fallback: chipHit.chip.icon || "󰚩"
-              // Colour-coding: full RAG from worst pool. Off: same aggregate,
-              // binary foreground vs red when worst is critical.
-              foreground: root.chipIconColor(chipHit.chip)
-              fontFamily: button.fontFamily
-              fontSize: button.fontSize
-            }
-
-            Text {
-              visible: !!(chipHit.chip.segments && chipHit.chip.segments.length > 0
-                && chipHit.chip.providerPrefix)
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: chipHit.chip.providerPrefix || ""
-              color: root.colorCodeUsage
-                ? button.foreground
-                : root.alarmColor(!!chipHit.chip.alarming)
-              font.family: button.fontFamily
-              font.pixelSize: button.fontSize
-            }
-
-            Row {
-              anchors.verticalCenter: parent.verticalCenter
-              spacing: 0
-              visible: !!(chipHit.chip.segments && chipHit.chip.segments.length > 0)
-
-              Repeater {
-                model: chipHit.chip.segments || []
-
-                Text {
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  text: modelData.text || ""
-                  color: root.segmentColor(modelData.severity || "")
-                  font.family: button.fontFamily
-                  font.pixelSize: button.fontSize
-                }
+              ChipContent {
+                id: chipContent
+                x: chipHit.hitGaps.left
+                anchors.verticalCenter: parent.verticalCenter
+                chip: chipHit.chip
               }
             }
-
-            Text {
-              visible: !(chipHit.chip.segments && chipHit.chip.segments.length > 0)
-                && chipHit.chip.label !== ""
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              text: chipHit.chip.label || ""
-              color: root.colorCodeUsage
-                ? root.chipValueColor(chipHit.chip)
-                : root.alarmColor(!!chipHit.chip.alarming)
-              font.family: button.fontFamily
-              font.pixelSize: button.fontSize
-            }
           }
+        }
+
+        // Departing chip painted over the incoming one while it slides out.
+        ChipContent {
+          id: departingChipView
+          visible: root.departingChip !== null
+          anchors.centerIn: parent
+          chip: root.departingChip
+          opacity: root.departingChip !== null ? root.outgoingChipOpacity : 0
+          transform: Translate { x: root.outgoingChipOffset }
         }
       }
 
@@ -486,6 +617,23 @@ BarWidget {
       font.family: button.fontFamily
       font.pixelSize: button.fontSize
       rotation: button.textRotation
+    }
+  }
+
+  Timer {
+    id: entryScrollResetTimer
+    interval: 220
+    repeat: false
+    onTriggered: root.resetEntryScroll()
+  }
+
+  // Own the wheel above the button's MouseArea so a touchpad swipe cannot step
+  // once per tiny delta; buttons pass through because only the wheel is taken.
+  MouseArea {
+    anchors.fill: parent
+    acceptedButtons: Qt.NoButton
+    onWheel: function(wheel) {
+      wheel.accepted = root.handleEntryWheel(wheel)
     }
   }
 
@@ -549,6 +697,86 @@ BarWidget {
         font.pixelSize: Style.font.body
         horizontalAlignment: Text.AlignLeft
       }
+    }
+  }
+
+  // Shared chip rendering for the live row and the departing overlay: a
+  // provider glyph or fallback, optional prefix and segments, or a label.
+  component ChipContent: Row {
+    id: content
+    property var chip: null
+    readonly property bool hasSegments: !!(chip && chip.segments && chip.segments.length > 0)
+    readonly property var segments: hasSegments ? chip.segments : []
+    readonly property string label: chip ? String(chip.label || "") : ""
+    readonly property string brand: chip ? String(chip.brand || "") : ""
+    readonly property string icon: chip ? String(chip.icon || "") : ""
+    readonly property string providerPrefix: chip ? String(chip.providerPrefix || "") : ""
+    readonly property bool labelOnly: !!(chip && chip.labelOnly === true)
+    readonly property bool alarming: !!(chip && chip.alarming)
+    readonly property string chipId: chip ? String(chip.id || "") : ""
+
+    spacing: Style.space(4)
+    // While the panel is open, the chips it is not showing step back.
+    opacity: root.opened && root.panelItem && chipId
+      && chipId !== root.panelItem.selectedEntryId ? 0.45 : 1
+
+    Behavior on opacity {
+      NumberAnimation { duration: 140; easing.type: Easing.OutCubic }
+    }
+
+    BrandMark {
+      visible: !content.labelOnly
+      anchors.verticalCenter: parent.verticalCenter
+      brand: content.brand
+      fallback: content.icon || "󰚩"
+      // Colour-coding: full RAG from worst pool. Off: same aggregate, binary
+      // foreground vs red when worst is critical.
+      foreground: root.chipIconColor(content.chip)
+      fontFamily: button.fontFamily
+      fontSize: button.fontSize
+    }
+
+    Text {
+      visible: content.hasSegments && content.providerPrefix !== ""
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: content.providerPrefix
+      color: root.colorCodeUsage
+        ? button.foreground
+        : root.alarmColor(content.alarming)
+      font.family: button.fontFamily
+      font.pixelSize: button.fontSize
+    }
+
+    Row {
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: 0
+      visible: content.hasSegments
+
+      Repeater {
+        model: content.segments
+
+        Text {
+          anchors.verticalCenter: parent.verticalCenter
+          textFormat: Text.PlainText
+          text: modelData.text || ""
+          color: root.segmentColor(modelData.severity || "")
+          font.family: button.fontFamily
+          font.pixelSize: button.fontSize
+        }
+      }
+    }
+
+    Text {
+      visible: !content.hasSegments && content.label !== ""
+      anchors.verticalCenter: parent.verticalCenter
+      textFormat: Text.PlainText
+      text: content.label
+      color: root.colorCodeUsage
+        ? root.chipValueColor(content.chip)
+        : root.alarmColor(content.alarming)
+      font.family: button.fontFamily
+      font.pixelSize: button.fontSize
     }
   }
 }

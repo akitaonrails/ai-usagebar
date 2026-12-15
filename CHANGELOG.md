@@ -6,6 +6,13 @@
   the 5-hour, weekly and monthly plan windows with their resets, plus the
   estimated 5-hour requests per model (#780).
 
+- **Omarchy bar: two-finger scroll switches the shown provider.** A touchpad
+  swipe on either axis, or the mouse wheel, steps through the providers the
+  bar is showing, one entry per gesture like the hardware monitor carousel.
+  When the bar shows one provider, the outgoing chip slides out while fading
+  and the incoming chip slides in with the same timing and easing as that
+  carousel.
+
 ### Fixed
 
 - Anthropic API monthly limits retain cents in the bar, tooltip, placeholders,
