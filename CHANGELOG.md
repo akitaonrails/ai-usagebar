@@ -16,6 +16,9 @@
   with no reset path could never notify again. Usage falling to 0% now re-arms
   it; thresholds of 8 and above are unchanged (#769).
 
+- Quota alerts no longer repeat when small advances of a rolling reset
+  add up to more than 90 minutes without a new threshold crossing.
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
