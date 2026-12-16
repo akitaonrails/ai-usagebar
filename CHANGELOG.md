@@ -50,6 +50,13 @@
   reading made with the old settings. A cache written by an earlier version is
   refetched once (#768).
 
+### Security
+
+- **The popover build uses Vite 8.4.4.** This fixes code injection through
+  the development server's virtual-module IDs (GHSA-p4f5-76q4-ffq7), which
+  affected only a dev server exposed to the network. The shipped popover is a
+  static build and was never affected (#783).
+
 ## [1.59.0] — 2026-12-14
 
 ### Added
