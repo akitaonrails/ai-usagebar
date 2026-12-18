@@ -12,15 +12,16 @@
 
 ### Fixed
 
-- Anthropic and Codex OAuth token refresh no longer replaces HTTP 408, 429,
-  5xx, or invalid-response errors with a login prompt when there is no usable
-  cache, stops before hitting the usage endpoint on HTTP 408, and keeps the
-  HTTP status even if reading a non-2xx token response body fails (#789).
+- When a Claude or Codex sign-in refresh fails with a timeout, a rate limit,
+  an outage, or an invalid reply, and there is no cached reading to show, the
+  real error is shown instead of a prompt to sign in again. A timeout no
+  longer goes on to request usage with the expired token, and a rate limit
+  starts the usual backoff even when its reply cannot be read (#789).
 
-- TUI panel footnotes and `usage --json` metric details no longer show
-  elapsed or point-delta pacing when a window's reset timestamp is missing or
-  has already passed (#791), matching `elapsed_percent` omission across
-  `push_window`, Cursor, SuperGrok, and Grok Bot.
+- The TUI and the `detail` text of `usage --json` no longer show elapsed time
+  or pace for a window whose reset time is missing or already past, such as
+  `0% elapsed` or `100% elapsed`. This now matches `elapsed_percent`, which
+  was already omitted there (#791).
 
 - A vertical touchpad swipe over the Omarchy bar no longer skips several
   providers at once. The mouse wheel still moves one provider per notch, with
