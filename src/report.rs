@@ -3908,6 +3908,101 @@ mod tests {
     }
 
     #[test]
+    fn report_json_omits_pace_details_alongside_missing_elapsed_percent() {
+        let now = "2026-11-23T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let render = |tab, snapshot| {
+            let state = TabState::Ready(Box::new(ReadyTab {
+                snapshot,
+                stale: false,
+                last_error: None,
+                fetched_at: None,
+                display: Default::default(),
+            }));
+            let mut entries = [entry_from_state(&tab, &state, now)];
+            annotate_usage(&mut entries, None, now);
+            serde_json::from_str::<serde_json::Value>(&render_json_for_primary(&entries, None))
+                .unwrap()
+        };
+
+        let ollama = VendorSnapshot::Ollama(crate::usage::OllamaSnapshot {
+            plan: "pro".into(),
+            session: Some(crate::usage::UsageWindow {
+                utilization_pct: 82,
+                resets_at: None,
+                window_duration: chrono::Duration::hours(5),
+            }),
+            weekly: Some(crate::usage::UsageWindow {
+                utilization_pct: 23,
+                resets_at: Some(now),
+                window_duration: chrono::Duration::days(7),
+            }),
+            monthly: None,
+            session_models: Vec::new(),
+            weekly_models: Vec::new(),
+            monthly_models: Vec::new(),
+            activity_cost: None,
+            activity_period: None,
+            credits: None,
+        });
+        let ollama_json = render(TabId::vendor(VendorId::Ollama), ollama);
+        for field in ["metrics", "sections"] {
+            let rows = ollama_json["entries"][0][field].as_array().unwrap();
+            let session = rows
+                .iter()
+                .find(|row| row["label"] == "Session (5h)")
+                .unwrap();
+            assert!(session.get("elapsed_percent").is_none());
+            assert_eq!(session["detail"], "Resets in —");
+            let weekly = rows.iter().find(|row| row["label"] == "Weekly").unwrap();
+            assert!(weekly.get("elapsed_percent").is_none());
+            assert_eq!(weekly["detail"], "Resets in now");
+        }
+
+        let cursor = VendorSnapshot::Cursor(CursorSnapshot {
+            plan: "Ultra".into(),
+            auto_pct: 70,
+            api_pct: 30,
+            total_pct: 50,
+            unlimited: false,
+            on_demand_enabled: false,
+            on_demand_used_cents: None,
+            on_demand_limit_cents: None,
+            reset_at: Some(now),
+            cycle_start: Some(now - chrono::Duration::days(31)),
+            credits: Vec::new(),
+        });
+        let cursor_json = render(TabId::vendor(VendorId::Cursor), cursor);
+        for field in ["metrics", "sections"] {
+            let rows = cursor_json["entries"][0][field].as_array().unwrap();
+            let auto_row = rows
+                .iter()
+                .find(|row| row["label"] == "Cursor Models")
+                .unwrap();
+            assert!(auto_row.get("elapsed_percent").is_none());
+            assert_eq!(auto_row["detail"], "Auto + Composer");
+        }
+
+        let grokbot = VendorSnapshot::Grokbot(crate::usage::GrokbotSnapshot {
+            plan: "Grok Bot Plan".into(),
+            billed_by: None,
+            has_included_allowance: true,
+            weekly_pct: 42,
+            has_available_usage: true,
+            on_demand_enabled: false,
+            period_start: Some(now - chrono::Duration::days(7)),
+            reset_at: Some(now),
+            window: Some(chrono::Duration::days(7)),
+        });
+        let grokbot_json = render(TabId::vendor(VendorId::Grokbot), grokbot);
+        for field in ["metrics", "sections"] {
+            let rows = grokbot_json["entries"][0][field].as_array().unwrap();
+            let weekly = rows.iter().find(|row| row["label"] == "Weekly").unwrap();
+            assert!(weekly.get("elapsed_percent").is_none());
+            assert_eq!(weekly["detail"], "Resets in now");
+        }
+    }
+
+    #[test]
     fn json_preserves_non_metric_sections_without_fabricating_percentages() {
         let rendered = render_json_for_primary(
             &[entry(
