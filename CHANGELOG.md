@@ -12,6 +12,11 @@
 
 ### Fixed
 
+- Anthropic and Codex OAuth token refresh no longer replaces HTTP 408, 429,
+  5xx, or invalid-response errors with a login prompt when there is no usable
+  cache, stops before hitting the usage endpoint on HTTP 408, and keeps the
+  HTTP status even if reading a non-2xx token response body fails (#789).
+
 - A vertical touchpad swipe over the Omarchy bar no longer skips several
   providers at once. The mouse wheel still moves one provider per notch, with
   wheel down as the next one.

@@ -90,25 +90,33 @@ pub async fn refresh(
         .await?;
 
     let status = resp.status();
-    let body = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
-    let body = String::from_utf8_lossy(&body).into_owned();
-
     if !status.is_success() {
         // claudebar tolerates three error-body shapes (claudebar:464-476):
         //   {error_description: "..."}, {error: {message: "..."}}, {error: "..."}.
-        let msg = parse_error_body(&body).unwrap_or_else(|| {
-            if status.as_u16() < 500 {
-                "Refresh failed".into()
-            } else {
-                "Invalid refresh response".into()
-            }
-        });
+        // Read the error body best-effort after checking status so an oversized
+        // or truncated body never hides a 429/5xx behind a body-read error.
+        let msg = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES)
+            .await
+            .ok()
+            .and_then(|bytes| {
+                let body = String::from_utf8_lossy(&bytes);
+                parse_error_body(&body)
+            })
+            .unwrap_or_else(|| {
+                if status.as_u16() < 500 {
+                    "Refresh failed".into()
+                } else {
+                    "Invalid refresh response".into()
+                }
+            });
         return Err(AppError::Http {
             status: status.as_u16(),
             body: msg,
         });
     }
 
+    let body = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
+    let body = String::from_utf8_lossy(&body).into_owned();
     serde_json::from_str(&body)
         .map_err(|e| AppError::Schema(format!("token refresh response: {e}")))
 }
@@ -312,6 +320,68 @@ mod tests {
             AppError::Http { status, body } => {
                 assert_eq!(status, 400);
                 assert_eq!(body, "Refresh token expired");
+            }
+            other => panic!("expected Http error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_429_with_unreadable_error_body_keeps_http_status() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let respond = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 256];
+            let mut body_len = 0usize;
+            let mut head_end = None;
+            loop {
+                let n = socket.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if head_end.is_none()
+                    && let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    head_end = Some(pos + 4);
+                    let headers = String::from_utf8_lossy(&req[..pos]);
+                    body_len = headers
+                        .lines()
+                        .find_map(|line| {
+                            let (name, value) = line.split_once(':')?;
+                            name.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| value.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                }
+                if let Some(end) = head_end
+                    && req.len() >= end + body_len
+                {
+                    break;
+                }
+            }
+            let head = "HTTP/1.1 429 Too Many Requests\r\n";
+            let len = crate::vendor::MAX_BODY_BYTES + 1;
+            let reply = format!("{head}Content-Length: {len}\r\nConnection: close\r\n\r\n");
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            socket.flush().await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let client = reqwest::Client::new();
+        let err = refresh(&client, &format!("http://{addr}/v1/oauth/token"), "x")
+            .await
+            .unwrap_err();
+        respond.await.unwrap();
+        match err {
+            AppError::Http { status, body } => {
+                assert_eq!(status, 429);
+                assert_eq!(body, "Refresh failed");
             }
             other => panic!("expected Http error, got {other:?}"),
         }

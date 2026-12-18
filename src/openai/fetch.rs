@@ -136,28 +136,34 @@ pub async fn fetch_snapshot_routed(
                 }
             }
             Ok(Err(AppError::Http { status, .. }))
-                if (400..500).contains(&status) && status != 429 =>
+                if crate::error::is_refresh_rejection(status) =>
             {
                 // A present refresh token the token endpoint no longer accepts
                 // used to abort here and serve the cached usage, though the
                 // access token can still have minutes left. An empty refresh
                 // token already continues with it; this 4xx is the same
-                // situation, as in `anthropic::fetch`. 429 and 5xx still abort,
-                // so a rate limit or an outage does not add a usage request.
-                // Clear the token-endpoint error the way the empty-refresh
-                // path does: only the usage request decides what is shown.
+                // situation, as in `anthropic::fetch`. 408, 429 and 5xx still
+                // abort, so a timeout, rate limit or outage does not add a
+                // usage request. Clear the token-endpoint error the way the
+                // empty-refresh path does: only the usage request decides what
+                // is shown.
                 cache.clear_last_error();
             }
             Ok(Err(AppError::Http { status, body })) => {
-                cache.write_last_error(status, &body);
-                return handle_auth_failure(cache, plan_hint.as_deref(), false);
+                let last_error = Some(cache.write_last_error(status, &body));
+                return fallback(
+                    cache,
+                    plan_hint.as_deref(),
+                    last_error,
+                    AppError::Http { status, body },
+                );
             }
             Ok(Err(e)) if e.is_transient() => {
                 return handle_auth_failure(cache, plan_hint.as_deref(), true);
             }
             Ok(Err(e)) => {
-                cache.write_last_error(0, &e.to_string());
-                return handle_auth_failure(cache, plan_hint.as_deref(), false);
+                let last_error = Some(cache.write_last_error(0, &e.to_string()));
+                return fallback(cache, plan_hint.as_deref(), last_error, e);
             }
             Err(_) => return handle_auth_failure(cache, plan_hint.as_deref(), true),
         }
@@ -273,9 +279,9 @@ fn fallback_silent(
     })
 }
 
-/// The one place a *synthesized* error beats the original: the refresh failed,
-/// and "run `codex login` to re-auth" tells the user what to do about it,
-/// which the underlying OAuth error does not.
+/// Used when a refresh could not complete transiently or persisting a rotated
+/// refresh token failed: "run `codex login` to re-auth" tells the user when
+/// the stored rotation was lost instead of surfacing the low-level write error.
 fn handle_auth_failure(
     cache: &Cache,
     plan_hint: Option<&str>,
@@ -1474,5 +1480,89 @@ mod tests {
         assert!(cache.read_last_error().is_none());
         assert!(cache.backoff_remaining().is_none());
         refresh.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_non_rejection_http_without_cache_preserves_status_and_backoff() {
+        for (status, expect_backoff) in [(408u16, false), (429, true), (503, false)] {
+            let mut server = mockito::Server::new_async().await;
+            let refresh = server
+                .mock("POST", "/oauth/token")
+                .with_status(status.into())
+                .with_body(r#"{"error":"temporarily_unavailable"}"#)
+                .expect(1)
+                .create_async()
+                .await;
+            let usage = server
+                .mock("GET", "/backend-api/wham/usage")
+                .expect(0)
+                .create_async()
+                .await;
+
+            let (_td, cache) = cache_fixture();
+            let creds = stale_creds_with_refresh();
+            let client = reqwest::Client::new();
+            let endpoints = Endpoints {
+                usage: format!("{}/backend-api/wham/usage", server.url()),
+                token: format!("{}/oauth/token", server.url()),
+            };
+            let err = fetch_snapshot(
+                &client,
+                creds.path(),
+                &cache,
+                &endpoints,
+                Duration::from_secs(0),
+            )
+            .await
+            .unwrap_err();
+
+            match &err {
+                AppError::Http { status: got, .. } => assert_eq!(*got, status),
+                other => panic!("expected Http error for {status}, got {other:?}"),
+            }
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(status));
+            assert_eq!(cache.backoff_remaining().is_some(), expect_backoff);
+            refresh.assert_async().await;
+            usage.assert_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn token_endpoint_schema_error_without_cache_is_not_a_credentials_error() {
+        let mut server = mockito::Server::new_async().await;
+        let refresh = server
+            .mock("POST", "/oauth/token")
+            .with_status(200)
+            .with_body("{}")
+            .expect(1)
+            .create_async()
+            .await;
+        let usage = server
+            .mock("GET", "/backend-api/wham/usage")
+            .expect(0)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let creds = stale_creds_with_refresh();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            usage: format!("{}/backend-api/wham/usage", server.url()),
+            token: format!("{}/oauth/token", server.url()),
+        };
+        let err = fetch_snapshot(
+            &client,
+            creds.path(),
+            &cache,
+            &endpoints,
+            Duration::from_secs(0),
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(err, AppError::Schema(_)), "{err:?}");
+        assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(0));
+        refresh.assert_async().await;
+        usage.assert_async().await;
     }
 }
