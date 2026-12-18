@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [1.60.0] — 2026-12-18
+
 ### Added
 
 - **OpenKodo plan usage:** Enable `[openkodo]` with a regular API key to see
@@ -6270,7 +6272,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.59.0...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.60.0...HEAD
+[1.60.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.2...v1.58.0
 [1.57.2]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.1...v1.57.2
