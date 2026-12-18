@@ -1529,14 +1529,7 @@ fn cursor_pool_footnote(
     now: DateTime<Utc>,
     tol: u32,
 ) -> String {
-    let Some(window) = s.cycle_window() else {
-        return base;
-    };
-    let pace = pacing::calc(pct, s.reset_at, now, window, tol);
-    format!(
-        "{base} · {}% elapsed · {}",
-        pace.elapsed_pct, pace.point_label
-    )
+    append_active_pace(base, pct, s.reset_at, s.cycle_window(), now, tol)
 }
 
 fn cursor_sections(
@@ -2312,15 +2305,14 @@ fn supergrok_sections(
     // needs the exact window length, which only the weekly period has (see
     // below).
     let footnote = match (s.period, s.reset_at) {
-        (crate::usage::SuperGrokPeriod::Weekly, Some(_)) => {
-            let pace = pacing::calc(pct, s.reset_at, now, chrono::Duration::days(7), tol);
-            format!(
-                "Resets in {} · {}% elapsed · {}",
-                countdown::format(s.reset_at, now),
-                pace.elapsed_pct,
-                pace.point_label
-            )
-        }
+        (crate::usage::SuperGrokPeriod::Weekly, Some(_)) => append_active_pace(
+            format!("Resets in {}", countdown::format(s.reset_at, now)),
+            pct,
+            s.reset_at,
+            Some(chrono::Duration::days(7)),
+            now,
+            tol,
+        ),
         (_, Some(_)) => format!("Resets in {}", countdown::format(s.reset_at, now)),
         (_, None) => String::new(),
     };
@@ -2599,25 +2591,11 @@ fn kimi_sections(s: &crate::usage::KimiSnapshot, now: DateTime<Utc>, tol: u32) -
 
     if s.window_limit > 0 {
         let w = window(s.window_pct(), s.window_reset_at, ROLLING_WINDOW);
-        push_window(
-            &mut v,
-            "Rolling window (5h)",
-            &w,
-            now,
-            tol,
-            w.resets_at.is_some_and(|reset| reset > now),
-        );
+        push_window(&mut v, "Rolling window (5h)", &w, now, tol, true);
     }
     if s.has_weekly {
         let w = window(s.weekly_pct(), s.weekly_reset_at, WEEKLY_WINDOW);
-        push_window(
-            &mut v,
-            "Weekly quota",
-            &w,
-            now,
-            tol,
-            w.resets_at.is_some_and(|reset| reset > now),
-        );
+        push_window(&mut v, "Weekly quota", &w, now, tol, true);
     }
     if let Some(monthly_pct) = s.monthly_pct {
         // The monthly pool resets from the order date, so there is no fixed
@@ -2660,18 +2638,8 @@ fn grokbot_sections(
         });
         return v;
     }
-    let footnote = match s.window {
-        Some(window) if window.num_seconds() > 0 && s.reset_at.is_some() => {
-            let pace = pacing::calc(s.weekly_pct, s.reset_at, now, window, tol);
-            format!(
-                "Resets in {} · {}% elapsed · {}",
-                countdown::format(s.reset_at, now),
-                pace.elapsed_pct,
-                pace.point_label
-            )
-        }
-        _ => format!("Resets in {}", countdown::format(s.reset_at, now)),
-    };
+    let base = format!("Resets in {}", countdown::format(s.reset_at, now));
+    let footnote = append_active_pace(base, s.weekly_pct, s.reset_at, s.window, now, tol);
     let metric = Section::Metric {
         label: "Weekly".into(),
         pct: s.weekly_pct.clamp(0, 100) as u16,
@@ -3128,6 +3096,30 @@ fn push_droid_window(
     );
 }
 
+/// Append `" · {N}% elapsed · {point_label}"` only when the window has a
+/// positive duration and its reset deadline still lies in the future, matching
+/// `report::usage_pace`.
+fn append_active_pace(
+    base: String,
+    pct: i32,
+    resets_at: Option<DateTime<Utc>>,
+    window: Option<chrono::Duration>,
+    now: DateTime<Utc>,
+    tol: u32,
+) -> String {
+    if let Some(window) = window.filter(|w| w.num_seconds() > 0)
+        && resets_at.is_some_and(|reset| reset > now)
+    {
+        let pace = pacing::calc(pct, resets_at, now, window, tol);
+        format!(
+            "{base} · {}% elapsed · {}",
+            pace.elapsed_pct, pace.point_label
+        )
+    } else {
+        base
+    }
+}
+
 /// One decimal when it matters ("70.5%"), none when it does not ("70%").
 fn push_window(
     sections: &mut SectionBuilder,
@@ -3138,15 +3130,18 @@ fn push_window(
     show_pacing: bool,
 ) {
     let pct = w.utilization_pct.clamp(0, 100) as u16;
-    let reset_text = countdown::format(w.resets_at, now);
+    let base = format!("Resets in {}", countdown::format(w.resets_at, now));
     let footnote = if show_pacing {
-        let p = pacing::calc(w.utilization_pct, w.resets_at, now, w.window_duration, tol);
-        format!(
-            "Resets in {} · {}% elapsed · {}",
-            reset_text, p.elapsed_pct, p.point_label
+        append_active_pace(
+            base,
+            w.utilization_pct,
+            w.resets_at,
+            Some(w.window_duration),
+            now,
+            tol,
         )
     } else {
-        format!("Resets in {}", reset_text)
+        base
     };
     sections.push(Section::Spacer);
     sections.push_metric_in_window(
@@ -6954,6 +6949,127 @@ mod tests {
             if matches!(projection.section, Section::Metric { .. }) {
                 assert_eq!(projection.headline, MetricHeadline::Percent);
             }
+        }
+    }
+
+    fn metric_footnotes(snap: VendorSnapshot, at: DateTime<Utc>) -> Vec<String> {
+        sections_for(&ready(snap), at, 5)
+            .into_iter()
+            .filter_map(|section| match section {
+                Section::Metric { footnote, .. } => Some(footnote),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn push_window_omits_pace_details_without_an_active_future_reset() {
+        let at = now();
+        let legacy_ollama = crate::usage::OllamaSnapshot {
+            plan: "pro".into(),
+            session: Some(crate::usage::UsageWindow {
+                utilization_pct: 82,
+                resets_at: None,
+                window_duration: chrono::Duration::hours(5),
+            }),
+            weekly: Some(crate::usage::UsageWindow {
+                utilization_pct: 23,
+                resets_at: None,
+                window_duration: chrono::Duration::days(7),
+            }),
+            monthly: Some(crate::usage::UsageWindow {
+                utilization_pct: 40,
+                resets_at: None,
+                window_duration: chrono::Duration::days(30),
+            }),
+            session_models: Vec::new(),
+            weekly_models: Vec::new(),
+            monthly_models: Vec::new(),
+            activity_cost: None,
+            activity_period: None,
+            credits: None,
+        };
+        assert_eq!(
+            metric_footnotes(VendorSnapshot::Ollama(legacy_ollama), at),
+            ["Resets in —", "Resets in —", "Resets in —"]
+        );
+
+        let expired_zai = ZaiSnapshot {
+            plan: "GLM".into(),
+            session: Some(crate::usage::UsageWindow {
+                utilization_pct: 70,
+                resets_at: Some(at),
+                window_duration: chrono::Duration::hours(5),
+            }),
+            weekly: Some(crate::usage::UsageWindow {
+                utilization_pct: 30,
+                resets_at: Some(at - chrono::Duration::minutes(15)),
+                window_duration: chrono::Duration::days(7),
+            }),
+            mcp: Some(crate::usage::UsageWindow {
+                utilization_pct: 10,
+                resets_at: Some(at + chrono::Duration::hours(1)),
+                window_duration: chrono::Duration::zero(),
+            }),
+        };
+        assert_eq!(
+            metric_footnotes(VendorSnapshot::Zai(expired_zai), at),
+            ["Resets in now", "Resets in now", "Resets in 1h 00m"]
+        );
+    }
+
+    #[test]
+    fn cursor_pool_footnotes_skip_the_pace_when_the_billing_cycle_has_ended() {
+        let at = now();
+        for reset_at in [at, at - chrono::Duration::hours(1)] {
+            let snap = crate::usage::CursorSnapshot {
+                auto_pct: 70,
+                api_pct: 30,
+                reset_at: Some(reset_at),
+                cycle_start: Some(reset_at - chrono::Duration::days(31)),
+                ..cursor_snap()
+            };
+            assert_eq!(
+                metric_footnotes(VendorSnapshot::Cursor(snap), at),
+                ["Auto + Composer", "Named / API models · on-demand off"]
+            );
+        }
+    }
+
+    #[test]
+    fn supergrok_and_grokbot_skip_pace_details_once_the_reset_has_passed() {
+        let at = now();
+        for reset_at in [at, at - chrono::Duration::hours(1)] {
+            let grok = crate::usage::SuperGrokSnapshot {
+                plan: "SuperGrok".into(),
+                account: "scope".into(),
+                weekly_pct: 40,
+                period: crate::usage::SuperGrokPeriod::Weekly,
+                reset_at: Some(reset_at),
+                prepaid_balance: None,
+                on_demand_used_cents: None,
+                on_demand_cap_cents: None,
+                reset_credits: ResetCredits::default(),
+                products: Vec::new(),
+            };
+            let grok_sections =
+                sections_with_metadata_for(&ready(VendorSnapshot::SuperGrok(grok)), at, 5);
+            let Section::Metric { footnote, .. } = &only_metric(&grok_sections).section else {
+                unreachable!()
+            };
+            assert_eq!(footnote, "Resets in now");
+
+            let grokbot = crate::usage::GrokbotSnapshot {
+                reset_at: Some(reset_at),
+                window: Some(chrono::Duration::days(10)),
+                ..grokbot_snap()
+            };
+            let bot_sections =
+                sections_with_metadata_for(&ready(VendorSnapshot::Grokbot(grokbot)), at, 5);
+            let Section::Metric { footnote, .. } = &only_metric(&bot_sections).section else {
+                unreachable!()
+            };
+            assert_eq!(footnote, "Resets in now");
         }
     }
 }
