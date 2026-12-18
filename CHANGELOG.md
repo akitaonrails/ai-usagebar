@@ -12,6 +12,11 @@
 
 ### Fixed
 
+- TUI panel footnotes and `usage --json` metric details no longer show
+  elapsed or point-delta pacing when a window's reset timestamp is missing or
+  has already passed (#791), matching `elapsed_percent` omission across
+  `push_window`, Cursor, SuperGrok, and Grok Bot.
+
 - A vertical touchpad swipe over the Omarchy bar no longer skips several
   providers at once. The mouse wheel still moves one provider per notch, with
   wheel down as the next one.
