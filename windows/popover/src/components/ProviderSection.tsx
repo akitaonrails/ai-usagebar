@@ -302,7 +302,14 @@ export function ProviderSectionHeader({
       {...handle?.attributes}
       {...handle?.listeners}
     >
-      <ProviderIcon className={cn("text-label-2", tone)} size="var(--sz-icon)" slug={card.icon} title={name} />
+      {/* An incident's tone is status, so it outranks the brand color. */}
+      <ProviderIcon
+        className={cn("text-label-2", tone)}
+        size="var(--sz-icon)"
+        slug={card.icon}
+        tint={tone ? "" : card.brandColor}
+        title={name}
+      />
       <div className="flex min-w-0 items-baseline gap-[var(--gap-inline)]">
         <TruncatedText
           className={cn("min-w-0 text-[length:var(--sz-header)] font-semibold", tone)}

@@ -4,6 +4,7 @@ import {
   accountSwitchFor,
   desktopPreparation,
   formatDuration,
+  hexColor,
   groupDisplayName,
   incidentTone,
   nextUpdateLabel,
@@ -661,17 +662,19 @@ assert.equal(updateStatusLabel({ update: null, updateCheckedAt: 0 }, 0, 'es'), '
 
 // --- meterColor --------------------------------------------------------------
 
-// Without a projection the bar reads what is left: blue with room, yellow as
-// it runs down, red near the limit.
-assert.equal(meterColor(100), 'blue');
-assert.equal(meterColor(50), 'blue');
+// Without a projection the bar reads what is left: green with room, yellow as
+// it runs down, orange near the end, red at the limit.
+assert.equal(meterColor(100), 'green');
+assert.equal(meterColor(50), 'green');
 assert.equal(meterColor(49), 'yellow');
 assert.equal(meterColor(20), 'yellow');
-assert.equal(meterColor(19), 'red');
+assert.equal(meterColor(19), 'orange');
+assert.equal(meterColor(10), 'orange');
+assert.equal(meterColor(9), 'red');
 assert.equal(meterColor(0), 'red');
 assert.equal(meterColor(80, null, true), 'red');
-assert.equal(meterColor(undefined), 'blue');
-assert.equal(meterColor(NaN), 'blue');
+assert.equal(meterColor(undefined), 'green');
+assert.equal(meterColor(NaN), 'green');
 // With one, the verdict against the pace line decides: the ratio and the gap
 // between the bar and the tick must both pass their threshold.
 {
@@ -699,7 +702,7 @@ assert.equal(meterColor(NaN), 'blue');
   assert.equal(verdict(66, 50), 'critical'); // 132%, 16 pp
   assert.equal(color(62, 44.6), 'red'); // Codex, ~139%
   assert.equal(color(84, 57.6), 'red'); // Cursor, ~146%
-  assert.equal(color(54, 67.9), 'blue'); // ~80%
+  assert.equal(color(54, 67.9), 'green'); // ~80%
   // Early in a week one whole percent swings the ratio: the gap keeps it calm.
   const early = 100 * 8 / 168; // eight hours into a week, ~4.8%
   assert.equal(verdict(5, early), 'calm'); // ~105%
@@ -710,14 +713,21 @@ assert.equal(meterColor(NaN), 'blue');
   assert.equal(color(10, early), 'yellow');
   assert.equal(verdict(55, early), 'critical'); // heavy burn (>50% spent in 8h) is critical
   assert.equal(color(55, early), 'red');
-  assert.equal(color(7, early), 'blue');
+  assert.equal(color(7, early), 'green');
   // Past 130% but only 3-5 points over the tick is a look, not a run-out.
   assert.equal(verdict(8, early), 'over'); // ~168%, 3.2 pp
   // Nearly spent and over the line is critical whatever the margins...
   assert.equal(verdict(92, 90), 'critical');
   // ...but nearly spent on pace is not a run-out warning.
   assert.equal(verdict(92, 97), 'calm');
-  assert.equal(color(92, 97), 'blue');
+  // On pace or not, under 20% left shows the end coming: orange, never red
+  // while the pace says it lasts, and over pace near the end is orange too.
+  assert.equal(color(92, 97), 'orange');
+  assert.equal(color(81, 85), 'orange'); // calm, 19% left
+  assert.equal(color(80, 85), 'green'); // calm, 20% left
+  assert.equal(verdict(85, 70), 'over');
+  assert.equal(color(85, 70), 'orange'); // over, 15% left
+  assert.equal(color(91, 70), 'red'); // over the line with under 10% left is critical
   assert.equal(paceVerdict(null, 50), null);
   // Notes: only critical warns of a run-out; over says by how much; calm over 100% has no spare.
   const over = row(60, 50);
@@ -2702,6 +2712,24 @@ console.log('ok');
   assert.deepEqual(parseHostPayload('{}').providers, []);
   // A custom provider that declares a brand draws that brand's mark.
   assert.equal(projectCards(payload, 0, 'en')[0].icon, 'opencode-go');
+  // A black-or-white brand sends no color; the mark keeps the label tint.
+  assert.equal(projectCards(payload, 0, 'en')[0].brandColor, '');
+}
+
+// --- brand colors ---------------------------------------------------------------
+{
+  // Only a complete hex reaches a style attribute; anything else tints nothing.
+  assert.equal(hexColor('#D97757'), '#d97757');
+  for (const bad of ['red', '#fff', '#d97757ff', 'url(x)', 'var(--red)', ' #d97757', 7, null, undefined]) {
+    assert.equal(hexColor(bad), '', String(bad));
+  }
+  const payload = parseHostPayload(JSON.stringify({ entries: [
+    { id: 'anthropic', brand: 'anthropic', brand_color: '#d97757', display_name: 'Claude', sections: [] },
+    { id: 'openai', brand: 'openai', brand_color: 'expression(alert(1))', display_name: 'Codex', sections: [] },
+  ] }));
+  const cards = projectCards(payload, 0, 'en');
+  assert.equal(cards[0].brandColor, '#d97757');
+  assert.equal(cards[1].brandColor, '');
 }
 
 // --- capped text rows become meters --------------------------------------------

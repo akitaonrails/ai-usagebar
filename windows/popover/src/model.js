@@ -153,6 +153,11 @@ function normalizeAccent(value) {
   return { light: value.light.toLowerCase(), dark: value.dark.toLowerCase() };
 }
 
+/** A complete `#rrggbb`, lowercased, or "" — never a CSS keyword or expression. */
+export function hexColor(value) {
+  return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : "";
+}
+
 const OMARCHY_COLORS = [
   "background", "dark_background", "darker_background", "lighter_background",
   "foreground", "dark_foreground", "light_foreground", "bright_foreground",
@@ -488,6 +493,9 @@ function normalizeEntry(raw) {
     signIn: clean(raw.sign_in, 200),
     // A `[[custom]]` provider can name the built-in it mirrors; its mark follows.
     brand: clean(raw.brand, 64),
+    // The brand's own color for its mark, `#rrggbb` from VendorId::brand_color;
+    // "" for a black-or-white mark and for anything that is not a plain hex.
+    brandColor: hexColor(raw.brand_color),
     // Wall-clock ms of the payload on screen; 0 when the report has none.
     fetchedAt: Date.parse(clean(raw.fetched_at, 64)) || 0,
     incident: normalizeIncident(raw.incident),
@@ -684,10 +692,12 @@ function percentHeadline(row, showAs) {
   return row.leftPercent + "% left";
 }
 
-// Bands of the bar color on what is left of the window, used while there is no
-// pace projection yet (the first stretch of a window): red under 20%, yellow
-// under 50%, blue otherwise.
-const METER_RED_BELOW_LEFT = 20;
+// Bands of the bar color on what is left of the window. Under 20% left the bar
+// turns orange whatever the pace says, so the end of a quota always shows.
+// Without a pace projection yet (the first stretch of a window) the bands
+// decide alone: red under 10%, orange under 20%, yellow under 50%, else green.
+const METER_RED_BELOW_LEFT = 10;
+const METER_ORANGE_BELOW_LEFT = 20;
 const METER_YELLOW_BELOW_LEFT = 50;
 
 // Tolerance around the pace line. The tick is the ideal; landing a little over
@@ -730,21 +740,23 @@ export function paceVerdict(pace, leftPercent) {
 }
 
 /**
- * Bar color: the pace verdict when there is one (blue calm, yellow over, red
- * critical), how much is left when there is not, red once spent. The same in
+ * Bar color, quietest when all is well: green within the pace, yellow over
+ * it, orange under 20% left, red when it runs out before the reset or is
+ * spent. Without a pace projection the left-percent bands decide. The same in
  * Left and Used mode.
+ * @returns {"green"|"yellow"|"orange"|"red"}
  */
 export function meterColor(leftPercent, pace, spent) {
   if (spent) return "red";
   const verdict = paceVerdict(pace, leftPercent);
   if (verdict === "critical") return "red";
-  if (verdict === "over") return "yellow";
-  if (verdict === "calm") return "blue";
   const left = Number(leftPercent);
-  if (!Number.isFinite(left)) return "blue";
-  if (left < METER_RED_BELOW_LEFT) return "red";
-  if (left < METER_YELLOW_BELOW_LEFT) return "yellow";
-  return "blue";
+  const known = Number.isFinite(left);
+  if (!verdict && known && left < METER_RED_BELOW_LEFT) return "red";
+  if (known && left < METER_ORANGE_BELOW_LEFT) return "orange";
+  if (verdict === "over") return "yellow";
+  if (!verdict && known && left < METER_YELLOW_BELOW_LEFT) return "yellow";
+  return "green";
 }
 
 /**
@@ -1116,6 +1128,7 @@ export function projectCards(payload, nowMs, locale) {
     cards.push({
       id: entry.id,
       icon: providerIconId(entry.brand || entry.id),
+      brandColor: entry.brandColor,
       fetchedAt: entry.fetchedAt,
       title: entry.displayName || entry.shortName || entry.id,
       plan: entry.plan,

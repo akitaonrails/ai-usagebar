@@ -160,6 +160,8 @@ export interface Card {
   fetchedAt: number;
   /** Mark slug: the entry's `brand` when it declares one, else its vendor. */
   icon: string;
+  /** The brand's `#rrggbb` for its mark, or "" for a black-or-white brand. */
+  brandColor: string;
   id: string;
   plan: string;
   resetCredits: ResetCredits | null;

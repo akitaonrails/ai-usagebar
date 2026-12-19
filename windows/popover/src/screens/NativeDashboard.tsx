@@ -193,7 +193,13 @@ export function NativeDashboard({
                     data-incident={incident?.severity}
                     onClick={() => selectProvider(group.id)}
                   >
-                    <ProviderIcon className={incidentTone(incident) || "text-label-2"} slug={group.id} title={name} size={17} />
+                    <ProviderIcon
+                      className={incidentTone(incident) || "text-label-2"}
+                      slug={group.id}
+                      tint={incidentTone(incident) ? "" : group.cards[0]?.brandColor}
+                      title={name}
+                      size={17}
+                    />
                     <span className="native-tab-value" data-text={preview}>{preview}</span>
                   </button>
                 </Hint>
