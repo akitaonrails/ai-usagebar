@@ -340,6 +340,54 @@ impl VendorId {
         }
     }
 
+    /// The provider's brand color, `#rrggbb`, for frontends that tint its mark.
+    /// `None` for a mark that is black or white by design (OpenAI, xAI,
+    /// Cursor, GitHub) and for a vendor whose brand color is not established:
+    /// those marks keep the label color. One table, in Rust, like
+    /// [`display_name`](Self::display_name); a frontend decides how strongly
+    /// to apply it. The match is exhaustive so a new vendor has to decide.
+    pub fn brand_color(self) -> Option<&'static str> {
+        match self {
+            VendorId::Anthropic | VendorId::AnthropicApi => Some("#d97757"),
+            VendorId::Antigravity => Some("#4285f4"),
+            VendorId::Deepseek => Some("#4d6bfe"),
+            VendorId::Kiro => Some("#790ecb"),
+            VendorId::Mistral => Some("#fa520f"),
+            VendorId::Openai
+            | VendorId::Copilot
+            | VendorId::Zai
+            | VendorId::Openrouter
+            | VendorId::Deepinfra
+            | VendorId::Kimi
+            | VendorId::Kilo
+            | VendorId::Novita
+            | VendorId::Synthetic
+            | VendorId::Moonshot
+            | VendorId::Grok
+            | VendorId::Supergrok
+            | VendorId::Grokbot
+            | VendorId::Cursor
+            | VendorId::Minimax
+            | VendorId::NousResearch
+            | VendorId::OpenCodeGo
+            | VendorId::CommandCode
+            | VendorId::Ollama
+            | VendorId::OrcaRouter
+            | VendorId::ModelStudio
+            | VendorId::Lyceum
+            | VendorId::MartLlm
+            | VendorId::ExperientialLabs
+            | VendorId::Fireworks
+            | VendorId::Devin
+            | VendorId::Cline
+            | VendorId::MuseCode
+            | VendorId::Droid
+            | VendorId::DeepRelay
+            | VendorId::Venice
+            | VendorId::OpenKodo => None,
+        }
+    }
+
     /// Glyph for a compact bar chip. Same role as [`Self::short_name`]: the
     /// Omarchy top bar (and any other frontend) takes it from `usage --json`
     /// rather than keeping its own provider-icon table.
@@ -806,6 +854,26 @@ impl RenderOpts {
 
 #[cfg(test)]
 mod tests {
+    /// A brand color is a plain `#rrggbb` a frontend can hand to CSS, QML or
+    /// Swift unchanged: lowercase, no alpha, no names.
+    #[test]
+    fn every_brand_color_is_a_lowercase_hex_triplet() {
+        for vendor in VendorId::all() {
+            if let Some(color) = vendor.brand_color() {
+                assert_eq!(color.len(), 7, "{vendor:?}: {color}");
+                assert!(color.starts_with('#'), "{vendor:?}: {color}");
+                assert!(
+                    color[1..]
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)),
+                    "{vendor:?}: {color}"
+                );
+            }
+        }
+        assert_eq!(VendorId::Anthropic.brand_color(), Some("#d97757"));
+        assert_eq!(VendorId::Openai.brand_color(), None);
+    }
+
     use super::*;
 
     #[test]

@@ -563,8 +563,9 @@ currencies use their symbol; other codes follow the amount (for example,
 `scale` converts the numbers a row shows; see
 [Converting units with `scale`](#converting-units-with-scale).
 `brand` lets supporting frontends, currently the Omarchy
-widget, draw a built-in vendor's mark for the custom entry; omit it to keep the
-`short_name` tag. The cache under `<cache>/ai-usagebar/custom/<id>` holds the
+widget and the tray popover, draw a built-in vendor's mark for the custom entry,
+tinted with that vendor's brand color where the frontend colors marks; omit it
+to keep the `short_name` tag. The cache under `<cache>/ai-usagebar/custom/<id>` holds the
 projected snapshot (only the values the pointers selected, never the response
 body) with the same stale-while-revalidate rules as the built-in vendors. It
 is tied to the `url`, `headers`, plan and row settings that produced it: edit a

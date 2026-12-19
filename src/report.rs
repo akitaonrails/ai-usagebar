@@ -1644,6 +1644,13 @@ fn json_rows(entries: &[Entry]) -> Vec<serde_json::Value> {
             // newer producers keep the documented tolerant JSON contract.
             if let Some(brand) = &entry.brand {
                 row["brand"] = json!(brand);
+                // Follows the brand, so a `[[custom]]` provider that borrowed
+                // a built-in's mark also borrows its color.
+                if let Some(color) = crate::vendor::VendorId::from_slug(brand)
+                    .and_then(crate::vendor::VendorId::brand_color)
+                {
+                    row["brand_color"] = json!(color);
+                }
             }
             if let Some(activity) = &entry.activity {
                 row["activity"] = json!({
@@ -2531,6 +2538,44 @@ mod tests {
         assert_eq!(value["entries"][0]["short_name"], "cur");
         assert_eq!(value["entries"][0]["icon"], VendorId::Cursor.bar_icon());
         assert_eq!(value["entries"][0]["brand"], VendorId::Cursor.slug());
+        // Cursor's mark is black or white by design: no color to tint it with.
+        assert!(value["entries"][0].get("brand_color").is_none());
+    }
+
+    /// The brand color travels with the brand, so every Claude account, and a
+    /// `[[custom]]` provider that borrowed Claude's mark, is tinted alike.
+    #[test]
+    fn brand_color_follows_the_brand_of_each_entry() {
+        let now = Utc::now();
+        let failed = TabState::error("not signed in");
+        let account = entry_from_state(&TabId::account("work"), &failed, now);
+
+        let spec = crate::config::CustomProviderConfig {
+            brand: Some("anthropic".into()),
+            ..custom_spec("relay", true)
+        };
+        let config = Config {
+            custom: vec![spec],
+            ..Default::default()
+        };
+        let borrowed =
+            entry_from_state_with_config(&config, &TabId::custom(&config.custom[0]), &failed, now);
+        let plain = entry_from_state_with_config(
+            &config,
+            &TabId::custom(&crate::config::CustomProviderConfig {
+                brand: None,
+                ..custom_spec("plain", true)
+            }),
+            &failed,
+            now,
+        );
+
+        let value: serde_json::Value =
+            serde_json::from_str(&render_json_for_primary(&[account, borrowed, plain], None))
+                .unwrap();
+        assert_eq!(value["entries"][0]["brand_color"], "#d97757");
+        assert_eq!(value["entries"][1]["brand_color"], "#d97757");
+        assert!(value["entries"][2].get("brand_color").is_none());
     }
 
     #[test]
