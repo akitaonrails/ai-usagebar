@@ -285,6 +285,14 @@ BarWidget {
   // - colour-coding off: the chip's own alarm flag (highest percent across
   //   windows), binary white/foreground vs red, as before the feature.
   function chipIconColor(chip) {
+    var base = plainChipIconColor(chip)
+    if (!chip || !chip.brandColor || !root.panelItem || typeof root.panelItem.brandTint !== "function") return base
+    // A severity tint wins; the brand colour only replaces the plain foreground.
+    var warned = root.colorCodeUsage ? (chip.severity ? true : false) : chip.alarming === true
+    return warned ? base : root.panelItem.brandTint(chip.brandColor, base)
+  }
+
+  function plainChipIconColor(chip) {
     if (root.colorCodeUsage) {
       var sev = chip && chip.severity ? String(chip.severity) : ""
       if (root.panelItem && typeof root.panelItem.severityColorOf === "function")

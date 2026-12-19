@@ -124,6 +124,7 @@ function normalizeEntry(raw) {
     short_name: cleanText(raw.short_name, 24),
     icon: cleanText(raw.icon, 8).trim(),
     brand: cleanText(raw.brand, 32).trim(),
+    brandColor: normalizeBrandColor(raw.brand_color),
     plan: cleanText(raw.plan, 240),
     status: error !== "" || raw.status === "error" ? "error" : "ready",
     error: error,
@@ -591,6 +592,29 @@ function anyAlarming(entries) {
   return false
 }
 
+// The report sends a lowercase #rrggbb next to `brand`, or nothing. Anything
+// else is dropped so a hostile or garbled value never reaches a colour binding.
+function normalizeBrandColor(value) {
+  var text = typeof value === "string" ? value.trim() : ""
+  return /^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : ""
+}
+
+// Muted brand tint: 80% brand, 20% of the current foreground (channels 0..1).
+// Returns null for an invalid brand colour so the caller keeps its own tint.
+function blendBrandColor(brandHex, fgR, fgG, fgB) {
+  var hex = normalizeBrandColor(brandHex)
+  if (hex === "") return null
+  var fg = [Number(fgR), Number(fgG), Number(fgB)]
+  var out = {}
+  var names = ["r", "g", "b"]
+  for (var i = 0; i < 3; i++) {
+    var brand = parseInt(hex.substr(1 + i * 2, 2), 16) / 255
+    var mix = brand * 0.8 + (isFinite(fg[i]) ? fg[i] : 0) * 0.2
+    out[names[i]] = Math.min(1, Math.max(0, mix))
+  }
+  return out
+}
+
 // The mark an entry is drawn with. The report names the provider — its own
 // for a built-in, the one a `[[custom]]` provider borrowed through `brand` —
 // and this file owns the artwork, because each frontend ships its own. An
@@ -701,6 +725,7 @@ function barChips(entries, selected, showAll, showValue, showProvider, loading, 
       // The bar turns each chip into a target for its own entry.
       id: entry.id,
       brand: brand,
+      brandColor: brand !== "" ? normalizeBrandColor(entry.brandColor) : "",
       icon: brand !== "" ? providerIcon(entry) : (labelOnly ? "" : "󰚩"),
       tag: tag,
       labelOnly: labelOnly,

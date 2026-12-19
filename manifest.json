@@ -32,6 +32,7 @@
       "tabNames": false,
       "showProvider": false,
       "colorCodeUsage": false,
+      "brandColors": false,
       "paceMarker": true,
       "showAll": false,
       "uiLocale": "auto",
@@ -102,6 +103,13 @@
         "type": "boolean",
         "label": "Color-code usage by level",
         "description": "Paint bar values, panel meters, and the tooltip green → yellow → orange → red as usage climbs, using your Omarchy theme. Turn off for a single foreground color. Off by default.",
+        "defaultValue": false
+      },
+      {
+        "key": "brandColors",
+        "type": "boolean",
+        "label": "Brand colors on logos",
+        "description": "Tint each provider's logo with its brand color, softened toward your foreground color. A usage warning color still wins. Off by default.",
         "defaultValue": false
       },
       {

@@ -352,6 +352,24 @@ assert.match(barWidgetSource, /text:\s*root\.urgentPriority\s*\?\s*"󰀦"\s*:\s*
 assert.doesNotMatch(barWidgetSource, /\bIpcHandler\s*\{/);
 
 const panelSource = fs.readFileSync(new URL('./Panel.qml', import.meta.url), 'utf8');
+// The pool row needs a real choice: a lone pool is not a toggle.
+assert.match(panelSource, /id:\s*cursorPoolToggles\s*\n\s*visible:[^\n]*\n\s*&&\s*root\.providerPoolButtons\(\)\.length\s*>=\s*2/);
+// Brand colours: opt-in; a severity tint wins, brand only replaces plain foreground.
+assert.match(panelSource, /Model\.booleanSetting\(setting\("brandColors",\s*false\),\s*false\)/);
+assert.match(panelSource, /persistWidgetSettings\(\{\s*brandColors:\s*next\s*\}\)/);
+assert.match(barWidgetSource, /return warned \? base : root\.panelItem\.brandTint\(chip\.brandColor, base\)/);
+assert.match(fs.readFileSync(new URL('./SettingsView.qml', import.meta.url), 'utf8'), /signal\s+brandColorsRequested\(bool\s+enabled\)/);
+{
+  const norm = e => model.parseReport(JSON.stringify({ entries: [Object.assign({ id: 'anthropic', status: 'ready' }, e)] })).entries[0].brandColor;
+  assert.equal(norm({ brand_color: '#d97757' }), '#d97757');
+  assert.equal(norm({ brand_color: '#D97757' }), '#d97757');
+  for (const bad of ['red', '#fff', 'javascript:alert(1)', '#d977577', '#gggggg', 7, null]) assert.equal(norm({ brand_color: bad }), '');
+  assert.equal(norm({}), '');
+  const mix = model.blendBrandColor('#ff0000', 0, 1, 0);
+  assert.ok(Math.abs(mix.r - 0.8) < 1e-9 && Math.abs(mix.g - 0.2) < 1e-9 && Math.abs(mix.b) < 1e-9);
+  assert.equal(model.blendBrandColor('red', 1, 1, 1), null);
+  assert.ok(Math.abs(model.blendBrandColor('#000000', 1, 1, 1).r - 0.2) < 1e-9);
+}
 assert.match(panelSource, /^Panel\s*\{/m);
 assert.match(panelSource, /property\s+var\s+anchorItem:\s*null/);
 assert.match(panelSource, /property\s+var\s+hostWidget:\s*null/);
@@ -428,8 +446,8 @@ assert.ok(
 // The panel brand mark colour-codes by the summary severity only when the
 // toggle is on; off, it keeps the classic binary foreground vs urgent when
 // the worst pool is critical.
-assert.match(panelSource, /foreground:\s*root\.colorCodeUsage\s*\n\s*\?\s*root\.severityColorOf\(root\.summary\.severity\s*\|\|\s*""\)/);
-assert.match(panelSource, /\(\(root\.summary\.severity\s*\|\|\s*""\)\s*===\s*"critical"\s*\n\s*\?\s*root\.urgent\s*:\s*root\.foreground\)/);
+assert.match(panelSource, /foreground:\s*root\.colorCodeUsage\s*\n\s*\?\s*\(\(root\.summary\.severity\s*\|\|\s*""\)\s*!==\s*""\s*\n\s*\?\s*root\.severityColorOf\(root\.summary\.severity\)/);
+assert.match(panelSource, /\(\(root\.summary\.severity\s*\|\|\s*""\)\s*===\s*"critical"\s*\n\s*\?\s*root\.urgent\s*\n\s*:\s*root\.brandTint\(/);
 assert.doesNotMatch(panelSource, /BrandMark[\s\S]*foreground:\s*root\.alarming\s*\?/m);
 const brandMarkSource = fs.readFileSync(new URL('./BrandMark.qml', import.meta.url), 'utf8');
 assert.match(brandMarkSource, /icons\/" \+ root\.brand/);
@@ -2294,13 +2312,13 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.match(panel, /persistWidgetSettings\(\{\s*brandIcons:\s*next\s*\}\)/);
   assert.match(panel, /brand: root\.priorityOpen \|\| root\.settingsOpen \|\| !root\.brandIcons \? "" : Model\.brandIconFile\(root\.entry\)/);
   assert.match(settingsForm, /signal brandIconsRequested\(bool enabled\)/);
-  const displayKeys = ['showValue', 'brandIcons', 'tabNames', 'showProvider', 'colorCodeUsage', 'paceMarker', 'showAll'];
-  assert.deepEqual(displayKeys.map(key => manifest.barWidget.defaults[key]), [true, true, false, false, false, true, false]);
+  const displayKeys = ['showValue', 'brandIcons', 'tabNames', 'showProvider', 'colorCodeUsage', 'brandColors', 'paceMarker', 'showAll'];
+  assert.deepEqual(displayKeys.map(key => manifest.barWidget.defaults[key]), [true, true, false, false, false, false, true, false]);
   assert.deepEqual(manifest.barWidget.schema.filter(row => displayKeys.includes(row.key)).map(row => row.key), displayKeys);
-  assert.deepEqual(manifest.barWidget.schema.filter(row => displayKeys.includes(row.key)).map(row => row.defaultValue), [true, true, false, false, false, true, false]);
+  assert.deepEqual(manifest.barWidget.schema.filter(row => displayKeys.includes(row.key)).map(row => row.defaultValue), [true, true, false, false, false, false, true, false]);
   assert.deepEqual(
     Array.from(settingsForm.matchAll(/label: root\.tr\("toggle\.(\w+)"\)/g), match => match[1]),
-    ['show_value', 'brand_icons', 'tab_names', 'show_provider', 'color_code', 'pace_marker', 'show_all']);
+    ['show_value', 'brand_icons', 'tab_names', 'show_provider', 'color_code', 'brand_colors', 'pace_marker', 'show_all']);
   assert.match(settingsForm, /signal tabNamesRequested\(bool enabled\)/);
   // Without logos the names always show, so the switch is locked on.
   assert.match(settingsForm, /checked: root\.tabNames \|\| !root\.brandIcons\s*foreground[\s\S]*?enabled: root\.brandIcons && !root\.saving/);
