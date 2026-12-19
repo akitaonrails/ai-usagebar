@@ -1,5 +1,26 @@
 ## [Unreleased]
 
+### Added
+
+- **Brand-colored provider logos.** The tray popover tints Claude, Antigravity,
+  DeepSeek, Kiro and Mistral logos with a softened brand color; logos that are
+  black or white by design stay as they were, and an incident color still
+  wins. The Omarchy widget offers the same as `brandColors`, off by default.
+  `usage --json` carries the color as `brand_color` next to `brand`.
+
+### Changed
+
+- The tray popover's usage bars are green while a quota is on pace, yellow
+  over pace, orange under 20% left, and red when the quota will run out before
+  the reset or is spent. Calm bars were blue, and with no pace yet a bar turned
+  red at 20% left instead of 10%.
+
+### Fixed
+
+- The Omarchy panel no longer shows a lone "Gemini" button under the
+  Antigravity tab. The model-pool buttons appear only when there are at least
+  two pools to choose between.
+
 ## [1.60.0] — 2026-12-18
 
 ### Added
