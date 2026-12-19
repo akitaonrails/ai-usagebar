@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [1.61.0] — 2026-12-19
+
 ### Added
 
 - **Brand-colored provider logos.** The tray popover tints Claude, Antigravity,
@@ -6293,7 +6295,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.60.0...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.61.0...HEAD
+[1.61.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.59.0...v1.60.0
 [1.59.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.58.0...v1.59.0
 [1.58.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.57.2...v1.58.0
