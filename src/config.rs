@@ -6337,7 +6337,8 @@ api_key = "sk-ant-admin01-side"
             .resolve_account_api_key_for_with(VendorId::AnthropicApi, None, None)
             .unwrap_err()
             .to_string();
-        assert!(err.starts_with("Anthropic_API: "), "{err}");
+        let prefix = "credentials error: Anthropic_API: ";
+        assert!(err.starts_with(prefix), "{err}");
     }
 
     #[test]
