@@ -6316,6 +6316,31 @@ api_key = "sk-ant-admin01-side"
     }
 
     #[test]
+    fn missing_key_errors_name_each_vendors_config_section() {
+        let mut config = Config::default();
+        config.explabs.api_key_env.clear();
+        config.ollama.api_key_env.clear();
+        config.anthropic_api.api_key_env.clear();
+        for (vendor, section) in [
+            (VendorId::ExperientialLabs, "[explabs]"),
+            (VendorId::Ollama, "[ollama]"),
+            (VendorId::AnthropicApi, "[anthropic_api]"),
+        ] {
+            let err = config
+                .resolve_account_api_key_for_with(vendor, None, None)
+                .unwrap_err()
+                .to_string();
+            let expected = format!("under {section} in ");
+            assert!(err.contains(&expected), "{vendor:?}: {err}");
+        }
+        let err = config
+            .resolve_account_api_key_for_with(VendorId::AnthropicApi, None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("Anthropic_API: "), "{err}");
+    }
+
+    #[test]
     fn enabled_vendors_preserves_canonical_order() {
         // DeepSeek and Kimi are disabled by default (require explicit API key
         // config), so they are absent from the enabled list unless enabled.
