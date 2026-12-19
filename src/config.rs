@@ -3721,21 +3721,28 @@ impl Config {
         label: Option<&str>,
         keychain: Option<&KeychainLookup>,
     ) -> Result<String> {
-        // The missing-key error predates `display_name()`; Z.AI's always said
-        // "Zai", and its section is derived from this spelling.
+        // The missing-key error predates `display_name()`; keep the historic
+        // labels for Z.AI and Anthropic API while taking the TOML section
+        // directly from `config_section()`.
         let name = match id {
             VendorId::Zai => "Zai",
-            // Its section is derived from this spelling (`[anthropic_api]`).
             VendorId::AnthropicApi => "Anthropic_API",
             other => other.display_name(),
         };
+        let slug = id.config_section();
         let Some(label) = label else {
-            return resolve_api_key(name, self.api_key_env_for(id), self.inline_api_key(id))
+            return resolve_api_key_in_section(
+                name,
+                &format!("[{slug}]"),
+                self.api_key_env_for(id),
+                self.inline_api_key(id),
+            )
+            .or_else(|error| {
                 // Env and inline both missed: the `[keychain]` table's entry
                 // for this vendor's default account is the last source.
-                .or_else(|error| self.keychain_api_key(id.config_section(), keychain, error));
+                self.keychain_api_key(slug, keychain, error)
+            });
         };
-        let slug = id.config_section();
         let account = api_key_account(slug, self.api_key_accounts(id).unwrap_or(&[]), label)?;
         // Names the account and its array section; never a configured value.
         resolve_api_key_in_section(
