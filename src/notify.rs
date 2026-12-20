@@ -187,6 +187,9 @@ pub fn decide(
                 record.reset_at_snapshot = record.reset_at_snapshot.max(row.reset_at);
                 continue;
             }
+            // A new window re-arms the key immediately, even inside the
+            // hysteresis band. The next reading may omit its reset.
+            state.entries.remove(&key);
         }
         if pct >= threshold {
             fired.push(threshold_notification(input, row, key.clone(), now));
@@ -946,6 +949,21 @@ mod tests {
         // A later reset is a new window: fires again.
         let next_window = input(vec![row("Session (5h)", 98, Some(at(24, 2, 0)))]);
         assert_eq!(decide(&next_window, 97, &mut state, now).len(), 1);
+    }
+
+    #[test]
+    fn a_new_window_rearms_before_the_next_reading_loses_its_reset() {
+        let mut state = NotifyState::default();
+        let mut check = |hour, pct, reset| {
+            let usage = input(vec![row("Session (5h)", pct, reset)]);
+            decide(&usage, 97, &mut state, at(23, hour, 0)).len()
+        };
+        assert_eq!(check(16, 98, Some(at(23, 17, 0))), 1);
+        // The new window is still in the hysteresis band. Its next reading
+        // crosses the threshold but no longer supplies a reset timestamp.
+        assert_eq!(check(18, 96, Some(at(23, 22, 0))), 0);
+        assert_eq!(check(19, 100, None), 1);
+        assert_eq!(check(20, 100, None), 0);
     }
 
     #[test]

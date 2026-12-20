@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Quota alerts re-arm when a new window starts just below the threshold,
+  even if the reading that crosses it omits the reset time.
+
 - MCP `get_usage` and in-process refreshes now include `elapsed_percent` and
   `projected_percent` for the same active quota windows as `usage --json`.
 
