@@ -1047,6 +1047,7 @@ pub struct OpenAiSnapshot {
     pub weekly: Option<UsageWindow>,
     /// Optional 7d code-review bucket.
     pub code_review: Option<UsageWindow>,
+    pub individual_limit: Option<OpenAiSpendLimit>,
     /// Named limits beside the main one, each with its own windows. Empty for
     /// an account that has none.
     pub additional_limits: Vec<OpenAiNamedLimit>,
@@ -1065,6 +1066,13 @@ pub struct OpenAiSnapshot {
     /// the placeholder set and the "OpenAI does not expose this for Plus"
     /// tooltip when the OAuth path isn't available.
     pub source: OpenAiSource,
+}
+
+/// Per-user spending cap. OpenAI gives a reset deadline but no window length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenAiSpendLimit {
+    pub used_pct: i32,
+    pub resets_at: Option<DateTime<Utc>>,
 }
 
 /// A named limit that sits beside Codex's main window — a reserved pool or a

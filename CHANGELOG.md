@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- Show Codex individual spending limits and reset times on Business accounts
+  even when OpenAI reports no five-hour or weekly usage windows.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added

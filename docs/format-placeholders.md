@@ -148,6 +148,11 @@ selects — most of the time both are `0`.
 `{oai_code_review_pct}`, `{oai_credit_balance}`, `{oai_local_msgs}`,
 `{oai_cloud_msgs}`, `{oai_resets_available}`, `{oai_resets}`
 
+`{oai_spend_pct}` shows the percentage of the individual spending limit used.
+`{oai_spend_reset}` shows the time until it resets. Both are empty without
+an individual limit. The default widget uses these values when neither
+rolling window is available.
+
 Session and weekly families are empty when the API omits that window. The
 default widget automatically uses weekly values for a weekly-only response. The
 default tooltip shows ratio pace arrows on `Codex 5h` and `Codex weekly`
