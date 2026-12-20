@@ -346,7 +346,7 @@ async fn fetch_usage(client: &reqwest::Client, url: &str, creds: &OauthCreds) ->
         .await?;
 
     let status = resp.status();
-    let bytes = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
+    let bytes = crate::vendor::read_body_preserving_status(resp).await?;
 
     if status.is_success() {
         // Validate it's a usage shape — keep claudebar's "must have five_hour"
@@ -493,6 +493,39 @@ mod tests {
         );
         assert_ne!(outcome.snapshot.plan, "Unknown");
         assert!(!outcome.stale);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_usage_429_still_blocks_the_next_poll() {
+        let mut server = mockito::Server::new_async().await;
+        let usage = server
+            .mock("GET", "/api/oauth/usage")
+            .with_status(429)
+            .with_body(vec![b'x'; crate::vendor::MAX_BODY_BYTES + 1])
+            .expect(1)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let creds = future_creds();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            usage: format!("{}/api/oauth/usage", server.url()),
+            token: format!("{}/v1/oauth/token", server.url()),
+        };
+        for _ in 0..2 {
+            fetch_snapshot(
+                &client,
+                &creds::CredsTarget::Explicit(creds.path().to_path_buf()),
+                &cache,
+                &endpoints,
+                Duration::ZERO,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(429));
+            assert!(cache.backoff_remaining().is_some());
+        }
+        usage.assert_async().await;
     }
 
     #[tokio::test]

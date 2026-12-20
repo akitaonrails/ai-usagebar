@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- Claude and Codex now honor the five-minute pause after a usage request
+  returns HTTP 429 even when the error body is too large or truncated.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added

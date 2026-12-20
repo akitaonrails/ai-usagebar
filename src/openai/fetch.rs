@@ -340,7 +340,7 @@ fn authorized(client: &reqwest::Client, url: String, t: &Tokens) -> reqwest::Req
 async fn fetch_usage(client: &reqwest::Client, url: &str, t: &Tokens) -> Result<UsageResponse> {
     let resp = authorized(client, url.to_string(), t).send().await?;
     let status = resp.status();
-    let bytes = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
+    let bytes = crate::vendor::read_body_preserving_status(resp).await?;
 
     if !status.is_success() {
         let body: String = String::from_utf8_lossy(&bytes).chars().take(200).collect();
@@ -770,6 +770,33 @@ mod tests {
         .unwrap();
         assert_eq!(out.snapshot.session.as_ref().unwrap().utilization_pct, 37);
         assert!(!out.stale);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_usage_429_still_blocks_the_next_poll() {
+        let mut server = mockito::Server::new_async().await;
+        let usage = server
+            .mock("GET", "/backend-api/wham/usage")
+            .with_status(429)
+            .with_body(vec![b'x'; crate::vendor::MAX_BODY_BYTES + 1])
+            .expect(1)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let creds = future_creds();
+        let client = reqwest::Client::new();
+        let endpoints = Endpoints {
+            usage: format!("{}/backend-api/wham/usage", server.url()),
+            token: format!("{}/oauth/token", server.url()),
+        };
+        for _ in 0..2 {
+            fetch_snapshot(&client, creds.path(), &cache, &endpoints, Duration::ZERO)
+                .await
+                .unwrap_err();
+            assert_eq!(cache.read_last_error().map(|(code, _)| code), Some(429));
+            assert!(cache.backoff_remaining().is_some());
+        }
+        usage.assert_async().await;
     }
 
     #[tokio::test]

@@ -172,6 +172,22 @@ pub async fn read_body_capped(
     Ok(buf)
 }
 
+/// Keep the HTTP status when an error body cannot be read. In particular,
+/// a 429 must still arm the cache backoff. A successful response needs its
+/// payload, so any read error there is returned unchanged.
+pub(crate) async fn read_body_preserving_status(
+    resp: reqwest::Response,
+) -> crate::error::Result<Vec<u8>> {
+    let status = resp.status();
+    match read_body_capped(resp, MAX_BODY_BYTES).await {
+        Err(_) if !status.is_success() => Err(crate::error::AppError::Http {
+            status: status.as_u16(),
+            body: "Could not read the error response".into(),
+        }),
+        result => result,
+    }
+}
+
 /// Stable enum used by `--vendor` and in config files.
 #[derive(
     Debug, Clone, Copy, ValueEnum, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
