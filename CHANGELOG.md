@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- MCP `get_usage` and in-process refreshes now include `elapsed_percent` and
+  `projected_percent` for the same active quota windows as `usage --json`.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added
