@@ -107,6 +107,7 @@ let POINT_CRITICAL_MIN = 10
 // {fw_monthly_cost} (71) carries Fireworks' rated month-to-date USD cost.
 // {ve_usd} (72) carries Venice's USD balance.
 // {okd_monthly_pct} / {okd_monthly_reset} (73-74) carry OpenKodo's monthly pool.
+// {bf16_balance} (75) carries BF16's available USD balance.
 // A final literal sentinel absorbs the widget's stale
 // suffix, preserving these fields.
 let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_reset};;" +
@@ -130,7 +131,7 @@ let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_rese
              "{mst_monthly_pct};;{mst_monthly_reset};;" +
              "{synthetic_pct};;{synthetic_reset};;" +
              "{kimi_monthly_pct};;{kimi_monthly_reset};;{ull_balance};;{explabs_balance};;{fw_monthly_cost};;{ve_usd};;" +
-             "{okd_monthly_pct};;{okd_monthly_reset}"
+             "{okd_monthly_pct};;{okd_monthly_reset};;{bf16_balance}"
 
 let FORMAT_WITH_SENTINEL = FORMAT + ";;__aiub_end__"
 
@@ -656,6 +657,7 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
     case "explabs": balanceFieldIndex = 70
     case "fireworks": balanceFieldIndex = 71
     case "venice": balanceFieldIndex = 72
+    case "bf16": balanceFieldIndex = 75
     default: balanceFieldIndex = nil
     }
     let balance = balanceFieldIndex.flatMap { t($0).isEmpty ? nil : t($0) }

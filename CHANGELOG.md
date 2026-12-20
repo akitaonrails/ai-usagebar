@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Added
+
+- **BF16 account balance and concurrency:** Enable `[bf16]` with a BF16 API
+  key (`BF16_API_KEY` or inline `api_key`) to see prepaid USD balance,
+  optional reserved balance, rate tier, and live concurrency from `GET /v1/me`.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added

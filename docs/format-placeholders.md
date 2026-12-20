@@ -643,6 +643,15 @@ No quota percentage or reset is reported. The vendor short name is `ull`.
 balances. `{ve_access}` is `available` or `blocked`. The bar defaults to
 `{ve_usd}`; the short name is `ven`. No percentage or reset is reported.
 
+## BF16
+
+`{bf16_balance}` is the available prepaid USD balance, and `{bf16_reserved}`
+is the reserved USD balance when reported. `{bf16_tier}` is the account rate
+tier, `{bf16_concurrency}` is live in-flight concurrency (`in_use/limit`), and
+`{bf16_rpm}` is the requests-per-minute limit when reported. Optional fields
+are empty when absent. The bar defaults to `{bf16_balance}`; the short name is
+`bfa`. No percentage or reset is reported.
+
 ## OpenKodo
 
 `{okd_5h_pct}`, `{okd_7d_pct}`, and `{okd_monthly_pct}` are the used shares of

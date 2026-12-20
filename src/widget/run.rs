@@ -185,6 +185,7 @@ async fn build_output(cli: &Cli) -> Result<WaybarOutput> {
         Vendor::ExperientialLabs => explabs_output(cli, &config).await,
         Vendor::MartLlm => martllm_output(cli, &config).await,
         Vendor::Venice => venice_output(cli, &config).await,
+        Vendor::Bf16 => bf16_output(cli, &config).await,
         Vendor::OpenKodo => openkodo_output(cli, &config).await,
         Vendor::Fireworks => fireworks_output(cli, &config).await,
         Vendor::ModelStudio => modelstudio_output(cli, &config).await,
@@ -917,6 +918,29 @@ async fn venice_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
         Err(error) => return Err(error),
     };
     Ok(crate::venice::vendor::render(
+        &outcome,
+        &theme_from_cli(cli),
+        &RenderOpts::from_cli(cli),
+        Utc::now(),
+    ))
+}
+
+async fn bf16_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
+    let (api_key, cache) = api_key_target(cli, config, VendorId::Bf16)?;
+    let client = http_client()?;
+    let outcome = match fetch_api_keyed(
+        crate::bf16::fetch_snapshot(&client, &api_key, &cache, DEFAULT_TTL),
+        &api_key,
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) if error.is_transient() => {
+            return Ok(WaybarOutput::loading(cli.icon.as_deref()));
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(crate::bf16::vendor::render(
         &outcome,
         &theme_from_cli(cli),
         &RenderOpts::from_cli(cli),

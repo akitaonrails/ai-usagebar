@@ -845,6 +845,7 @@ func testKimiMonthlyMirror() {
     assertEqual(tokens[72], "{ve_usd}", "Venice balance retains its FORMAT index")
     assertEqual(Array(tokens[73...74]), ["{okd_monthly_pct}", "{okd_monthly_reset}"],
                 "OpenKodo fields are appended to FORMAT")
+    assertEqual(tokens[75], "{bf16_balance}", "BF16 balance is appended to FORMAT")
     let openkodo = snapshot(FORMAT, vendor: "openkodo", fields: fields(through: 74, set: [
         0: "OpenKodo Pro", 1: "94", 2: "2h 30m", 3: "48", 4: "6d 1h", 16: "okd", 73: "19", 74: "29d 1h"
     ]))
@@ -857,6 +858,11 @@ func testKimiMonthlyMirror() {
     ]))
     assertEqual(venice?.creditBalance, "$50.23", "Venice shows its USD balance")
     assertEqual(venice?.hasUsageWindows, false, "Venice has no quota windows")
+    let bf16 = snapshot(FORMAT, vendor: "bf16", fields: fields(through: 75, set: [
+        0: "BF16", 16: "bfa", 75: "$42.50"
+    ]))
+    assertEqual(bf16?.creditBalance, "$42.50", "BF16 shows its available USD balance")
+    assertEqual(bf16?.hasUsageWindows, false, "BF16 has no quota windows")
     assertEqual(tokens[65], "{synthetic_pct}", "existing Synthetic percentage index is unchanged")
     assertEqual(tokens[66], "{synthetic_reset}", "existing Synthetic reset index is unchanged")
 
