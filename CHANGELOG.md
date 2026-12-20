@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- Quota alerts re-arm when a new window starts just below the threshold,
+  even if the reading that crosses it omits the reset time.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added
