@@ -39,7 +39,8 @@ struct Concurrency {
 
 fn non_empty(value: Option<String>) -> Option<String> {
     value.and_then(|s| {
-        let trimmed = s.trim();
+        let line = crate::display::sanitize_untrusted_line(&s);
+        let trimmed = line.trim();
         (!trimmed.is_empty()).then(|| trimmed.to_owned())
     })
 }
@@ -127,6 +128,13 @@ mod tests {
                 limit: 20,
             })
         );
+
+        let multiline = parse_snapshot(
+            br#"{"balance":{"available_usd":5.0},"tier":{"id":"L1\nL2","name":"Starter\nForgedRow"}}"#,
+        )
+        .unwrap();
+        assert!(!multiline.tier_id.as_deref().unwrap().contains('\n'));
+        assert!(!multiline.tier_name.as_deref().unwrap().contains('\n'));
     }
 
     #[test]

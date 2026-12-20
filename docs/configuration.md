@@ -40,12 +40,12 @@ you make while the check is running.
 # Which vendor the widget shows when --vendor is omitted, AND which tab
 # is selected when the TUI opens. Defaults to anthropic when not set.
 # Only a vendor that is enabled can be primary.
-# primary = "anthropic"   # any vendor slug, e.g. anthropic | openai | copilot | ollama | cline
-#                         # | zai | openrouter | deepseek | deepinfra | kimi | kilo | novita
-#                         # | moonshot | grok | supergrok | grokbot | antigravity | cursor
-#                         # | minimax | kiro | nous | opencode-go | commandcode
-#                         # | orcarouter | modelstudio | lyceum | martllm | explabs | fireworks | devin | cline | muse-code | droid
-#                         # | synthetic | mistral | venice | bf16 | openkodo
+# primary = "anthropic"   # any vendor slug, e.g. anthropic | anthropic_api | openai | copilot
+#                         # | ollama | zai | openrouter | deepseek | deepinfra | kimi | kilo | novita
+#                         # | synthetic | deeprelay | mistral | moonshot | grok | supergrok | grokbot
+#                         # | antigravity | cursor | minimax | kiro | nous | opencode-go | commandcode
+#                         # | orcarouter | modelstudio | lyceum | martllm | explabs | fireworks | devin
+#                         # | cline | muse-code | droid | venice | bf16 | openkodo
 # Which vendors the Overview lists, in this order. The TUI tab bar leads with
 # the same list; enabled vendors left off it follow in the canonical order.
 # Omit for every enabled vendor. A repeated slug keeps its first occurrence;

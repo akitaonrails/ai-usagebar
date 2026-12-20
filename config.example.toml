@@ -27,9 +27,11 @@
 # Which vendor the widget shows when `--vendor` is omitted, AND which tab
 # is selected when the TUI opens. Comment out to default to Anthropic.
 # Valid: anthropic | anthropic_api | openai | copilot | zai | openrouter | deepseek
-#        | kimi | kilo | novita | moonshot | grok | supergrok | grokbot | antigravity
-#        | cursor | minimax | kiro | nous | opencode-go | commandcode | ollama
-#        | orcarouter | modelstudio | lyceum | devin | cline | muse-code | droid | synthetic | mistral
+#        | deepinfra | kimi | kilo | novita | synthetic | deeprelay | mistral
+#        | moonshot | grok | supergrok | grokbot | antigravity | cursor | minimax
+#        | kiro | nous | opencode-go | commandcode | ollama | orcarouter
+#        | modelstudio | lyceum | explabs | martllm | venice | bf16 | openkodo
+#        | fireworks | devin | cline | muse-code | droid
 # When unset, the TUI opens on the Overview (all vendors at once); set this to
 # open directly on a vendor's tab instead.
 # primary = "anthropic"

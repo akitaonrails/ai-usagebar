@@ -1031,27 +1031,18 @@ mod tests {
 
     #[test]
     fn vendor_secret_env_vars_cover_config_defaults() {
-        let configured_defaults = [
-            "ZAI_API_KEY",
-            "OPENROUTER_API_KEY",
-            "OPENROUTER_MANAGEMENT_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "DEEPINFRA_API_KEY",
-            "KIMI_API_KEY",
-            "KILO_API_KEY",
-            "NOVITA_API_KEY",
-            "SYNTHETIC_API_KEY",
-            "MINIMAX_API_KEY",
-            "MOONSHOT_API_KEY",
-            "XAI_MANAGEMENT_KEY",
-            "ANTHROPIC_ADMIN_KEY",
-            "GITHUB_COPILOT_TOKEN",
-            "ORCAROUTER_API_KEY",
-            "LYCEUM_API_KEY",
-            "MISTRAL_API_KEY",
-        ];
-        for name in configured_defaults {
-            assert!(VENDOR_SECRET_ENV_VARS.contains(&name), "missing {name}");
+        for vendor in VendorId::all() {
+            let env_name = vendor.api_key_env();
+            if !env_name.is_empty() {
+                assert!(
+                    VENDOR_SECRET_ENV_VARS.contains(&env_name),
+                    "missing {env_name} for {}",
+                    vendor.slug()
+                );
+            }
+        }
+        for extra in ["OPENROUTER_MANAGEMENT_API_KEY", "GROK_API_KEY", "XAI_API_KEY"] {
+            assert!(VENDOR_SECRET_ENV_VARS.contains(&extra), "missing {extra}");
         }
     }
 
