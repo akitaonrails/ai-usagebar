@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- MCP `get_usage` and in-process refreshes now include `elapsed_percent` and
+  `projected_percent` for the same active quota windows as `usage --json`.
+
 - Experiential Labs' missing-key error now points to `[explabs]` in
   `config.toml` instead of the nonexistent `[experiential labs]` section.
   Other providers resolved through the shared default-account path also take
