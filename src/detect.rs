@@ -66,11 +66,7 @@ pub fn has_local_credentials(vendor: VendorId, config: &Config) -> bool {
         VendorId::Mistral => key_present(config, vendor),
         VendorId::Moonshot => key_present(config, vendor),
         VendorId::Grok => key_present(config, vendor),
-        VendorId::Supergrok => crate::supergrok::scope::ScopePaths::with_overrides(
-            config.supergrok.auth_path.as_deref(),
-            config.supergrok.config_path.as_deref(),
-        )
-        .is_ok_and(|paths| crate::supergrok::direct::read_billing_key(&paths.auth).is_ok()),
+        VendorId::Supergrok => supergrok_present(config),
         // File-exists only: decrypting would mean a `secret-tool` / Keychain
         // subprocess, and a probe that runs at every frontend start must not
         // spawn one.
@@ -286,6 +282,38 @@ fn cursor_present(config: &Config) -> bool {
         },
     };
     crate::cursor::db::resolve_access_token(&db_path, &agent_auth_path).is_ok()
+}
+
+/// SuperGrok uses either a first-party xAI billing key in `auth.json` or a
+/// Grok Build 2.x unified `cursor::session` paired with a resolved trusted
+/// `grok` binary (`grok usage --json`, #735). File checks only: no subprocess
+/// is spawned and `PATH` is never searched.
+fn supergrok_present(config: &Config) -> bool {
+    let Ok(paths) = crate::supergrok::scope::ScopePaths::with_overrides(
+        config.supergrok.auth_path.as_deref(),
+        config.supergrok.config_path.as_deref(),
+    ) else {
+        return false;
+    };
+    supergrok_present_at(
+        &paths.auth,
+        &config.supergrok.grok_binary,
+        crate::supergrok::resolve_grok_binary,
+    )
+}
+
+fn supergrok_present_at(
+    auth_path: &Path,
+    grok_binary: &Path,
+    resolve_binary: impl FnOnce(&Path) -> PathBuf,
+) -> bool {
+    if crate::supergrok::direct::read_billing_key(auth_path).is_ok() {
+        return true;
+    }
+    if !crate::supergrok::direct::has_unified_session(auth_path) {
+        return false;
+    }
+    resolve_binary(grok_binary).is_file()
 }
 
 /// Which vendors detection has already had its one look at. Persisted as
