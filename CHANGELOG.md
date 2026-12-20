@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- HTTP 429 and auth error statuses are now preserved across providers even when
+  an upstream error body exceeds the read limit or fails mid-read, keeping the
+  five-minute rate-limit cooldown armed.
+
 - `account add` now rejects a Claude account name already used as
   `[anthropic] default_label` before creating its directory or saving a
   configuration that could no longer be loaded.
