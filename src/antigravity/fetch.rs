@@ -3723,7 +3723,12 @@ mod tests {
         let err = post_rpc(&reqwest::Client::new(), &server.url(), None, STATUS_RPC)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("exceeds"), "{err}");
+        match &err {
+            AppError::Http { status: 500, body } => {
+                assert!(!body.contains('x'), "oversized body buffered: {body}");
+            }
+            other => panic!("expected bounded HTTP 500 error, got {other:?}"),
+        }
     }
 
     #[test]
