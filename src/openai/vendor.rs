@@ -143,7 +143,7 @@ pub(crate) fn credit_balance_label(c: &crate::usage::OpenAiCredits) -> Option<St
         return Some(group_thousands(c.balance.trim()));
     }
     // Business can report available credits with no balance to display.
-    (!c.balance.is_empty()).then(|| c.balance.clone())
+    (!c.balance.trim().is_empty()).then(|| c.balance.clone())
 }
 
 /// `62500` → `62,500`, `-1234.5` → `-1,234.5`: commas between the integer
@@ -326,6 +326,9 @@ fn render_tooltip(
         )));
     }
     if let Some(limit) = &snap.individual_limit {
+        if snap.session.is_some() || snap.weekly.is_some() {
+            lines.push(TooltipLine::Body("".into()));
+        }
         lines.push(TooltipLine::Body(format!(
             " <span foreground='{fg}'>Individual limit · {}% used</span>",
             limit.used_pct

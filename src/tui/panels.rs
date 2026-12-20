@@ -369,6 +369,9 @@ pub fn compact_cells(snapshot: &VendorSnapshot) -> (String, Vec<(String, PaceSev
             if let Some(w) = &s.weekly {
                 cells.push(pct("7d", w.utilization_pct));
             }
+            if let Some(limit) = &s.individual_limit {
+                cells.push(pct("spend", limit.used_pct));
+            }
             if cells.is_empty() {
                 cells.push(("—".into(), PaceSeverity::Low));
             }
@@ -751,6 +754,7 @@ pub fn headline_pct(snapshot: &VendorSnapshot) -> Option<i32> {
         VendorSnapshot::Openai(s) => [
             s.session.as_ref().map(|w| w.utilization_pct),
             s.weekly.as_ref().map(|w| w.utilization_pct),
+            s.individual_limit.as_ref().map(|l| l.used_pct),
         ]
         .into_iter()
         .flatten()
@@ -4810,11 +4814,26 @@ mod tests {
         .unwrap();
         let snap = response.into_snapshot(None).unwrap();
         assert_eq!(snap.session.as_ref().unwrap().utilization_pct, 12);
-        let sections = sections_for(&ready(VendorSnapshot::Openai(snap)), now(), 5);
+        let wrapped = VendorSnapshot::Openai(snap);
+        assert_eq!(headline_pct(&wrapped), Some(90));
+        let (_, cells) = compact_cells(&wrapped);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].0, "5h 12%");
+        assert_eq!(cells[1], ("spend 90%".into(), PaceSeverity::Critical));
+        let sections = sections_for(&ready(wrapped), now(), 5);
         assert!(sections.iter().any(
             |s| matches!(s, Section::Metric { label, pct: 90, footnote, .. }
             if label == "Individual limit" && footnote.contains("10% remaining"))
         ));
+
+        let spend_only: crate::openai::types::UsageResponse = serde_json::from_str(
+            r#"{"plan_type":"business","spend_control":{"individual_limit":{"used_percent":24,"reset_after_seconds":3600}}}"#,
+        )
+        .unwrap();
+        let spend_wrapped = VendorSnapshot::Openai(spend_only.into_snapshot(None).unwrap());
+        assert_eq!(headline_pct(&spend_wrapped), Some(24));
+        let (_, spend_cells) = compact_cells(&spend_wrapped);
+        assert_eq!(spend_cells, vec![("spend 24%".into(), PaceSeverity::Low)]);
     }
 
     #[test]

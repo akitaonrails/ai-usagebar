@@ -389,7 +389,7 @@ mod tests {
             // the bar already renders from the generic placeholders. Verified:
             // each of these emits the core tokens listed here.
             VendorId::Anthropic => MacosMirror::Generic(CORE),
-            VendorId::Openai => MacosMirror::Generic(CORE),
+            VendorId::Openai => MacosMirror::Slot("oai_spend_pct"),
             VendorId::Kiro => MacosMirror::Generic(CORE),
             VendorId::NousResearch => MacosMirror::Generic(CORE),
             VendorId::OrcaRouter => MacosMirror::Generic(CORE),

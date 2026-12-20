@@ -846,6 +846,20 @@ func testKimiMonthlyMirror() {
     assertEqual(Array(tokens[73...74]), ["{okd_monthly_pct}", "{okd_monthly_reset}"],
                 "OpenKodo fields are appended to FORMAT")
     assertEqual(tokens[75], "{bf16_balance}", "BF16 balance is appended to FORMAT")
+    assertEqual(Array(tokens[76...77]), ["{oai_spend_pct}", "{oai_spend_reset}"],
+                "Codex spend limit fields are appended to FORMAT")
+    let codexSpendOnly = snapshot(FORMAT, vendor: "openai", fields: fields(through: 77, set: [
+        0: "ChatGPT Business", 16: "gpt", 76: "24", 77: "1h 00m"
+    ]))
+    assertEqual(codexSpendOnly?.session?.pct, 24, "Codex Business spend limit becomes primary bar")
+    assertEqual(codexSpendOnly?.sessionLabel, "Individual limit", "Codex Business primary bar label")
+    assertNil(codexSpendOnly?.weekly, "Codex Business spend-only omits weekly bar")
+    let codexSessionAndSpend = snapshot(FORMAT, vendor: "openai", fields: fields(through: 77, set: [
+        0: "ChatGPT Business", 1: "12", 2: "4h 00m", 16: "gpt", 76: "90", 77: "1h 00m"
+    ]))
+    assertEqual(codexSessionAndSpend?.session?.pct, 12, "Codex rolling session stays primary")
+    assertEqual(codexSessionAndSpend?.sonnet?.pct, 90, "Codex spend limit reaches third quota row")
+    assertEqual(codexSessionAndSpend?.sonnetLabel, "Individual limit", "Codex third row label")
     let openkodo = snapshot(FORMAT, vendor: "openkodo", fields: fields(through: 74, set: [
         0: "OpenKodo Pro", 1: "94", 2: "2h 30m", 3: "48", 4: "6d 1h", 16: "okd", 73: "19", 74: "29d 1h"
     ]))

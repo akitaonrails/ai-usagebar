@@ -645,6 +645,7 @@ class AiUsageBarIndicator extends PanelMenu.Button {
             extra: {pct: integer(f[FIELD.extraPct]), spent: field(f[FIELD.extraSpent]),
                 limit: field(f[FIELD.extraLimit]), model: field(f[FIELD.extraModel]),
                 elapsed: markerElapsed(field(f[FIELD.extraReset]), integer(f[FIELD.extraElapsed]))},
+            spendPct: integer(f[FIELD.oaiSpendPct]),
         };
         this._render();
     }
@@ -700,6 +701,9 @@ class AiUsageBarIndicator extends PanelMenu.Button {
                 parts.push(seg('5h', d.session.pct, `${d.session.pct}%`, d.session.elapsed));
             if (d.hasUsageWindows && showWeekly && d.weekly.pct != null)
                 parts.push(seg('7d', d.weekly.pct, `${d.weekly.pct}%`, d.weekly.elapsed));
+            if (d.hasUsageWindows && d.session.pct == null && d.weekly.pct == null &&
+                d.spendPct != null && (showSession || showWeekly))
+                parts.push(seg('sp', d.spendPct, `${d.spendPct}%`, null));
             if (this._settings.get_boolean('show-extra') &&
                 d.extra.pct != null && d.extra.spent && d.extra.limit)
                 parts.push(seg('ex', d.extra.pct, d.extra.spent, null)); // $ budget → no meta

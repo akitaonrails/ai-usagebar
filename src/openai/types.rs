@@ -90,13 +90,16 @@ pub struct Window {
     pub reset_after_seconds: Option<i64>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(default)]
 pub struct SpendControl {
     pub individual_limit: Option<IndividualLimit>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(default)]
 pub struct IndividualLimit {
+    #[serde(default, deserialize_with = "de_opt_non_negative_percent")]
     pub used_percent: Option<f64>,
     #[serde(default, deserialize_with = "de_opt_int_or_float")]
     pub reset_at: Option<i64>,
@@ -178,6 +181,24 @@ where
     } else {
         Err(serde::de::Error::custom(format!(
             "percentage {value} outside 0..=100"
+        )))
+    }
+}
+
+fn de_opt_non_negative_percent<'de, D>(d: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    if v.is_null() {
+        return Ok(None);
+    }
+    let value = numeric_value::<D::Error>(v)?;
+    if value >= 0.0 {
+        Ok(Some(value))
+    } else {
+        Err(serde::de::Error::custom(format!(
+            "spending limit percentage {value} must not be negative"
         )))
     }
 }
@@ -813,6 +834,29 @@ mod tests {
                 .unwrap();
         assert_eq!(w.used_percent, 42.7);
         assert_eq!(w.limit_window_seconds, 604800);
+
+        let spend: UsageResponse = serde_json::from_str(
+            r#"{"spend_control":{"individual_limit":{"used_percent":"24.4","reset_after_seconds":"3600"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            spend.into_snapshot(None).unwrap().individual_limit.unwrap().used_pct,
+            24
+        );
+        let overage: UsageResponse = serde_json::from_str(
+            r#"{"spend_control":{"individual_limit":{"used_percent":135.0}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            overage.into_snapshot(None).unwrap().individual_limit.unwrap().used_pct,
+            100
+        );
+        assert!(
+            serde_json::from_str::<UsageResponse>(
+                r#"{"spend_control":{"individual_limit":{"used_percent":-5.0}}}"#,
+            )
+            .is_err()
+        );
 
         let r: UsageResponse = serde_json::from_str(
             r#"{"rate_limit":{"primary_window":{"used_percent":42.7,"limit_window_seconds":18000}}}"#,

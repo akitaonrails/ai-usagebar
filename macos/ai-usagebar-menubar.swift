@@ -108,6 +108,7 @@ let POINT_CRITICAL_MIN = 10
 // {ve_usd} (72) carries Venice's USD balance.
 // {okd_monthly_pct} / {okd_monthly_reset} (73-74) carry OpenKodo's monthly pool.
 // {bf16_balance} (75) carries BF16's available USD balance.
+// {oai_spend_pct} / {oai_spend_reset} (76-77) carry Codex Business individual spending limits.
 // A final literal sentinel absorbs the widget's stale
 // suffix, preserving these fields.
 let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_reset};;" +
@@ -131,7 +132,7 @@ let FORMAT = "{plan};;{session_pct};;{session_reset};;{weekly_pct};;{weekly_rese
              "{mst_monthly_pct};;{mst_monthly_reset};;" +
              "{synthetic_pct};;{synthetic_reset};;" +
              "{kimi_monthly_pct};;{kimi_monthly_reset};;{ull_balance};;{explabs_balance};;{fw_monthly_cost};;{ve_usd};;" +
-             "{okd_monthly_pct};;{okd_monthly_reset};;{bf16_balance}"
+             "{okd_monthly_pct};;{okd_monthly_reset};;{bf16_balance};;{oai_spend_pct};;{oai_spend_reset}"
 
 let FORMAT_WITH_SENTINEL = FORMAT + ";;__aiub_end__"
 
@@ -634,6 +635,12 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
             sonnet = w
             sonnetLabel = "Monthly"
         }
+    } else if vendor == "openai" {
+        if (quotaWindow(1, 2, 13) != nil || quotaWindow(3, 4, 14) != nil),
+           let w = quotaWindow(76, 77, -1) {
+            sonnet = w
+            sonnetLabel = "Individual limit"
+        }
     }
     let spent = t(8)
     let limit = t(9)
@@ -827,6 +834,22 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
         weeklyTag = "vibe"
         sessionLabel = "API budget"
         weeklyLabel = "Vibe budget"
+    case "openai":
+        if sessionWindow == nil, quotaWindow(3, 4, 14) == nil,
+           let spend = quotaWindow(76, 77, -1) {
+            sessionWindow = spend
+            weeklyWindow = nil
+            sessionTag = "sp"
+            weeklyTag = "7d"
+            sessionLabel = "Individual limit"
+            weeklyLabel = ""
+        } else {
+            weeklyWindow = quotaWindow(3, 4, 14)
+            sessionTag = "5h"
+            weeklyTag = "7d"
+            sessionLabel = "Session"
+            weeklyLabel = "Weekly"
+        }
     default:
         weeklyWindow = quotaWindow(3, 4, 14)
         sessionTag = "5h"
