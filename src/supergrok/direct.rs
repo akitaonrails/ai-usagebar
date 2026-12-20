@@ -118,6 +118,27 @@ const XAI_ISSUER: &str = "https://auth.x.ai";
 // Older Grok Build versions documented this exact auth.json key for the proxy.
 const LEGACY_SCOPE: &str = "https://accounts.x.ai/sign-in";
 
+/// Whether `auth.json` records a Grok Build 2.x unified `cursor::session` key.
+pub(crate) fn has_unified_session(auth_path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(auth_path) else {
+        return false;
+    };
+    if !metadata.is_file() || metadata.len() > MAX_AUTH_FILE_BYTES {
+        return false;
+    }
+    let Ok(bytes) = std::fs::read(auth_path) else {
+        return false;
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    parsed
+        .get("cursor::session")
+        .and_then(|entry| entry.get("key"))
+        .and_then(Value::as_str)
+        .is_some_and(|key| !key.trim().is_empty())
+}
+
 fn xai_scope_priority(scope: &str, entry: &Value) -> Option<u8> {
     if entry
         .get("oidc_issuer")

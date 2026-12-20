@@ -87,16 +87,24 @@ enabled = true
 ai-usagebar does not search `PATH` for `grok`. An inference API key
 (`XAI_API_KEY`) does not authenticate this provider.
 
-A Grok Build 2.x install on the unified channel can lack `$GROK_HOME/bin/grok`.
-On Linux, `$GROK_HOME/bin/` then holds `agent-host`, and the `grok` command is
-`~/.local/bin/grok`; both link to the same binary under
-`$GROK_HOME/downloads/`. Point `grok_binary` at one of them:
+A Grok Build 2.x install on the unified channel can lack `$GROK_HOME/bin/grok`
+and link `~/.local/bin/grok` into `$GROK_HOME/downloads/` instead. When
+`grok_binary` is left at its default, ai-usagebar accepts `~/.local/bin/grok`
+automatically as long as its symlink target lives inside `$GROK_HOME` or
+`~/.grok` (`PATH` is still never searched). Only set `grok_binary` if your
+official `grok` command lives somewhere else:
 
 ```toml
 [supergrok]
 enabled = true
-grok_binary = "~/.local/bin/grok"
+# grok_binary = "/opt/grok/bin/grok"
 ```
+
+On a unified-only sign-in (`cursor::session` with no active first-party
+`https://auth.x.ai` billing token), `grok usage --json` supplies the included
+pool percentage, weekly or monthly period, reset timestamp, and plan name;
+per-product slices, prepaid top-up balance, and banked resets require a
+first-party xAI login and are omitted.
 
 ## xAI API credits (`[grok]`)
 

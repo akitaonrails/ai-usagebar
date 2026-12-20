@@ -50,14 +50,15 @@ async fn fetch_billing_any(
     grok_binary: &Path,
     scope_paths: &ScopePaths,
 ) -> Result<types::BillingResponse> {
-    let mut response = billing_or_acp(
-        direct::fetch_billing(&scope_paths.auth).await,
-        async {
-            match cli_usage::fetch_billing(grok_binary).await {
-                Ok(response) => Ok(response),
-                Err(_) => acp::fetch_billing(grok_binary).await,
-            }
-        },
+    let grok_binary = super::resolve_grok_binary(grok_binary);
+    let direct = direct::fetch_billing(&scope_paths.auth).await;
+    let prefer_cli_error = matches!(direct, Err(AppError::Credentials(_)))
+        && direct::has_unified_session(&scope_paths.auth);
+    let mut response = billing_with_fallbacks(
+        direct,
+        prefer_cli_error,
+        cli_usage::fetch_billing_outcome(&grok_binary),
+        acp::fetch_billing(&grok_binary),
     )
     .await?;
     response.reset_credits = resets::fetch(&scope_paths.auth).await.unwrap_or_default();
@@ -69,18 +70,28 @@ async fn fetch_billing_any(
     Ok(response)
 }
 
-async fn billing_or_acp(
+async fn billing_with_fallbacks(
     direct: Result<types::BillingResponse>,
+    prefer_cli_error: bool,
+    cli_usage: impl Future<
+        Output = std::result::Result<types::BillingResponse, cli_usage::CliUsageError>,
+    >,
     acp: impl Future<Output = Result<types::BillingResponse>>,
 ) -> Result<types::BillingResponse> {
     match direct {
         Ok(response) => Ok(response),
-        // ACP would ask for billing again and could hide the rate limit
-        // from the cache's backoff handling.
+        // Neither CLI fallback should request billing again while rate-limited:
+        // a retry could extend the limit or hide the 429 from cache backoff.
         Err(error @ AppError::Http { status: 429, .. }) => Err(error),
-        Err(direct_error) => match acp.await {
+        Err(direct_error) => match cli_usage.await {
             Ok(response) => Ok(response),
-            Err(_) => Err(direct_error),
+            Err(cli_usage::CliUsageError::Terminal(cli_error)) => {
+                Err(if prefer_cli_error { cli_error } else { direct_error })
+            }
+            Err(cli_usage::CliUsageError::TryAcp(cli_error)) => match acp.await {
+                Ok(response) => Ok(response),
+                Err(_) => Err(if prefer_cli_error { cli_error } else { direct_error }),
+            },
         },
     }
 }
@@ -727,6 +738,7 @@ mod tests {
     #[tokio::test]
     async fn direct_billing_429_skips_acp_and_arms_backoff() {
         let (_td, cache) = fixture();
+        let cli_called = AtomicBool::new(false);
         let acp_called = AtomicBool::new(false);
         let limited = AppError::Http {
             status: 429,
@@ -738,13 +750,22 @@ mod tests {
             now(),
             || Some("scope-a".into()),
             || {
-                billing_or_acp(Err(limited), async {
-                    acp_called.store(true, Ordering::SeqCst);
-                    Ok(weekly_response(42.0))
-                })
+                billing_with_fallbacks(
+                    Err(limited),
+                    false,
+                    async {
+                        cli_called.store(true, Ordering::SeqCst);
+                        Ok(weekly_response(42.0))
+                    },
+                    async {
+                        acp_called.store(true, Ordering::SeqCst);
+                        Ok(weekly_response(42.0))
+                    },
+                )
             },
         )
         .await;
+        assert!(!cli_called.load(Ordering::SeqCst));
         assert!(!acp_called.load(Ordering::SeqCst));
         assert!(matches!(result, Err(AppError::Http { status: 429, .. })));
         assert!(cache.backoff_remaining().is_some());
@@ -756,10 +777,42 @@ mod tests {
             status: 401,
             body: "unauthorized".into(),
         };
-        let response = billing_or_acp(Err(rejected), async { Ok(weekly_response(42.0)) })
-            .await
-            .unwrap();
+        let response = billing_with_fallbacks(
+            Err(rejected),
+            false,
+            async {
+                Err(cli_usage::CliUsageError::TryAcp(AppError::Credentials(
+                    "no usage".into(),
+                )))
+            },
+            async { Ok(weekly_response(42.0)) },
+        )
+        .await
+        .unwrap();
         assert_eq!(response.config.unwrap().credit_usage_percent, Some(42.0));
+    }
+
+    #[tokio::test]
+    async fn terminal_cli_failure_skips_acp_and_reports_cli_error_for_unified_session() {
+        let acp_called = AtomicBool::new(false);
+        let error = billing_with_fallbacks(
+            Err(AppError::Credentials("Grok Build login expired; run `grok login`".into())),
+            true,
+            async {
+                Err(cli_usage::CliUsageError::Terminal(AppError::Credentials(
+                    "official Grok Build CLI not found; install it or set [supergrok] grok_binary"
+                        .into(),
+                )))
+            },
+            async {
+                acp_called.store(true, Ordering::SeqCst);
+                Ok(weekly_response(42.0))
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(!acp_called.load(Ordering::SeqCst));
+        assert!(error.to_string().contains("official Grok Build CLI not found"), "{error}");
     }
 
     #[tokio::test]

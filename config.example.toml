@@ -580,9 +580,9 @@ api_key_env = "XAI_MANAGEMENT_KEY" # checked first; if set + non-empty, used
 # reports on-demand spend or a cap). The `[grok]` row is Management API
 # prepaid dollars, a different bill.
 enabled = false
-# Defaults to $GROK_HOME/bin/grok or ~/.grok/bin/grok, avoiding unrelated PATH
-# programs with the same name. Override only for a trusted official install,
-# such as a 2.x unified install without bin/grok (its CLI is ~/.local/bin/grok).
+# Defaults to $GROK_HOME/bin/grok or ~/.grok/bin/grok (or ~/.local/bin/grok
+# when symlinked into $GROK_HOME on a 2.x unified install), avoiding unrelated
+# PATH programs with the same name. Override only for another trusted path.
 # grok_binary = "/opt/grok/bin/grok"
 # Cache-scope fingerprint inputs. config.toml is hashed as opaque bytes;
 # auth.json is also read for its billing `key`. Neither is copied or written.

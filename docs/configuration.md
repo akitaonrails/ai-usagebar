@@ -288,9 +288,9 @@ enabled = true             # disabled by default; enable once you've run `grok l
 # Billing is the CLI's HTTPS endpoint, or `grok usage --json` and then its ACP
 # process as fallbacks; remaining resets are a separate grok.com RPC that can
 # fail on its own.
-# Defaults to $GROK_HOME/bin/grok or ~/.grok/bin/grok. Override only when the
-# trusted official binary was installed elsewhere (a 2.x unified install
-# without bin/grok has its CLI at ~/.local/bin/grok).
+# Defaults to $GROK_HOME/bin/grok or ~/.grok/bin/grok (or ~/.local/bin/grok
+# when symlinked into $GROK_HOME on a 2.x unified install). Override only when
+# the trusted official binary was installed elsewhere.
 # grok_binary = "/opt/grok/bin/grok"
 # Cache-scope fingerprint inputs. config.toml is read as opaque bytes only;
 # auth.json is also read for its billing `key`. Neither is copied or written.

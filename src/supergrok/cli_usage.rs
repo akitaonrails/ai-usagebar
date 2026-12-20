@@ -36,14 +36,43 @@ use super::types::{BillingConfig, BillingResponse, UsagePeriod};
 
 const USAGE_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_USAGE_BYTES: usize = 64 * 1024;
+const TEAM_MANAGED_STDOUT: &[u8] = b"Usage limits are managed by your team.";
 
-pub async fn fetch_billing(grok_binary: &Path) -> Result<BillingResponse> {
-    tokio::time::timeout(USAGE_TIMEOUT, fetch_billing_inner(grok_binary))
-        .await
-        .map_err(|_| AppError::Transport("`grok usage` timed out".into()))?
+#[derive(Debug)]
+pub(super) enum CliUsageError {
+    /// Binary missing, failed to start, timed out, or already answered that
+    /// the plan is team-managed — spawning the same binary for ACP cannot help.
+    Terminal(AppError),
+    /// The CLI ran but produced no usage reading (e.g. signed out, or an older
+    /// build without the `usage` subcommand where ACP may still answer).
+    TryAcp(AppError),
 }
 
-async fn fetch_billing_inner(grok_binary: &Path) -> Result<BillingResponse> {
+impl CliUsageError {
+    pub(super) fn into_app_error(self) -> AppError {
+        match self {
+            Self::Terminal(err) | Self::TryAcp(err) => err,
+        }
+    }
+}
+
+pub async fn fetch_billing(grok_binary: &Path) -> Result<BillingResponse> {
+    fetch_billing_outcome(grok_binary)
+        .await
+        .map_err(CliUsageError::into_app_error)
+}
+
+pub(super) async fn fetch_billing_outcome(
+    grok_binary: &Path,
+) -> std::result::Result<BillingResponse, CliUsageError> {
+    tokio::time::timeout(USAGE_TIMEOUT, fetch_billing_inner(grok_binary))
+        .await
+        .map_err(|_| CliUsageError::Terminal(AppError::Transport("`grok usage` timed out".into())))?
+}
+
+async fn fetch_billing_inner(
+    grok_binary: &Path,
+) -> std::result::Result<BillingResponse, CliUsageError> {
     // The not-signed-in notice and update messages go to stderr, which
     // `grok_command` discards.
     let mut command = super::grok_command(grok_binary);
@@ -53,28 +82,41 @@ async fn fetch_billing_inner(grok_binary: &Path) -> Result<BillingResponse> {
         .env("GROK_DISABLE_AUTOUPDATER", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped());
-    let mut child = command.spawn().map_err(super::spawn_error)?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| AppError::Other("`grok usage` stdout was unavailable".into()))?;
+    let mut child = command
+        .spawn()
+        .map_err(|e| CliUsageError::Terminal(super::spawn_error(e)))?;
+    let stdout = child.stdout.take().ok_or_else(|| {
+        CliUsageError::Terminal(AppError::Other("`grok usage` stdout was unavailable".into()))
+    })?;
 
     // One byte past the cap tells an oversized document from one at the cap.
     // kill_on_drop ends the child on every early return.
     let mut bytes = Vec::new();
     let mut reader = stdout.take(MAX_USAGE_BYTES as u64 + 1);
-    reader.read_to_end(&mut bytes).await?;
+    reader
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| CliUsageError::TryAcp(e.into()))?;
     if bytes.len() > MAX_USAGE_BYTES {
-        return Err(AppError::Schema(
+        return Err(CliUsageError::TryAcp(AppError::Schema(
             "`grok usage` output exceeded the size limit".into(),
-        ));
+        )));
     }
-    if !child.wait().await?.success() {
-        return Err(AppError::Credentials(
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| CliUsageError::TryAcp(e.into()))?;
+    if !status.success() {
+        return Err(CliUsageError::TryAcp(AppError::Credentials(
             "`grok usage` could not report the plan's usage; run `grok login`".into(),
-        ));
+        )));
     }
-    parse(&bytes)
+    if bytes.trim_ascii() == TEAM_MANAGED_STDOUT {
+        return Err(CliUsageError::Terminal(AppError::Credentials(
+            "Grok Build usage limits are managed by your team".into(),
+        )));
+    }
+    parse(&bytes).map_err(CliUsageError::TryAcp)
 }
 
 /// The fields this transport reads; `payAsYouGo`, `partialFailure` and any

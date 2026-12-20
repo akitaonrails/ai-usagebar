@@ -2520,11 +2520,12 @@ pub struct GrokbotConfig {
     pub secrets_path: Option<PathBuf>,
 }
 
-fn default_grok_binary() -> PathBuf {
+pub(crate) fn default_grok_binary() -> PathBuf {
     let executable = if cfg!(windows) { "grok.exe" } else { "grok" };
     let grok_home = std::env::var_os("GROK_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .or_else(|| crate::cache::home_dir().ok().map(|home| home.join(".grok")));
     grok_home
         .map(|home| home.join("bin").join(executable))
