@@ -285,10 +285,12 @@ enabled = true             # disabled by default; enable once you've run `grok l
 # does not report the SuperGrok weekly pool. See docs/grok.md.
 # No API key of its own: billing uses the `key` already in auth.json
 # (read-only, sent in an Authorization header, never copied or rewritten).
-# Billing is the CLI's HTTPS endpoint, or its ACP process as fallback;
-# remaining resets are a separate grok.com RPC that can fail on its own.
+# Billing is the CLI's HTTPS endpoint, or `grok usage --json` and then its ACP
+# process as fallbacks; remaining resets are a separate grok.com RPC that can
+# fail on its own.
 # Defaults to $GROK_HOME/bin/grok or ~/.grok/bin/grok. Override only when the
-# trusted official binary was installed elsewhere.
+# trusted official binary was installed elsewhere (a 2.x unified install
+# without bin/grok has its CLI at ~/.local/bin/grok).
 # grok_binary = "/opt/grok/bin/grok"
 # Cache-scope fingerprint inputs. config.toml is read as opaque bytes only;
 # auth.json is also read for its billing `key`. Neither is copied or written.

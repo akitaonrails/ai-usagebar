@@ -411,8 +411,9 @@ USD; the China service uses CNY.
 SuperGrok is the subscription path. It is separate from the Grok Management
 API prepaid balance. Billing comes from the endpoint the official Grok CLI
 uses for `/usage` (`cli-chat-proxy.grok.com/v1/billing`), with the CLI's
-`x.ai/billing` ACP extension as a fallback for builds where that endpoint is
-unavailable. That route is not published on docs.x.ai. See
+`grok usage --json` and then its `x.ai/billing` ACP extension as fallbacks
+when that endpoint cannot be used (Grok Build 2.x's unified sign-in, or an
+older build). That route is not published on docs.x.ai. See
 [docs/grok.md](grok.md).
 
 The HTTPS path reads the `key` from the login's `auth.json` and uses it inside

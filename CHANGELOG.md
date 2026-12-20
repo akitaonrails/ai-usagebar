@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Fixed
+
+- **SuperGrok with Grok Build 2.x.** The 2.x CLI signs in through a unified
+  session the billing endpoint does not accept, and stops renewing the xAI
+  login it may have left behind, so the entry said the login had expired and
+  `grok login` did not clear it. SuperGrok now falls back to the CLI's own
+  `grok usage --json` for the included pool, its reset and the plan name,
+  before the ACP extension (#735). A unified install can lack
+  `$GROK_HOME/bin/grok`; point `[supergrok] grok_binary` at the CLI there
+  (see `docs/grok.md`).
+
 ## [1.61.0] — 2026-12-19
 
 ### Added
