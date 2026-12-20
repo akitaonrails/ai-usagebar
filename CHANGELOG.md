@@ -2,6 +2,14 @@
 
 ### Fixed
 
+- **SuperGrok with Grok Build 2.x.** The 2.x CLI signs in through a unified
+  session the billing endpoint does not accept, and stops renewing the xAI
+  login it may have left behind, so the entry said the login had expired and
+  `grok login` did not clear it. SuperGrok now falls back to the CLI's own
+  `grok usage --json` for the included pool, its reset and the plan name,
+  before the ACP extension, and resolves `~/.local/bin/grok` automatically
+  when it links into `$GROK_HOME` (#735).
+
 - SuperGrok now returns a direct billing HTTP 429 to the rate-limit cache
   policy before trying the Grok Build CLI fallback, so the five-minute
   cooldown is armed instead of triggering a second billing request.

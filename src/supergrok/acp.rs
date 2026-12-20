@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 use crate::error::{AppError, Result};
 
@@ -31,33 +30,13 @@ pub async fn fetch_billing(grok_binary: &Path) -> Result<BillingResponse> {
 }
 
 async fn fetch_billing_inner(grok_binary: &Path) -> Result<BillingResponse> {
-    let mut command = Command::new(grok_binary);
+    // ACP errors are returned on stdout; `grok_command` discards stderr.
+    let mut command = super::grok_command(grok_binary);
     command
         .args(["agent", "--no-leader", "stdio"])
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Diagnostics can contain local paths or provider details. ACP errors
-        // are returned on stdout, so discard stderr instead of persisting it.
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    for var in crate::vendor::vendor_secret_env_vars_to_remove(&["XAI_API_KEY", "GROK_API_KEY"]) {
-        command.env_remove(var);
-    }
-    // The tray is a GUI process: a console child would open its own window,
-    // take the foreground and close the popover on every refresh.
-    #[cfg(windows)]
-    command.creation_flags(crate::process::CREATE_NO_WINDOW);
-
-    let mut child = command.spawn().map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            AppError::Credentials(
-                "official Grok Build CLI not found; install it or set [supergrok] grok_binary"
-                    .into(),
-            )
-        } else {
-            AppError::Other("failed to start the configured Grok Build ACP process".into())
-        }
-    })?;
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().map_err(super::spawn_error)?;
 
     let stdin = child
         .stdin

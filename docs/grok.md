@@ -29,10 +29,24 @@ request, and does not copy, cache, refresh, or write the key back. Direct
 requests use either a current `https://auth.x.ai` login or the older
 `https://accounts.x.ai/sign-in` record; other sign-ins in the file are not
 billing credentials. Token refresh stays with the Grok CLI. If no current
-first-party login is available, ai-usagebar skips the direct request and
-tries the CLI's `x.ai/billing` ACP extension (`grok agent stdio`). It also
-tries ACP when the direct request fails, except on HTTP 429. For a sign-in
-error, run `grok login` and refresh the widget.
+first-party login is available, ai-usagebar skips the direct request and asks
+the CLI, as it does on a direct request failure (except on HTTP 429): first
+`grok usage --json`, then the `x.ai/billing` ACP extension (`grok agent stdio`)
+of older builds. If none returns a reading, run `grok login` and refresh the
+widget.
+
+Grok Build 2.x on the unified channel signs in through a `cursor::session`
+record instead. The billing endpoint does not accept that key, and the 2.x
+CLI stops refreshing any `https://auth.x.ai` record an earlier version left in
+the file, so the direct request has nothing current to send. The CLI's
+documented `grok usage` subcommand reads the plan's usage limit from Grok's
+background service with that sign-in, and `--json` prints it as one document.
+ai-usagebar takes the included pool's percentage, its weekly or monthly
+period, the reset time and the plan name from it. Its `payAsYouGo` figures
+are not shown: on at least one account they differ from the additional-usage
+meter in Grok Billing. The command runs with `GROK_DISABLE_AUTOUPDATER=1`, so
+a refresh never starts a CLI update. Signed out, it prints nothing and exits
+1, and the entry reports the direct request's error as before.
 
 ### What the bar shows
 
@@ -72,6 +86,17 @@ enabled = true
 
 ai-usagebar does not search `PATH` for `grok`. An inference API key
 (`XAI_API_KEY`) does not authenticate this provider.
+
+A Grok Build 2.x install on the unified channel can lack `$GROK_HOME/bin/grok`.
+On Linux, `$GROK_HOME/bin/` then holds `agent-host`, and the `grok` command is
+`~/.local/bin/grok`; both link to the same binary under
+`$GROK_HOME/downloads/`. Point `grok_binary` at one of them:
+
+```toml
+[supergrok]
+enabled = true
+grok_binary = "~/.local/bin/grok"
+```
 
 ## xAI API credits (`[grok]`)
 
