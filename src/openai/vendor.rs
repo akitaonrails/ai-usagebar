@@ -81,6 +81,20 @@ pub fn build_placeholders(
         ("oai_weekly_elapsed", weekly.elapsed),
         ("oai_weekly_pace", weekly.ratio_pace),
         ("oai_weekly_pace_indicator", weekly.point_pace),
+        (
+            "oai_spend_pct",
+            snap.individual_limit
+                .as_ref()
+                .map(|l| l.used_pct.to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            "oai_spend_reset",
+            snap.individual_limit
+                .as_ref()
+                .map(|l| countdown::format(l.resets_at, now))
+                .unwrap_or_default(),
+        ),
         ("oai_code_review_pct", cr_pct.to_string()),
         ("oai_credit_balance", credit_balance),
         ("oai_local_msgs", local_msgs),
@@ -121,14 +135,15 @@ pub fn build_placeholders(
 /// deserializer (`types.rs`) normalizes every numeric input to a bare count,
 /// so this one place decides "is it a count?" and the two renderers cannot
 /// disagree.
-pub(crate) fn credit_balance_label(c: &crate::usage::OpenAiCredits) -> String {
+pub(crate) fn credit_balance_label(c: &crate::usage::OpenAiCredits) -> Option<String> {
     if c.unlimited {
-        return "unlimited".into();
+        return Some("unlimited".into());
     }
     if credit_balance_is_count(&c.balance) {
-        return group_thousands(c.balance.trim());
+        return Some(group_thousands(c.balance.trim()));
     }
-    c.balance.clone()
+    // Business can report available credits with no balance to display.
+    (!c.balance.is_empty()).then(|| c.balance.clone())
 }
 
 /// `62500` → `62,500`, `-1234.5` → `-1,234.5`: commas between the integer
@@ -174,6 +189,7 @@ pub fn severity(snap: &OpenAiSnapshot) -> PaceSeverity {
         .into_iter()
         .flatten()
         .map(|window| window.utilization_pct)
+        .chain(snap.individual_limit.as_ref().map(|l| l.used_pct))
         .max()
         .unwrap_or(0);
     severity_for(max)
@@ -239,7 +255,21 @@ fn default_format(snap: &OpenAiSnapshot) -> &'static str {
     if snap.weekly.is_some() {
         return WEEKLY_ONLY_FORMAT;
     }
+    if snap.individual_limit.is_some() {
+        return "{oai_spend_pct}% · {oai_spend_reset}";
+    }
     NO_WINDOWS_FORMAT
+}
+
+pub(crate) fn spend_detail(limit: &crate::usage::OpenAiSpendLimit, now: DateTime<Utc>) -> String {
+    let remaining = 100 - limit.used_pct;
+    match limit.resets_at {
+        Some(at) => format!(
+            "{remaining}% remaining · resets in {}",
+            countdown::format(Some(at), now)
+        ),
+        None => format!("{remaining}% remaining"),
+    }
 }
 
 fn render_tooltip(
@@ -295,7 +325,16 @@ fn render_tooltip(
             " <span foreground='{dim}'>  Codex weekly — Not reported</span>"
         )));
     }
-    if snap.session.is_none() && snap.weekly.is_none() {
+    if let Some(limit) = &snap.individual_limit {
+        lines.push(TooltipLine::Body(format!(
+            " <span foreground='{fg}'>Individual limit · {}% used</span>",
+            limit.used_pct
+        )));
+        lines.push(TooltipLine::Body(format!(
+            " <span foreground='{dim}'>{}</span>",
+            spend_detail(limit, now)
+        )));
+    } else if snap.session.is_none() && snap.weekly.is_none() {
         lines.push(TooltipLine::Body(format!(
             " <span foreground='{dim}'>no usage windows reported</span>"
         )));
@@ -357,10 +396,9 @@ fn render_tooltip(
         }
     }
 
-    if let Some(c) = snap.credits.as_ref() {
+    if let Some(label) = snap.credits.as_ref().and_then(credit_balance_label) {
         lines.push(TooltipLine::Body("".into()));
         lines.push(TooltipLine::Sep);
-        let label = credit_balance_label(c);
         lines.push(TooltipLine::Body(format!(
             " <span foreground='{fg}'>  󰄑  Credits</span>"
         )));
@@ -450,6 +488,7 @@ mod tests {
                 window_duration: chrono::Duration::days(7),
             }),
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: None,
@@ -524,6 +563,31 @@ mod tests {
         let values = build_placeholders(&s, &opts(), Utc::now());
         assert_eq!(values["oai_session_pct"], "");
         assert_eq!(values["oai_weekly_pct"], "66");
+    }
+
+    #[test]
+    fn business_spend_limit() {
+        // A Business account can have a per-user cap without any rolling windows.
+        let response: crate::openai::types::UsageResponse = serde_json::from_str(
+            r#"{
+            "plan_type":"business","rate_limit":null,
+            "credits":{"has_credits":true,"unlimited":false,"balance":null},
+            "spend_control":{"individual_limit":{"unit":"credit","used_percent":24,
+                "remaining_percent":76,"reset_at":1800000000}}
+        }"#,
+        )
+        .unwrap();
+        let now = DateTime::from_timestamp(1799996400, 0).unwrap();
+        let cached = serde_json::to_string(&response).unwrap();
+        let response: crate::openai::types::UsageResponse = serde_json::from_str(&cached).unwrap();
+        let s = response.into_snapshot_at(None, Some(now)).unwrap();
+        let out = render(&oc(s.clone()), &s, &Theme::default(), &opts(), now);
+        assert!(out.text.contains("24%"), "{}", out.text);
+        assert!(out.tooltip.contains("76% remaining"));
+        assert!(out.text.contains("1h 00m"));
+        assert!(!out.tooltip.contains("Credits"));
+        assert!(!out.tooltip.contains("no usage windows reported"));
+        assert!(s.session.is_none() && s.weekly.is_none());
     }
 
     #[test]

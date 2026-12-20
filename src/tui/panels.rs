@@ -1229,7 +1229,19 @@ fn openai_sections(
     } else if s.session.is_some() {
         push_unreported_window(&mut v, "Codex weekly");
     }
-    if s.session.is_none() && s.weekly.is_none() {
+    if let Some(limit) = &s.individual_limit {
+        v.push(Section::Spacer);
+        v.push_metric(
+            Section::Metric {
+                label: "Individual limit".into(),
+                pct: limit.used_pct as u16,
+                severity: severity_for(limit.used_pct),
+                value_label: format!("{}%", limit.used_pct),
+                footnote: crate::openai::vendor::spend_detail(limit, now),
+            },
+            limit.resets_at,
+        );
+    } else if s.session.is_none() && s.weekly.is_none() {
         v.push(Section::Spacer);
         v.push(Section::Text {
             label: "".into(),
@@ -1265,12 +1277,15 @@ fn openai_sections(
                 .collect(),
         });
     }
-    if let Some(c) = &s.credits {
+    if let Some(label) = s
+        .credits
+        .as_ref()
+        .and_then(crate::openai::vendor::credit_balance_label)
+    {
         v.push(Section::Spacer);
-        let body = vec![crate::openai::vendor::credit_balance_label(c)];
         v.push(Section::Block {
             label: "Credits".into(),
-            body,
+            body: vec![label],
         });
     }
     if let Some(credits) = &s.reset_credits {
@@ -4785,12 +4800,31 @@ mod tests {
     }
 
     #[test]
+    fn openai_spend_with_session() {
+        let response: crate::openai::types::UsageResponse = serde_json::from_str(
+            r#"{
+            "rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18000}},
+            "spend_control":{"individual_limit":{"used_percent":90,"reset_after_seconds":3600}}
+        }"#,
+        )
+        .unwrap();
+        let snap = response.into_snapshot(None).unwrap();
+        assert_eq!(snap.session.as_ref().unwrap().utilization_pct, 12);
+        let sections = sections_for(&ready(VendorSnapshot::Openai(snap)), now(), 5);
+        assert!(sections.iter().any(
+            |s| matches!(s, Section::Metric { label, pct: 90, footnote, .. }
+            if label == "Individual limit" && footnote.contains("10% remaining"))
+        ));
+    }
+
+    #[test]
     fn openai_no_windows_renders_message() {
         let snap = OpenAiSnapshot {
             plan: "ChatGPT Plus".into(),
             session: None,
             weekly: None,
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: None,
@@ -4859,6 +4893,7 @@ mod tests {
                 window_duration: chrono::Duration::days(7),
             }),
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: Some(OpenAiCredits {
@@ -4890,6 +4925,7 @@ mod tests {
             session: None,
             weekly: None,
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: Some(OpenAiCredits {
@@ -4927,6 +4963,7 @@ mod tests {
             session: None,
             weekly: None,
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: Some(OpenAiCredits {
@@ -4962,6 +4999,7 @@ mod tests {
                 window_duration: chrono::Duration::days(7),
             }),
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: None,
@@ -4995,6 +5033,7 @@ mod tests {
             }),
             weekly: None,
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: None,
@@ -5038,6 +5077,7 @@ mod tests {
             session: None,
             weekly: None,
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: None,
@@ -5105,6 +5145,7 @@ mod tests {
             session: None,
             weekly: None,
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: None,
@@ -5125,6 +5166,7 @@ mod tests {
             session: None,
             weekly: None,
             code_review: None,
+            individual_limit: None,
             additional_limits: Vec::new(),
             unavailable_models: Vec::new(),
             credits: None,
