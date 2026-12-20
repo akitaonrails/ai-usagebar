@@ -1502,24 +1502,26 @@ fn register_at(config_path: &Path, label: &str, home: Option<&Path>) -> Result<R
         |home| crate::config::tildify(&credential_file, home),
     );
 
-    let supports_scoped_login =
-        credential_file.file_name().and_then(|name| name.to_str()) == Some(".credentials.json");
-    if !already_existed || supports_scoped_login {
+    let prepare_directory = || -> Result<()> {
         let directory_was_missing = !account_dir.exists();
         std::fs::create_dir_all(&account_dir)
             .map_err(|error| AppError::io_at(&account_dir, error))?;
         if !already_existed || directory_was_missing {
             restrict_account_dir(&account_dir)?;
         }
-    }
-    // One locked read-modify-write, the same way the TUI's save and the
-    // tray's key check write the config: the entry is appended to the
-    // document as it stands under the lock, so a concurrent save is queued,
-    // not clobbered.
+        Ok(())
+    };
     if !already_existed {
+        // Validate against the locked document before creating a directory
+        // that accounts_dir could discover even if registration failed.
         crate::config::edit_config_document(config_path, |doc| {
-            crate::config::add_anthropic_account_to_doc(doc, label, &credential_display)
+            crate::config::add_anthropic_account_to_doc(doc, label, &credential_display)?;
+            prepare_directory()
         })?;
+    } else if credential_file.file_name().and_then(|name| name.to_str())
+        == Some(".credentials.json")
+    {
+        prepare_directory()?;
     }
 
     Ok(Registered {
@@ -2204,6 +2206,26 @@ mod tests {
         let written = std::fs::read_to_string(config_path).unwrap();
         assert!(written.contains("label = \"work\""));
         assert!(written.contains("credentials_path = \"~/accounts/work/.credentials.json\""));
+    }
+
+    #[test]
+    fn registration_rejects_the_default_label_before_changing_anything() {
+        let temporary = tempfile::TempDir::new().unwrap();
+        let config_path = temporary.path().join("config.toml");
+        let original = "[anthropic]\ndefault_label = \"  work  \"\n";
+        std::fs::write(&config_path, original).unwrap();
+
+        let Err(error) = register_at(&config_path, "work", None) else {
+            panic!("registration accepted a label that would make config.toml unloadable");
+        };
+        assert!(error.to_string().contains("default_label"), "{error}");
+        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), original);
+        assert!(!temporary.path().join("accounts/work").exists());
+
+        // Match the case-sensitive comparison used when loading the file.
+        register_at(&config_path, "Work", None).unwrap();
+        let config = Config::load_from(&config_path).unwrap();
+        assert_eq!(config.anthropic.accounts[0].label, "Work");
     }
 
     #[test]

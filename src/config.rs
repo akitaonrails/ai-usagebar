@@ -459,14 +459,20 @@ impl CredentialProbes<'static> {
     }
 }
 
+fn normalized_default_label(raw: &str) -> Option<String> {
+    let label = crate::display::sanitize_untrusted_line(raw);
+    let label = label.trim();
+    (!label.is_empty()).then(|| label.to_string())
+}
+
 impl AnthropicConfig {
     /// `default_label` as a single trimmed line, or `None` when unset or blank.
     /// Display only. Validation rejects control characters on load, so the
     /// line collapse here is a second guard for values built in code.
     pub fn resolved_default_label(&self) -> Option<String> {
-        let label = crate::display::sanitize_untrusted_line(self.default_label.as_deref()?);
-        let label = label.trim();
-        (!label.is_empty()).then(|| label.to_string())
+        self.default_label
+            .as_deref()
+            .and_then(normalized_default_label)
     }
 
     /// Every extra account: the explicit `[[anthropic.accounts]]` entries plus
@@ -747,6 +753,18 @@ pub fn add_anthropic_account_to_doc(
     let anthropic = anthropic
         .as_table_mut()
         .ok_or_else(|| AppError::Other("[anthropic] in config.toml is not a table".into()))?;
+
+    if anthropic
+        .get("default_label")
+        .and_then(Item::as_str)
+        .and_then(normalized_default_label)
+        .as_deref()
+        == Some(label)
+    {
+        return Err(AppError::Other(format!(
+            "anthropic account {label:?} is already used as [anthropic] default_label"
+        )));
+    }
 
     let accounts = anthropic
         .entry("accounts")

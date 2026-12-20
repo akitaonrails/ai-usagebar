@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- `account add` now rejects a Claude account name already used as
+  `[anthropic] default_label` before creating its directory or saving a
+  configuration that could no longer be loaded.
+
 - Codex now keeps fresh usage and the available reset count when the separate
   request for credit expiration dates times out.
 

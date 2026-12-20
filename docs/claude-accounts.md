@@ -20,6 +20,10 @@ switch the active login used by Claude Desktop and the `claude` CLI.
 ai-usagebar account add work
 ```
 
+If you already use `work` as `[anthropic] default_label`, choose a different
+name or rename the default account first. The command rejects a matching
+label before creating the account directory or editing your configuration.
+
 The command:
 
 - adds a `[[anthropic.accounts]]` entry without disturbing comments or
