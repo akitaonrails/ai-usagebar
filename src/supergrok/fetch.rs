@@ -85,12 +85,18 @@ async fn billing_with_fallbacks(
         Err(error @ AppError::Http { status: 429, .. }) => Err(error),
         Err(direct_error) => match cli_usage.await {
             Ok(response) => Ok(response),
-            Err(cli_usage::CliUsageError::Terminal(cli_error)) => {
-                Err(if prefer_cli_error { cli_error } else { direct_error })
-            }
+            Err(cli_usage::CliUsageError::Terminal(cli_error)) => Err(if prefer_cli_error {
+                cli_error
+            } else {
+                direct_error
+            }),
             Err(cli_usage::CliUsageError::TryAcp(cli_error)) => match acp.await {
                 Ok(response) => Ok(response),
-                Err(_) => Err(if prefer_cli_error { cli_error } else { direct_error }),
+                Err(_) => Err(if prefer_cli_error {
+                    cli_error
+                } else {
+                    direct_error
+                }),
             },
         },
     }
@@ -796,7 +802,9 @@ mod tests {
     async fn terminal_cli_failure_skips_acp_and_reports_cli_error_for_unified_session() {
         let acp_called = AtomicBool::new(false);
         let error = billing_with_fallbacks(
-            Err(AppError::Credentials("Grok Build login expired; run `grok login`".into())),
+            Err(AppError::Credentials(
+                "Grok Build login expired; run `grok login`".into(),
+            )),
             true,
             async {
                 Err(cli_usage::CliUsageError::Terminal(AppError::Credentials(
@@ -812,7 +820,12 @@ mod tests {
         .await
         .unwrap_err();
         assert!(!acp_called.load(Ordering::SeqCst));
-        assert!(error.to_string().contains("official Grok Build CLI not found"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("official Grok Build CLI not found"),
+            "{error}"
+        );
     }
 
     #[tokio::test]

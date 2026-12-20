@@ -840,7 +840,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            spend.into_snapshot(None).unwrap().individual_limit.unwrap().used_pct,
+            spend
+                .into_snapshot(None)
+                .unwrap()
+                .individual_limit
+                .unwrap()
+                .used_pct,
             24
         );
         let overage: UsageResponse = serde_json::from_str(
@@ -848,7 +853,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            overage.into_snapshot(None).unwrap().individual_limit.unwrap().used_pct,
+            overage
+                .into_snapshot(None)
+                .unwrap()
+                .individual_limit
+                .unwrap()
+                .used_pct,
             100
         );
         assert!(

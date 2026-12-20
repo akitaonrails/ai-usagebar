@@ -1041,7 +1041,11 @@ mod tests {
                 );
             }
         }
-        for extra in ["OPENROUTER_MANAGEMENT_API_KEY", "GROK_API_KEY", "XAI_API_KEY"] {
+        for extra in [
+            "OPENROUTER_MANAGEMENT_API_KEY",
+            "GROK_API_KEY",
+            "XAI_API_KEY",
+        ] {
             assert!(VENDOR_SECRET_ENV_VARS.contains(&extra), "missing {extra}");
         }
     }

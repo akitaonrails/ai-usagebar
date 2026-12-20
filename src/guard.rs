@@ -816,8 +816,7 @@ mod tests {
         let mut search_from = 0;
         while let Some(rel_fn) = code[search_from..].find("fn ") {
             let fn_pos = search_from + rel_fn;
-            let prev_ok = fn_pos == 0
-                || matches!(bytes[fn_pos - 1], b' ' | b'\t' | b'\n' | b'\r');
+            let prev_ok = fn_pos == 0 || matches!(bytes[fn_pos - 1], b' ' | b'\t' | b'\n' | b'\r');
             if !prev_ok {
                 search_from = fn_pos + 3;
                 continue;

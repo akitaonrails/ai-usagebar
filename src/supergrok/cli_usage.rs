@@ -67,7 +67,9 @@ pub(super) async fn fetch_billing_outcome(
 ) -> std::result::Result<BillingResponse, CliUsageError> {
     tokio::time::timeout(USAGE_TIMEOUT, fetch_billing_inner(grok_binary))
         .await
-        .map_err(|_| CliUsageError::Terminal(AppError::Transport("`grok usage` timed out".into())))?
+        .map_err(|_| {
+            CliUsageError::Terminal(AppError::Transport("`grok usage` timed out".into()))
+        })?
 }
 
 async fn fetch_billing_inner(
@@ -86,7 +88,9 @@ async fn fetch_billing_inner(
         .spawn()
         .map_err(|e| CliUsageError::Terminal(super::spawn_error(e)))?;
     let stdout = child.stdout.take().ok_or_else(|| {
-        CliUsageError::Terminal(AppError::Other("`grok usage` stdout was unavailable".into()))
+        CliUsageError::Terminal(AppError::Other(
+            "`grok usage` stdout was unavailable".into(),
+        ))
     })?;
 
     // One byte past the cap tells an oversized document from one at the cap.
