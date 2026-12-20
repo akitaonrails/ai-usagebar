@@ -163,7 +163,8 @@ An explicit reset timestamp from the API takes priority.
 the ones Codex lets you redeem by hand, not the automatic window rollover in
 `{oai_session_reset}`. `{oai_resets}` is the compact count (`2 resets
 available`). The panel lists each credit on its own row with title and
-expiry. Accounts that have never earned one report `0`.
+expiry. If the separate expiry request fails or times out, the usage and
+credit count remain available. Accounts that have never earned one report `0`.
 
 - `{oai_extra_limits}` lists Codex's *named* limits with their worst window
   (`GPT-5.3-Codex-Spark 34% · gpt-reserve 71%`), and is empty for an account

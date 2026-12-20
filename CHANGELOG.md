@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- Codex now keeps fresh usage and the available reset count when the separate
+  request for credit expiration dates times out.
+
 - The Grok Bot setup instructions now cover Windows, supported since
   v1.25.0 (#234), including where the desktop app's session is read.
 

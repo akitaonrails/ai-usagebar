@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use tokio::time::{Instant, timeout_at};
 
 use crate::cache::{Cache, LockGuard, acquire_lock_async};
 use crate::error::{AppError, Result};
@@ -182,13 +183,14 @@ pub async fn fetch_snapshot_routed(
         );
     }
 
-    match tokio::time::timeout(
-        HTTP_TIMEOUT,
+    match usage_with_reset_credits(
+        Instant::now() + HTTP_TIMEOUT,
         fetch_usage(client, &endpoints.usage, &auth.tokens),
+        fetch_reset_credits(client, &endpoints.usage, &auth.tokens),
     )
     .await
     {
-        Ok(Ok(response)) => {
+        Ok(response) => {
             // Cache what we parse, not what arrived. The raw body carries the
             // account's `user_id`, `account_id` and `email`, none of which any
             // renderer reads — writing the parsed response is an allowlist by
@@ -202,7 +204,7 @@ pub async fn fetch_snapshot_routed(
             let snap = response.into_snapshot_at(plan_hint.as_deref(), Some(observed_at))?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
-        Ok(Err(AppError::Http { status, body })) => {
+        Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
             fallback(
@@ -212,17 +214,12 @@ pub async fn fetch_snapshot_routed(
                 AppError::Http { status, body },
             )
         }
-        Ok(Err(e)) if e.is_transient() => fallback_silent(cache, plan_hint.as_deref(), e),
-        Ok(Err(e)) => {
+        Err(e) if e.is_transient() => fallback_silent(cache, plan_hint.as_deref(), e),
+        Err(e) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &e.to_string()));
             fallback(cache, plan_hint.as_deref(), last_error, e)
         }
-        Err(_) => fallback_silent(
-            cache,
-            plan_hint.as_deref(),
-            AppError::Transport("openai: usage request timed out".into()),
-        ),
     }
 }
 
@@ -329,14 +326,6 @@ fn authorized(client: &reqwest::Client, url: String, t: &Tokens) -> reqwest::Req
     req
 }
 
-/// Cache the usage payload, grafting on the reset-credit expiries from the
-/// second endpoint when they exist. The graft is a field insert into the
-/// original JSON: re-serializing our typed `UsageResponse` would drop every
-/// unknown key the API still sends (`user_id`, tomorrow's new window, …),
-/// and a cache holding only the usage bytes would keep the count while the
-/// deadline beside it vanished for the rest of the TTL. The inserted
-/// `credits` array is our typed projection — status + expiry, never the
-/// redemption `id`.
 async fn fetch_usage(client: &reqwest::Client, url: &str, t: &Tokens) -> Result<UsageResponse> {
     let resp = authorized(client, url.to_string(), t).send().await?;
     let status = resp.status();
@@ -349,36 +338,30 @@ async fn fetch_usage(client: &reqwest::Client, url: &str, t: &Tokens) -> Result<
             body,
         });
     }
-    let mut parsed: UsageResponse = serde_json::from_slice(&bytes)
+    let parsed: UsageResponse = serde_json::from_slice(&bytes)
         .map_err(|e| AppError::Schema(format!("openai usage response: {e}")))?;
-    parsed.rate_limit_reset_credits = enrich_reset_credits(client, url, t, &parsed).await;
     // Reject drift here, while the caller can still fall back to a good cache.
     parsed.clone().into_snapshot(None)?;
     Ok(parsed)
 }
 
-/// The usage endpoint reports how many banked resets exist but not when they
-/// expire; a second call carries the per-credit detail. That call is strictly
-/// additive: its failure leaves the count exactly as the usage endpoint
-/// reported it, because a count with no deadline is still true, and it is not
-/// worth failing a whole refresh over the deadline alone. The count itself
-/// always stays the usage endpoint's — the two responses can disagree across a
-/// redemption, and the one that also carries the quota figures is the one the
-/// rest of the snapshot is consistent with.
-async fn enrich_reset_credits(
-    client: &reqwest::Client,
-    usage_url: &str,
-    t: &Tokens,
-    parsed: &UsageResponse,
-) -> Option<super::types::ResetCreditsBlock> {
-    let mut block = parsed.rate_limit_reset_credits.clone()?;
-    if block.available_count == 0 {
-        return Some(block);
-    }
-    if let Ok(details) = fetch_reset_credits(client, usage_url, t).await {
+/// Both requests share one deadline. Missing expiry details must never
+/// discard a usable quota or override the count from the usage endpoint.
+async fn usage_with_reset_credits(
+    deadline: Instant,
+    usage: impl Future<Output = Result<UsageResponse>>,
+    credits: impl Future<Output = Result<super::types::ResetCreditsBlock>>,
+) -> Result<UsageResponse> {
+    let mut parsed = timeout_at(deadline, usage)
+        .await
+        .map_err(|_| AppError::Transport("openai: usage request timed out".into()))??;
+    if let Some(block) = &mut parsed.rate_limit_reset_credits
+        && block.available_count > 0
+        && let Ok(Ok(details)) = timeout_at(deadline, credits).await
+    {
         block.credits = details.credits;
     }
-    Some(block)
+    Ok(parsed)
 }
 
 async fn fetch_reset_credits(
@@ -979,6 +962,31 @@ mod tests {
                 .credits
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_usage_request_must_finish_by_the_shared_deadline() {
+        use std::future::{pending, ready};
+
+        // At the deadline Tokio polls an immediately ready future once.
+        // Only the optional detail request is still pending.
+        let usage = parse_response(
+            br#"{"rate_limit":{"primary_window":{"used_percent":10,"limit_window_seconds":18000}},
+                "rate_limit_reset_credits":{"available_count":1}}"#,
+        );
+        let response = usage_with_reset_credits(Instant::now(), ready(usage), pending())
+            .await
+            .unwrap();
+        let snapshot = response.into_snapshot(None).unwrap();
+        assert_eq!(snapshot.session.unwrap().utilization_pct, 10);
+        let resets = snapshot.reset_credits.unwrap();
+        assert_eq!(resets.available, 1);
+        assert!(resets.credits.is_empty());
+
+        let error = usage_with_reset_credits(Instant::now(), pending(), pending())
+            .await
+            .unwrap_err();
+        assert!(error.is_transient());
     }
 
     /// With nothing banked there is nothing to detail. Asking anyway would
