@@ -104,13 +104,13 @@ async fn fetch_live(
     .await
     .map_err(|_| AppError::Transport("GitHub Copilot request timed out".into()))??;
     let status = response.status();
-    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Err(AppError::Http {
             status: status.as_u16(),
             body: status_message(status.as_u16()).into(),
         });
     }
+    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     let response: Response =
         serde_json::from_slice(&bytes).map_err(|_| AppError::Schema(SCHEMA_ERROR.to_string()))?;
     to_snapshot(response)

@@ -374,7 +374,6 @@ async fn fetch_reset_credits(
         .send()
         .await?;
     let status = resp.status();
-    let bytes = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
     if !status.is_success() {
         // The body is discarded rather than reported: this call is optional,
         // its failure never reaches the user, and it would only carry an
@@ -384,6 +383,7 @@ async fn fetch_reset_credits(
             body: String::new(),
         });
     }
+    let bytes = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
     serde_json::from_slice(&bytes)
         .map_err(|_| AppError::Schema("openai reset credits response is invalid".into()))
 }

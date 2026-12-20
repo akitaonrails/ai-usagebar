@@ -1163,6 +1163,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_body_preserving_status_keeps_error_codes_and_rejects_oversized_200() {
+        let mut server = mockito::Server::new_async().await;
+        server
+            .mock("GET", "/rate-limited")
+            .with_status(429)
+            .with_body(vec![b'x'; MAX_BODY_BYTES + 1])
+            .create_async()
+            .await;
+        server
+            .mock("GET", "/ok-oversized")
+            .with_status(200)
+            .with_body(vec![b'x'; MAX_BODY_BYTES + 1])
+            .create_async()
+            .await;
+
+        let client = reqwest::Client::new();
+        let resp_429 = client
+            .get(format!("{}/rate-limited", server.url()))
+            .send()
+            .await
+            .unwrap();
+        match read_body_preserving_status(resp_429).await.unwrap_err() {
+            crate::error::AppError::Http { status, .. } => assert_eq!(status, 429),
+            other => panic!("expected AppError::Http(429), got {other:?}"),
+        }
+
+        let resp_200 = client
+            .get(format!("{}/ok-oversized", server.url()))
+            .send()
+            .await
+            .unwrap();
+        let err_200 = read_body_preserving_status(resp_200).await.unwrap_err();
+        assert!(err_200.to_string().contains("exceeds"), "{err_200}");
+    }
+
+    #[tokio::test]
     async fn same_origin_redirects_still_work_with_vendor_headers() {
         let mut server = mockito::Server::new_async().await;
         let redirect = server

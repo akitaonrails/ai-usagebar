@@ -101,13 +101,13 @@ async fn fetch_live(client: &reqwest::Client, url: &str, api_key: &str) -> Resul
     .map_err(|_| AppError::Transport("OpenCode Go request timed out".to_string()))??;
 
     let status = response.status();
-    let body = read_body_capped(response, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Err(AppError::Http {
             status: status.as_u16(),
             body: status_message(status.as_u16()).to_string(),
         });
     }
+    let body = read_body_capped(response, MAX_BODY_BYTES).await?;
 
     let snapshot = parse_payload(&body)?;
     Ok(snapshot)

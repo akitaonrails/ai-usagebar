@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use crate::cache::{Cache, acquire_lock_async};
 use crate::error::{AppError, Result};
 use crate::usage::MistralSnapshot;
-use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
+use crate::vendor::read_body_preserving_status;
 
 use super::types::{Budget, CachedPayload, Subscription};
 
@@ -164,7 +164,7 @@ async fn get_json<T: serde::de::DeserializeOwned>(
     .await
     .map_err(|_| AppError::Transport(format!("Mistral {what} request timed out")))??;
     let status = response.status();
-    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
+    let bytes = read_body_preserving_status(response).await?;
     if !status.is_success() {
         return Err(http_error(status.as_u16(), &bytes));
     }

@@ -150,7 +150,7 @@ async fn fetch_live(
     .map_err(|_| AppError::Transport(format!("zai timeout: {url}")))??;
 
     let status = resp.status();
-    let bytes = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
+    let bytes = crate::vendor::read_body_preserving_status(resp).await?;
 
     if !status.is_success() {
         let body = String::from_utf8_lossy(&bytes).chars().take(200).collect();

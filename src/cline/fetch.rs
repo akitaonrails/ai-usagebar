@@ -209,13 +209,13 @@ async fn get_json(client: &reqwest::Client, url: &str, token: &str) -> Result<Va
     .map_err(|_| AppError::Transport("Cline request timed out".to_string()))??;
 
     let status = response.status();
-    let body = read_body_capped(response, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Err(AppError::Http {
             status: status.as_u16(),
             body: status_message(status.as_u16()).to_string(),
         });
     }
+    let body = read_body_capped(response, MAX_BODY_BYTES).await?;
     serde_json::from_slice(&body).map_err(|_| AppError::Schema(SCHEMA_ERROR.to_string()))
 }
 

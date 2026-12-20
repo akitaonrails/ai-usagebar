@@ -84,6 +84,9 @@ pub async fn fetch_account(
         .await
         .map_err(|_| FetchError::Transport)?;
     let status = response.status();
+    if !status.is_success() {
+        return Err(classify_status(status.as_u16()));
+    }
     let body = crate::vendor::read_body_capped(response, crate::vendor::MAX_BODY_BYTES)
         .await
         .map_err(|error| {
@@ -93,9 +96,6 @@ pub async fn fetch_account(
                 FetchError::Transport
             }
         })?;
-    if !status.is_success() {
-        return Err(classify_status(status.as_u16()));
-    }
     let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| FetchError::Schema)?;
     parse_account(&value).map_err(|_| FetchError::Schema)
 }

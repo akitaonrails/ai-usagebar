@@ -179,32 +179,32 @@ pub async fn fetch_quota(
             }
         };
         let status = resp.status();
-        if matches!(status.as_u16(), 401 | 403) {
-            // Google answers 403 with `SUBSCRIPTION_REQUIRED` when the
-            // account's plan does not include Antigravity — the session is
-            // fine, the plan is the problem, and the generic "session was
-            // rejected" wording sends the user to re-sign-in for nothing
-            // (#256). Only a body that says otherwise keeps that wording.
-            if status.as_u16() == 403 {
-                if let Ok(bytes) = read_body_capped(resp, MAX_BODY_BYTES).await
-                    && String::from_utf8_lossy(&bytes).contains("SUBSCRIPTION_REQUIRED")
-                {
+        if !status.is_success() {
+            if matches!(status.as_u16(), 401 | 403) {
+                // Google answers 403 with `SUBSCRIPTION_REQUIRED` when the
+                // account's plan does not include Antigravity — the session is
+                // fine, the plan is the problem, and the generic "session was
+                // rejected" wording sends the user to re-sign-in for nothing
+                // (#256). Only a body that says otherwise keeps that wording.
+                if status.as_u16() == 403 {
+                    if let Ok(bytes) = read_body_capped(resp, MAX_BODY_BYTES).await
+                        && String::from_utf8_lossy(&bytes).contains("SUBSCRIPTION_REQUIRED")
+                    {
+                        return Err(AppError::Http {
+                            status: 403,
+                            body: NO_PLAN_QUOTA.into(),
+                        });
+                    }
                     return Err(AppError::Http {
                         status: 403,
-                        body: NO_PLAN_QUOTA.into(),
+                        body: SESSION_REJECTED.into(),
                     });
                 }
                 return Err(AppError::Http {
-                    status: 403,
+                    status: status.as_u16(),
                     body: SESSION_REJECTED.into(),
                 });
             }
-            return Err(AppError::Http {
-                status: status.as_u16(),
-                body: SESSION_REJECTED.into(),
-            });
-        }
-        if !status.is_success() {
             last_error = AppError::Http {
                 status: status.as_u16(),
                 body: format!(
@@ -332,7 +332,6 @@ pub async fn refresh(
         .send()
         .await?;
     let status = resp.status();
-    let body = read_body_capped(resp, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         let code = status.as_u16();
         if (400..500).contains(&code) && !matches!(code, 408 | 429) {
@@ -343,6 +342,7 @@ pub async fn refresh(
             body: REFRESH_FAILED.into(),
         });
     }
+    let body = read_body_capped(resp, MAX_BODY_BYTES).await?;
     let parsed: TokenResponse = serde_json::from_slice(&body)
         .map_err(|e| AppError::Schema(format!("antigravity token refresh response: {e}")))?;
     if parsed.access_token.trim().is_empty() {

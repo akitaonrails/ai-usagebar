@@ -766,4 +766,127 @@ mod tests {
             ["println!(\"a\")", "println!(\"b\")", "println!(\"c\""]
         );
     }
+
+    /// Calling `read_body_capped` before checking `status.is_success()` loses
+    /// the HTTP status whenever an error body exceeds `MAX_BODY_BYTES` or fails
+    /// mid-read, turning HTTP 429/401 into status 0 and skipping the 5-minute
+    /// rate-limit cooldown (#790, #800). Callers that ignore error bodies must
+    /// branch on `status.is_success()` before `read_body_capped`; callers that
+    /// extract diagnostics from error bodies must use `read_body_preserving_status`.
+    #[test]
+    fn http_status_checked_before_or_preserved_during_body_read() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut offenders = Vec::new();
+
+        for path in super::rs_files(&root) {
+            let rel = path
+                .strip_prefix(&root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel == "vendor.rs" {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("readable source file");
+            let prod = super::production_code(&source);
+            for (fn_header, fn_body) in function_bodies(&prod) {
+                let Some(rbc_pos) = fn_body.find("read_body_capped(") else {
+                    continue;
+                };
+                if let Some(status_pos) = fn_body.find(".is_success()")
+                    && rbc_pos < status_pos
+                {
+                    offenders.push(format!("{rel}: {fn_header}"));
+                }
+            }
+        }
+
+        assert!(
+            offenders.is_empty(),
+            "these functions call `read_body_capped` before checking `.is_success()` — \
+             check `!status.is_success()` first or use `read_body_preserving_status`:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    fn function_bodies(code: &str) -> Vec<(String, &str)> {
+        let mut out = Vec::new();
+        let bytes = code.as_bytes();
+        let mut search_from = 0;
+        while let Some(rel_fn) = code[search_from..].find("fn ") {
+            let fn_pos = search_from + rel_fn;
+            let prev_ok = fn_pos == 0
+                || matches!(bytes[fn_pos - 1], b' ' | b'\t' | b'\n' | b'\r');
+            if !prev_ok {
+                search_from = fn_pos + 3;
+                continue;
+            }
+            let Some(rel_paren) = code[fn_pos..].find('(') else {
+                break;
+            };
+            let paren_pos = fn_pos + rel_paren;
+            let after_args = paren_pos + super::call_len(&code[paren_pos..]);
+            // Find opening `{` of function body (skipping `;` trait decls).
+            let mut cursor = after_args;
+            let mut open_brace = None;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b';' => break,
+                    b'{' => {
+                        open_brace = Some(cursor);
+                        break;
+                    }
+                    b'(' => cursor += super::call_len(&code[cursor..]),
+                    _ => cursor += 1,
+                }
+            }
+            let Some(brace_start) = open_brace else {
+                search_from = after_args.max(fn_pos + 3);
+                continue;
+            };
+            // Match balanced `{ ... }`.
+            let mut depth = 0usize;
+            let mut i = brace_start;
+            let mut brace_end = bytes.len();
+            while i < bytes.len() {
+                match bytes[i] {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            brace_end = i + 1;
+                            break;
+                        }
+                    }
+                    b'"' => i = super::string_end(bytes, i, None),
+                    b'r' => {
+                        if let Some(hashes) = super::raw_string_hashes(bytes, i) {
+                            i = super::string_end(bytes, i + 1 + hashes, Some(hashes));
+                        }
+                    }
+                    b'\'' => {
+                        if bytes.get(i + 1) == Some(&b'\\') {
+                            i = bytes[i + 2..]
+                                .iter()
+                                .position(|&b| b == b'\'')
+                                .map_or(bytes.len(), |n| i + 2 + n);
+                        } else if bytes.get(i + 2) == Some(&b'\'') {
+                            i += 2;
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let header = code[fn_pos..brace_start]
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            out.push((header, &code[brace_start..brace_end]));
+            search_from = brace_end;
+        }
+        out
+    }
 }

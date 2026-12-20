@@ -211,8 +211,6 @@ async fn fetch_live(
     .map_err(|_| AppError::Transport(format!("minimax timeout: {}", endpoints.remains)))??;
 
     let status = resp.status();
-    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
-
     if !status.is_success() {
         // Never surface upstream/proxy bodies: they can carry credentials or
         // arbitrary markup. Keep the cached diagnostic useful but generic.
@@ -226,6 +224,8 @@ async fn fetch_live(
             body,
         });
     }
+
+    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
 
     let env: RemainsEnvelope = serde_json::from_slice(&bytes)
         .map_err(|e| AppError::Schema(format!("minimax {}: {e}", endpoints.remains)))?;

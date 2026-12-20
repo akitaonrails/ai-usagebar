@@ -167,7 +167,7 @@ async fn fetch_one<T: for<'de> serde::Deserialize<'de>>(
         .await
         .map_err(|_| AppError::Transport(format!("deepinfra timeout: {url}")))??;
     let status = response.status();
-    let bytes = crate::vendor::read_body_capped(response, crate::vendor::MAX_BODY_BYTES).await?;
+    let bytes = crate::vendor::read_body_preserving_status(response).await?;
 
     if !status.is_success() {
         let body = String::from_utf8_lossy(&bytes).chars().take(200).collect();

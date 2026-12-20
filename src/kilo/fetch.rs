@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::cache::{Cache, acquire_lock_async, scoped_target};
 use crate::error::{AppError, Result};
 use crate::usage::{KiloSnapshot, finite_amount};
-use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
+use crate::vendor::read_body_preserving_status;
 
 use super::types::{BalanceData, to_snapshot};
 
@@ -151,7 +151,7 @@ async fn fetch_live(
         .map_err(|_| AppError::Transport(format!("kilo timeout: {}", endpoints.balance)))??;
 
     let status = resp.status();
-    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
+    let bytes = read_body_preserving_status(resp).await?;
 
     if !status.is_success() {
         let body = String::from_utf8_lossy(&bytes).chars().take(200).collect();

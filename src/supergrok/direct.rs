@@ -55,7 +55,7 @@ async fn fetch_billing_at(
         .map_err(|e| AppError::Transport(format!("Grok billing request failed: {e}")))?;
 
     let status = resp.status();
-    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
+    let bytes = crate::vendor::read_body_preserving_status(resp).await?;
     if !status.is_success() {
         let body: String = String::from_utf8_lossy(&bytes).chars().take(200).collect();
         return Err(AppError::Http {
@@ -92,10 +92,10 @@ pub async fn fetch_plan_display_with(auth_path: &Path, base_url: &str) -> Result
         .await
         .map_err(|e| AppError::Transport(format!("Grok settings request failed: {e}")))?;
     let status = resp.status();
-    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Ok(None);
     }
+    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
     let parsed: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     let display = parsed
         .get("subscription_tier_display")

@@ -178,7 +178,7 @@ async fn fetch_live(
         .map_err(|err| AppError::from(err.without_url()))?;
 
     let status = resp.status();
-    let bytes = crate::vendor::read_body_capped(resp, crate::vendor::MAX_BODY_BYTES).await?;
+    let bytes = crate::vendor::read_body_preserving_status(resp).await?;
 
     if !status.is_success() {
         let body = sanitize_untrusted_line(&String::from_utf8_lossy(&bytes))

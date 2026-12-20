@@ -182,7 +182,6 @@ async fn limits_call(
         })?;
 
     let status = response.status();
-    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     if status.as_u16() == 401 {
         // A rejected token means the CLI's JWT lapsed between the exp check
         // and the request. The `droid` CLI is what renews it — say so. Only
@@ -197,6 +196,7 @@ async fn limits_call(
             body: format!("Droid limits endpoint returned HTTP {}", status.as_u16()),
         });
     }
+    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     types::parse_response(&bytes)
 }
 

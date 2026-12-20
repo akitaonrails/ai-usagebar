@@ -152,7 +152,6 @@ async fn usage_call(
     .map_err(|e| AppError::Transport(format!("modelstudio transport: {e}")))?;
 
     let status = resp.status();
-    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         // Never surface upstream/proxy bodies: they can contain credentials
         // or arbitrary markup. The cache records the redacted form centrally.
@@ -166,6 +165,7 @@ async fn usage_call(
             body,
         });
     }
+    let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
     parse_response(&bytes)?.to_snapshot()
 }
 

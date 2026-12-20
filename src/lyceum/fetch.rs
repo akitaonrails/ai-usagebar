@@ -129,13 +129,13 @@ async fn fetch_live(
     .await
     .map_err(|_| AppError::Transport("lyceum request timed out".into()))??;
     let status = response.status();
-    let body = read_body_capped(response, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Err(AppError::Http {
             status: status.as_u16(),
             body: "Lyceum billing request failed".into(),
         });
     }
+    let body = read_body_capped(response, MAX_BODY_BYTES).await?;
     let response: Credits = serde_json::from_slice(&body)
         .map_err(|_| AppError::Schema("lyceum: invalid credits response".into()))?;
     response.into_snapshot()

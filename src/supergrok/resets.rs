@@ -55,13 +55,13 @@ async fn fetch_with(auth_path: &Path, url: &str) -> Result<ResetCredits> {
         .await
         .map_err(|e| AppError::Transport(format!("Grok reset request failed: {e}")))?;
     let status = response.status();
-    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         return Err(AppError::Http {
             status: status.as_u16(),
             body: String::new(),
         });
     }
+    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     parse_grpc_web(&bytes)
 }
 

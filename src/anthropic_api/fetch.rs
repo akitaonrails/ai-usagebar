@@ -14,7 +14,7 @@ use chrono::{DateTime, Datelike, Utc};
 use crate::cache::{Cache, acquire_lock_async};
 use crate::error::{AppError, Result};
 use crate::usage::{AnthropicApiSnapshot, finite_amount};
-use crate::vendor::{MAX_BODY_BYTES, read_body_capped};
+use crate::vendor::read_body_preserving_status;
 
 use super::types::{CostReport, page_covered_through, page_dollars};
 
@@ -330,7 +330,7 @@ async fn fetch_live(
             })??;
 
         let status = resp.status();
-        let bytes = read_body_capped(resp, MAX_BODY_BYTES).await?;
+        let bytes = read_body_preserving_status(resp).await?;
         if !status.is_success() {
             let body = String::from_utf8_lossy(&bytes).chars().take(200).collect();
             return Err(AppError::Http {

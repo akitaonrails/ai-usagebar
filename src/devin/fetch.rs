@@ -210,7 +210,6 @@ async fn usage_call(
         })?;
 
     let status = response.status();
-    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     if !status.is_success() {
         // The response body is never copied into the error: a 401/403 from a
         // key-bearing endpoint may echo account detail. The real status is
@@ -220,6 +219,7 @@ async fn usage_call(
             body: format!("Devin status endpoint returned HTTP {}", status.as_u16()),
         });
     }
+    let bytes = read_body_capped(response, MAX_BODY_BYTES).await?;
     parse_response(&bytes)
 }
 
