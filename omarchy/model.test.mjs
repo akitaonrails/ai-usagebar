@@ -1186,6 +1186,16 @@ const copilotPrimary = model.parseSettingsSnapshot(JSON.stringify({
 assert.equal(copilotPrimary.ok, true);
 assert.equal(copilotPrimary.primary_choices[1].id, 'copilot');
 assert.equal(copilotPrimary.keys.some(key => key.id === 'copilot'), false);
+const noActiveBuiltin = model.parseSettingsSnapshot(JSON.stringify({
+  schema_version: 1, primary: '',
+  primary_choices: [{id: 'copilot', label: 'GitHub Copilot'}],
+  keys: []
+}));
+assert.equal(noActiveBuiltin.ok, true);
+assert.equal(noActiveBuiltin.primary, '');
+const kimiOnlyPatch = model.buildSettingsPatch(noActiveBuiltin.primary, [], [{id: 'kimi', enabled: true}]);
+assert.equal(kimiOnlyPatch.ok, true);
+assert.deepEqual(JSON.parse(kimiOnlyPatch.payload), {schema_version: 1, keys: {}, vendors: {kimi: true}});
 
 const patch = model.buildSettingsPatch('openai', [
   {id: 'kimi', action: 'set', value: 'secret-value'},

@@ -1858,7 +1858,7 @@ function parseSettingsSnapshot(raw) {
         break
       }
     }
-    if (!primaryAvailable) primary = choices.length > 0 ? choices[0].id : ""
+    if (!primaryAvailable) primary = ""
     return { ok: true, error: "", primary: primary, primary_choices: choices, keys: keys, vendors: vendors }
   } catch (error) {
     return { ok: false, error: "The settings command returned invalid JSON.", primary: "", primary_choices: [], keys: [], vendors: [] }

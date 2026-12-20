@@ -681,7 +681,7 @@ fn handle_mouse(app: &mut App, m: &event::MouseEvent) -> Option<MouseAction> {
             if let Some(i) = picked
                 && let Some(vendor) = s.primary_choices.get(i).copied()
             {
-                s.primary = vendor;
+                s.select_primary(vendor);
             }
             s.picker = None;
             return None;
@@ -710,11 +710,14 @@ fn handle_mouse(app: &mut App, m: &event::MouseEvent) -> Option<MouseAction> {
             SettingsRow::OpenPicker => {
                 // The name cell opens the vendor picker anchored under the
                 // radio row, cursor on the current pick.
-                let cursor = s
-                    .primary_choices
-                    .iter()
-                    .position(|v| *v == s.primary)
-                    .unwrap_or(0);
+                let cursor = if s.primary_selected {
+                    s.primary_choices
+                        .iter()
+                        .position(|v| *v == s.primary)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 s.picker = Some(PrimaryPicker { cursor, scroll: 0 });
                 None
             }
@@ -817,6 +820,7 @@ mod tests {
             focus: SFocus::Vendor(index),
             primary_choices: VendorId::all().to_vec(),
             primary: VendorId::Anthropic,
+            primary_selected: true,
             keys: ai_usagebar::tui::settings::KEY_VENDORS
                 .iter()
                 .map(|_| KeyInput::default())

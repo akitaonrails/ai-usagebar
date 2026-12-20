@@ -14,6 +14,10 @@
 
 ### Fixed
 
+- Saving settings when no built-in provider is enabled no longer selects or
+  enables GitHub Copilot unless Copilot was explicitly chosen as primary
+  (#796).
+
 - **SuperGrok with Grok Build 2.x.** The 2.x CLI signs in through a unified
   session the billing endpoint does not accept, and stops renewing the xAI
   login it may have left behind, so the entry said the login had expired and

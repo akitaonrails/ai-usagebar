@@ -459,6 +459,10 @@ pub struct SettingsState {
     /// cannot actually be used by the widget or TUI.
     pub primary_choices: Vec<VendorId>,
     pub primary: VendorId,
+    /// Whether `primary` is an active enabled provider or an explicit choice
+    /// made in this session (`false` when zero built-in providers are enabled
+    /// and no choice has been picked yet, #796).
+    pub primary_selected: bool,
     /// One input per [`KEY_VENDORS`] entry, same order.
     pub keys: Vec<KeyInput>,
     /// One on/off switch per known vendor ([`VendorId::all()` order), so any
@@ -483,6 +487,11 @@ pub struct SettingsState {
 }
 
 impl SettingsState {
+    pub fn select_primary(&mut self, vendor: VendorId) {
+        self.primary = vendor;
+        self.primary_selected = true;
+    }
+
     pub fn from_config(cfg: &Config) -> Self {
         Self::from_config_with(cfg, |name| {
             std::env::var_os(name).is_some_and(|v| !v.is_empty())
@@ -522,7 +531,8 @@ impl SettingsState {
             .iter()
             .map(|kv| KeyInput::from_config(cfg.inline_api_key(kv.id)))
             .collect();
-        let mut primary_choices = cfg.enabled_vendors();
+        let enabled = cfg.enabled_vendors();
+        let mut primary_choices = enabled.clone();
         // Copilot credentials belong to GitHub CLI, so a login cannot write a
         // local key that would also opt it in. Offer it explicitly instead:
         // selecting it persists both the primary and `enabled = true`.
@@ -548,20 +558,22 @@ impl SettingsState {
         }
         // A configured but disabled primary is ineffective. Display the first
         // enabled vendor instead; when none are enabled retain the historical
-        // Anthropic fallback in memory without inventing a persisted primary.
-        // Copilot and the key vendors above are offered while disabled, but
-        // only as an explicit pick: shown as the current primary, an untouched
-        // save would write their `enabled = true` back.
-        let primary = cfg
+        // Anthropic fallback in memory without marking any primary selected,
+        // so an unrelated save never writes `[ui] primary` or opts into Copilot
+        // (#796). Copilot and the key vendors above are offered while disabled,
+        // but only as an explicit pick.
+        let active_primary = cfg
             .ui
             .primary
-            .filter(|vendor| primary_choices.contains(vendor) && cfg.is_enabled(*vendor))
-            .or_else(|| primary_choices.first().copied())
-            .unwrap_or_else(|| cfg.ui.primary.unwrap_or(VendorId::Anthropic));
+            .filter(|vendor| enabled.contains(vendor))
+            .or_else(|| enabled.first().copied());
+        let primary_selected = active_primary.is_some();
+        let primary = active_primary.unwrap_or(VendorId::Anthropic);
         Self {
             focus: Focus::Primary,
             primary_choices,
             primary,
+            primary_selected,
             keys,
             vendors: VendorId::all()
                 .iter()
@@ -755,8 +767,9 @@ fn handle_picker_key(state: &mut SettingsState, code: KeyCode) -> Action {
         KeyCode::Up => picker.cursor = (picker.cursor + count - 1) % count,
         KeyCode::Down => picker.cursor = (picker.cursor + 1) % count,
         KeyCode::Enter | KeyCode::Char(' ') => {
-            state.primary = state.primary_choices[picker.cursor];
+            let picked = state.primary_choices[picker.cursor];
             state.picker = None;
+            state.select_primary(picked);
         }
         KeyCode::Esc => state.picker = None,
         _ => {}
@@ -765,17 +778,26 @@ fn handle_picker_key(state: &mut SettingsState, code: KeyCode) -> Action {
 }
 
 fn handle_primary(state: &mut SettingsState, code: KeyCode) {
-    // Left/Right cycles the primary-vendor radio over enabled vendors only.
+    // Left/Right cycles the primary-vendor radio over available choices.
     let choices = &state.primary_choices;
-    let Some(idx) = choices.iter().position(|v| *v == state.primary) else {
+    if choices.is_empty() {
         return;
-    };
+    }
     let step = match code {
         KeyCode::Left => -1,
         KeyCode::Right | KeyCode::Char(' ') => 1,
         _ => return,
     };
-    state.primary = choices[((idx as i32 + step).rem_euclid(choices.len() as i32)) as usize];
+    let next = if state.primary_selected
+        && let Some(idx) = choices.iter().position(|v| *v == state.primary)
+    {
+        choices[((idx as i32 + step).rem_euclid(choices.len() as i32)) as usize]
+    } else if step > 0 {
+        choices[0]
+    } else {
+        choices[choices.len() - 1]
+    };
+    state.select_primary(next);
 }
 
 fn handle_input(input: &mut KeyInput, code: KeyCode) {
@@ -876,7 +898,7 @@ pub fn save_to_path(state: &SettingsState, path: &Path) -> Result<()> {
         // otherwise a user could pick a vendor in the overlay and the fetch
         // would still fail because `enabled = false`. Every other choice remains
         // enabled-only, so no failed provider is persisted as primary.
-        if state.primary_choices.contains(&state.primary) {
+        if state.primary_selected && state.primary_choices.contains(&state.primary) {
             set_string(doc, "ui", "primary", state.primary.slug())?;
             if state.primary == VendorId::Copilot
                 || KEY_VENDORS.iter().any(|kv| kv.id == state.primary)
@@ -1483,7 +1505,7 @@ fn snapshot_from_config_with(
     cfg: &Config,
     environment_configured: impl Fn(&str) -> bool,
 ) -> SettingsSnapshot {
-    let state = SettingsState::from_config(cfg);
+    let state = SettingsState::from_config_with(cfg, &environment_configured);
     let primary_choices = state
         .primary_choices
         .iter()
@@ -1520,7 +1542,11 @@ fn snapshot_from_config_with(
         .collect();
     SettingsSnapshot {
         schema_version: SETTINGS_SCHEMA_VERSION,
-        primary: state.primary.slug().to_string(),
+        primary: if state.primary_selected {
+            state.primary.slug().to_string()
+        } else {
+            String::new()
+        },
         primary_choices,
         keys,
         vendors,
@@ -1550,6 +1576,16 @@ fn vendor_from_slug(slug: &str) -> Option<VendorId> {
 }
 
 fn state_from_apply_request(cfg: &Config, raw: &str) -> Result<SettingsState> {
+    state_from_apply_request_with(cfg, raw, |name| {
+        std::env::var_os(name).is_some_and(|v| !v.is_empty())
+    })
+}
+
+fn state_from_apply_request_with(
+    cfg: &Config,
+    raw: &str,
+    env_set: impl Fn(&str) -> bool,
+) -> Result<SettingsState> {
     let request: ApplyRequest = serde_json::from_str(raw)?;
     if request.schema_version != SETTINGS_SCHEMA_VERSION {
         return Err(AppError::Other(format!(
@@ -1558,7 +1594,7 @@ fn state_from_apply_request(cfg: &Config, raw: &str) -> Result<SettingsState> {
         )));
     }
 
-    let mut state = SettingsState::from_config(cfg);
+    let mut state = SettingsState::from_config_with(cfg, env_set);
     if let Some(primary) = request.primary {
         let id = vendor_from_slug(&primary)
             .ok_or_else(|| AppError::Other(format!("unknown primary vendor {primary:?}")))?;
@@ -1567,7 +1603,7 @@ fn state_from_apply_request(cfg: &Config, raw: &str) -> Result<SettingsState> {
                 "primary vendor {primary:?} is not enabled"
             )));
         }
-        state.primary = id;
+        state.select_primary(id);
     }
 
     for (id, mutation) in request.keys {
@@ -1606,7 +1642,17 @@ fn state_from_apply_request(cfg: &Config, raw: &str) -> Result<SettingsState> {
 
 #[cfg(test)]
 fn apply_settings_json_to_path(cfg: &Config, raw: &str, path: &Path) -> Result<()> {
-    let state = state_from_apply_request(cfg, raw)?;
+    apply_settings_json_to_path_with(cfg, raw, path, |_| false)
+}
+
+#[cfg(test)]
+fn apply_settings_json_to_path_with(
+    cfg: &Config,
+    raw: &str,
+    path: &Path,
+    env_set: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let state = state_from_apply_request_with(cfg, raw, env_set)?;
     save_to_path(&state, path)
 }
 
@@ -2125,7 +2171,7 @@ fn render_primary_picker(
     {
         let y = inner.y + u16::try_from(index - picker.scroll as usize).unwrap_or(u16::MAX);
         let cursor = picker.cursor == index;
-        let current = *vendor == state.primary;
+        let current = state.primary_selected && *vendor == state.primary;
         let style = if cursor {
             theme.accent.add_modifier(Modifier::BOLD)
         } else if current {
@@ -2157,17 +2203,27 @@ fn section_header(title: &str, sub: &str, theme: &BubbleTheme) -> Line<'static> 
 /// Display width the primary radio pads its name to: the widest choice, so
 /// the ◀/▶ arrows sit at fixed columns however long the current pick is.
 fn primary_name_pad(state: &SettingsState) -> u16 {
+    let min_pad = if state.primary_selected {
+        1
+    } else {
+        "(none)".len() as u16
+    };
     state
         .primary_choices
         .iter()
         .map(|v| crate::display::text_width(v.display_name()) as u16)
         .max()
         .unwrap_or(1)
+        .max(min_pad)
 }
 
 fn primary_line(state: &SettingsState, theme: &BubbleTheme) -> Line<'static> {
     let focused = state.focus == Focus::Primary;
-    let name = state.primary.display_name().to_string();
+    let name = if state.primary_selected {
+        state.primary.display_name().to_string()
+    } else {
+        "(none)".to_string()
+    };
     if focused {
         let pad = primary_name_pad(state) as usize;
         Line::from(vec![
@@ -2464,6 +2520,7 @@ mod tests {
             focus: Focus::Primary,
             primary_choices: VendorId::all().to_vec(),
             primary,
+            primary_selected: true,
             keys: KEY_VENDORS.iter().map(|_| KeyInput::default()).collect(),
             vendors: VendorId::all()
                 .iter()
@@ -4081,6 +4138,66 @@ enabled = true
         let reloaded = Config::load_from(&path).unwrap();
         assert!(reloaded.is_enabled(VendorId::Grok));
         assert!(!reloaded.is_enabled(VendorId::Zai));
+    }
+
+    #[test]
+    fn no_active_builtin_provider_leaves_primary_unset_and_copilot_disabled() {
+        let (_dir, path) = temp_config(Some(
+            "[anthropic]\nenabled = false\n[openai]\nenabled = false\n\
+             [zai]\nenabled = false\n[openrouter]\nenabled = false\n\
+             [copilot]\nenabled = false\n",
+        ));
+        let cfg = Config::load_from(&path).unwrap();
+
+        // `settings show` reports an empty primary while still offering Copilot
+        // for explicit opt-in.
+        let snapshot_raw = settings_snapshot_json_with(&cfg, |_| false).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot_raw).unwrap();
+        assert_eq!(snapshot["primary"], "");
+        assert!(
+            snapshot["primary_choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == "copilot")
+        );
+
+        // An unrelated `settings apply` enabling Kimi must not enable Copilot
+        // or invent `[ui] primary`.
+        let patch = serde_json::json!({
+            "schema_version": 1,
+            "vendors": {"kimi": true}
+        });
+        apply_settings_json_to_path(&cfg, &patch.to_string(), &path).unwrap();
+        let saved_raw = std::fs::read_to_string(&path).unwrap();
+        let saved = Config::load_from(&path).unwrap();
+        assert!(saved.is_enabled(VendorId::Kimi));
+        assert!(!saved.is_enabled(VendorId::Copilot));
+        assert_eq!(saved.ui.primary, None, "{saved_raw}");
+
+        // Explicit selection of Copilot when zero built-in providers are
+        // enabled still opts into Copilot and persists `[ui] primary`.
+        let (_dir2, path2) = temp_config(Some(
+            "[anthropic]\nenabled = false\n[openai]\nenabled = false\n\
+             [zai]\nenabled = false\n[openrouter]\nenabled = false\n",
+        ));
+        let cfg2 = Config::load_from(&path2).unwrap();
+        let mut tui_state = SettingsState::from_config_with(&cfg2, |_| false);
+        assert!(!tui_state.primary_selected);
+        tui_state.notify_enabled = !tui_state.notify_enabled;
+        tui_state.notify_enabled_dirty = true;
+        save_to_path(&tui_state, &path2).unwrap();
+        let untouched = Config::load_from(&path2).unwrap();
+        assert!(!untouched.is_enabled(VendorId::Copilot));
+        assert_eq!(untouched.ui.primary, None);
+
+        handle_key(&mut tui_state, KeyCode::Right, KeyModifiers::NONE);
+        assert!(tui_state.primary_selected);
+        assert_eq!(tui_state.primary, VendorId::Copilot);
+        save_to_path(&tui_state, &path2).unwrap();
+        let opted_in = Config::load_from(&path2).unwrap();
+        assert!(opted_in.is_enabled(VendorId::Copilot));
+        assert_eq!(opted_in.ui.primary, Some(VendorId::Copilot));
     }
 
     #[test]

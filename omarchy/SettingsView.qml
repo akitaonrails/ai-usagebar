@@ -72,7 +72,7 @@ Column {
   property bool saving: false
   readonly property bool canSave: !loading && !saving
     && (selectedPrimary !== "" || snapshot.primary_choices.length === 0
-        || vendorPendingCount > 0)
+        || vendorPendingCount > 0 || keyPendingCount > 0)
 
   signal saved()
   signal fallbackRequested()

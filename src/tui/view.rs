@@ -742,6 +742,7 @@ mod tests {
             focus: crate::tui::settings::Focus::Primary,
             primary_choices: vec![VendorId::Anthropic],
             primary: VendorId::Anthropic,
+            primary_selected: true,
             keys: crate::tui::settings::KEY_VENDORS
                 .iter()
                 .map(|_| KeyInput::default())
