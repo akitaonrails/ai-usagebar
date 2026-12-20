@@ -297,13 +297,16 @@ enabled = true             # disabled by default; enable once you've run `grok l
 
 [grokbot]
 enabled = false            # disabled by default; enable after signing in to the app
-# Grok Bot desktop app's weekly included-usage pool (Linux and macOS).
-# Distinct from `[grok]` (Management API prepaid dollars) and `[supergrok]`
-# (Grok Build subscription). No API key: the credential is the app's own
-# session in sand-secrets.json, read-only. Default:
-# ~/.config/Grok Bot/sand-secrets.json (Linux) or
-# ~/Library/Application Support/Grok Bot/sand-secrets.json (macOS).
-# Refreshed tokens persist only in ai-usagebar's cache, never back to the app's file.
+# Grok Bot desktop app's weekly included usage. The Management API balance
+# and Grok Build subscription have separate providers, `[grok]` and `[supergrok]`.
+# The desktop app supplies the sign-in. No API key is needed.
+# ai-usagebar reads the session from the platform's default path
+# ~/.config/Grok Bot/sand-secrets.json (Linux)
+# ~/Library/Application Support/Grok Bot/sand-secrets.json (macOS)
+# %APPDATA%\Grok Bot\sand-secrets.json (Windows)
+# On Windows, the app's Local State file must be beside sand-secrets.json,
+# even with a secrets_path override. Both files stay read-only.
+# Refreshed tokens persist only in ai-usagebar's cache.
 # secrets_path = "~/Library/Application Support/Grok Bot/sand-secrets.json"
 
 [antigravity]

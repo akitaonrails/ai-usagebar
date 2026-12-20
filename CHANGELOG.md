@@ -2,6 +2,9 @@
 
 ### Fixed
 
+- The Grok Bot setup instructions now cover Windows, supported since
+  v1.25.0 (#234), including where the desktop app's session is read.
+
 - Quota alerts re-arm when a new window starts just below the threshold,
   even if the reading that crosses it omits the reset time.
 
