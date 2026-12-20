@@ -2487,7 +2487,7 @@ impl Default for SuperGrokConfig {
 /// Connect-RPC dashboard call. Distinct from `[grok]` (Management API prepaid
 /// dollars) and `[supergrok]` (Grok Build subscription). No API key: the
 /// credential is the app's own session in `sand-secrets.json` (read-only).
-/// Linux and macOS; Windows fails closed at fetch time.
+/// Supported on Linux, macOS and Windows.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GrokbotConfig {
@@ -2496,8 +2496,9 @@ pub struct GrokbotConfig {
     pub enabled: bool,
     /// Override for the app's credential file (default
     /// `~/.config/Grok Bot/sand-secrets.json` on Linux,
-    /// `~/Library/Application Support/Grok Bot/sand-secrets.json` on macOS),
-    /// mirroring `[cursor] db_path` and `[kimi] credentials_path`.
+    /// `~/Library/Application Support/Grok Bot/sand-secrets.json` on macOS,
+    /// `%APPDATA%\Grok Bot\sand-secrets.json` on Windows). On Windows,
+    /// `Local State` must be in the same directory.
     pub secrets_path: Option<PathBuf>,
 }
 

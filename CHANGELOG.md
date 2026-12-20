@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- The Grok Bot setup instructions now cover Windows, supported since
+  v1.25.0 (#234), including where the desktop app's session is read.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added
