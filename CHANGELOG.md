@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- SuperGrok now waits five minutes when the billing endpoint returns HTTP
+  429. An immediate retry through the Grok CLI could hide the rate limit
+  and let the next refresh request billing again.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added
