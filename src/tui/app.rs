@@ -1081,6 +1081,15 @@ async fn build_outcome(
             .await
             .map(Into::into)
         }
+        VendorId::Bf16 => {
+            let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
+            fetch_api_keyed(
+                crate::bf16::fetch_snapshot(client, &api_key, &cache, ttl),
+                &api_key,
+            )
+            .await
+            .map(Into::into)
+        }
         VendorId::OpenKodo => {
             let (api_key, cache) = api_key_and_cache(config, vendor, tab.account.as_deref())?;
             fetch_api_keyed(

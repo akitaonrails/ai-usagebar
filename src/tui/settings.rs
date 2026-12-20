@@ -162,6 +162,14 @@ pub const KEY_VENDORS: &[KeyVendor] = &[
         note: "inference key; admin access not needed",
     },
     KeyVendor {
+        id: VendorId::Bf16,
+        label: "BF16",
+        section: VendorId::Bf16.config_section(),
+        config_key: "api_key",
+        secret_label: "API key",
+        note: "",
+    },
+    KeyVendor {
         id: VendorId::OpenKodo,
         label: "OpenKodo",
         section: VendorId::OpenKodo.config_section(),

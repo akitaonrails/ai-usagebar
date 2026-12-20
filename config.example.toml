@@ -16,7 +16,7 @@
 # missing, locked or denied, the error names the Keychain item.
 # Served sections: anthropic_api, zai, openrouter, deepseek, deepinfra, kilo,
 # novita, moonshot, grok, minimax, orcarouter, lyceum, synthetic, deeprelay,
-# explabs, martllm, fireworks, mistral, venice, openkodo. Other sections are invalid here.
+# explabs, martllm, fireworks, mistral, venice, bf16, openkodo. Other sections are invalid here.
 # macOS only. On other platforms an entry is validated but never read, and
 # it does not mark the vendor as configured.
 [keychain]
@@ -836,6 +836,12 @@ api_key_env = "MARTLLM_API_KEY"
 # USD, DIEM, and bundled credits from the inference-key rate-limits endpoint.
 enabled = false
 api_key_env = "VENICE_API_KEY"
+# api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[bf16]
+# Prepaid USD balance, tier, and live concurrency from https://api.bf16.ai/v1/me.
+enabled = false
+api_key_env = "BF16_API_KEY"
 # api_key = "..."             # inline fallback; chmod 600 the file if used
 
 [openkodo]

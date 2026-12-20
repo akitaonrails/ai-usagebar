@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- **BF16 (`bf16`) provider.** Opt-in API-key provider reading available and
+  reserved USD balance, active tier, and live request concurrency from
+  `GET https://api.bf16.ai/v1/me` via `BF16_API_KEY`, `[bf16] api_key`, or
+  macOS Keychain (`[keychain] bf16`).
+
 ### Fixed
 
 - **SuperGrok with Grok Build 2.x.** The 2.x CLI signs in through a unified

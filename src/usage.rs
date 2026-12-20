@@ -520,6 +520,7 @@ pub enum VendorSnapshot {
     ExperientialLabs(crate::explabs::Snapshot),
     MartLlm(MartLlmSnapshot),
     Venice(VeniceSnapshot),
+    Bf16(Bf16Snapshot),
     OpenKodo(OpenKodoSnapshot),
     Fireworks(FireworksSnapshot),
     Devin(DevinSnapshot),
@@ -801,6 +802,31 @@ pub struct VeniceSnapshot {
 }
 
 impl Eq for VeniceSnapshot {}
+
+/// Live in-flight concurrency usage reported by BF16.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bf16Concurrency {
+    pub in_use: u64,
+    pub limit: u64,
+}
+
+/// BF16 prepaid USD balance, optional account tier, and optional concurrency.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Bf16Snapshot {
+    pub available_usd: f64,
+    #[serde(default)]
+    pub reserved_usd: Option<f64>,
+    #[serde(default)]
+    pub tier_id: Option<String>,
+    #[serde(default)]
+    pub tier_name: Option<String>,
+    #[serde(default)]
+    pub requests_per_minute: Option<u64>,
+    #[serde(default)]
+    pub concurrency: Option<Bf16Concurrency>,
+}
+
+impl Eq for Bf16Snapshot {}
 
 /// OpenKodo's plan shares. A window the API does not report is `None`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
