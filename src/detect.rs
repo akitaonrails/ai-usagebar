@@ -895,6 +895,71 @@ mod tests {
     }
 
     #[test]
+    fn supergrok_detects_unified_session_when_grok_binary_exists() {
+        let dir = TempDir::new().unwrap();
+        let auth = dir.path().join("auth.json");
+        let config_file = dir.path().join("config.toml");
+        let grok = dir.path().join("grok");
+        let missing = dir.path().join("missing-grok");
+        let directory = dir.path().join("grok-dir");
+        std::fs::write(&grok, "").unwrap();
+        std::fs::create_dir(&directory).unwrap();
+
+        let mut config = Config::default();
+        config.supergrok.auth_path = Some(auth.clone());
+        config.supergrok.config_path = Some(config_file);
+        config.supergrok.grok_binary = missing;
+
+        let unified = r#"{"cursor::session":{"key":"unified-token"}}"#;
+        std::fs::write(&auth, unified).unwrap();
+        assert!(!has_local_credentials(VendorId::Supergrok, &config));
+
+        config.supergrok.grok_binary = directory;
+        assert!(!has_local_credentials(VendorId::Supergrok, &config));
+
+        config.supergrok.grok_binary = grok;
+        assert!(has_local_credentials(VendorId::Supergrok, &config));
+
+        let expired_plus_unified = concat!(
+            r#"{"https://auth.x.ai::client":{"auth_mode":"oidc","key":"old","#,
+            r#""expires_at":"2020-01-01T00:00:00Z"},"#,
+            r#""cursor::session":{"key":"unified-token"}}"#,
+        );
+        std::fs::write(&auth, expired_plus_unified).unwrap();
+        assert!(has_local_credentials(VendorId::Supergrok, &config));
+
+        let expired_only = concat!(
+            r#"{"https://auth.x.ai::client":{"auth_mode":"oidc","key":"old","#,
+            r#""expires_at":"2020-01-01T00:00:00Z"}}"#,
+        );
+        std::fs::write(&auth, expired_only).unwrap();
+        assert!(!has_local_credentials(VendorId::Supergrok, &config));
+    }
+
+    #[test]
+    fn supergrok_present_at_uses_resolver_only_for_unified_sessions() {
+        let dir = TempDir::new().unwrap();
+        let auth = dir.path().join("auth.json");
+        let default_bin = dir.path().join("default-grok");
+        let resolved_bin = dir.path().join("local-bin-grok");
+        std::fs::write(&resolved_bin, "").unwrap();
+        let unused = |_: &Path| -> PathBuf { panic!("resolver must not run") };
+
+        let legacy = r#"{"https://accounts.x.ai/sign-in":{"key":"legacy-token"}}"#;
+        std::fs::write(&auth, legacy).unwrap();
+        assert!(supergrok_present_at(&auth, &default_bin, unused));
+
+        let blank_unified = r#"{"cursor::session":{"key":"   "}}"#;
+        std::fs::write(&auth, blank_unified).unwrap();
+        assert!(!supergrok_present_at(&auth, &default_bin, unused));
+
+        let unified = r#"{"cursor::session":{"key":"unified-token"}}"#;
+        std::fs::write(&auth, unified).unwrap();
+        assert!(supergrok_present_at(&auth, &default_bin, |_| resolved_bin.clone()));
+        assert!(!supergrok_present_at(&auth, &default_bin, |path| path.to_path_buf()));
+    }
+
+    #[test]
     fn devin_local_credential_probe_checks_only_the_configured_file() {
         let dir = TempDir::new().unwrap();
         let credential_path = dir.path().join("credentials.toml");
