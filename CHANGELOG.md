@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- Experiential Labs' missing-key error now points to `[explabs]` in
+  `config.toml` instead of the nonexistent `[experiential labs]` section.
+  Other providers resolved through the shared default-account path also take
+  their section name directly from their config table (#793).
+
 ## [1.61.0] — 2026-12-19
 
 ### Added

@@ -3721,21 +3721,28 @@ impl Config {
         label: Option<&str>,
         keychain: Option<&KeychainLookup>,
     ) -> Result<String> {
-        // The missing-key error predates `display_name()`; Z.AI's always said
-        // "Zai", and its section is derived from this spelling.
+        // The missing-key error predates `display_name()`; keep the historic
+        // labels for Z.AI and Anthropic API while taking the TOML section
+        // directly from `config_section()`.
         let name = match id {
             VendorId::Zai => "Zai",
-            // Its section is derived from this spelling (`[anthropic_api]`).
             VendorId::AnthropicApi => "Anthropic_API",
             other => other.display_name(),
         };
+        let slug = id.config_section();
         let Some(label) = label else {
-            return resolve_api_key(name, self.api_key_env_for(id), self.inline_api_key(id))
+            return resolve_api_key_in_section(
+                name,
+                &format!("[{slug}]"),
+                self.api_key_env_for(id),
+                self.inline_api_key(id),
+            )
+            .or_else(|error| {
                 // Env and inline both missed: the `[keychain]` table's entry
                 // for this vendor's default account is the last source.
-                .or_else(|error| self.keychain_api_key(id.config_section(), keychain, error));
+                self.keychain_api_key(slug, keychain, error)
+            });
         };
-        let slug = id.config_section();
         let account = api_key_account(slug, self.api_key_accounts(id).unwrap_or(&[]), label)?;
         // Names the account and its array section; never a configured value.
         resolve_api_key_in_section(
@@ -6306,6 +6313,32 @@ api_key = "sk-ant-admin01-side"
                 .unwrap_err()
                 .to_string()
         );
+    }
+
+    #[test]
+    fn missing_key_errors_name_each_vendors_config_section() {
+        let mut config = Config::default();
+        config.explabs.api_key_env.clear();
+        config.ollama.api_key_env.clear();
+        config.anthropic_api.api_key_env.clear();
+        for (vendor, section) in [
+            (VendorId::ExperientialLabs, "[explabs]"),
+            (VendorId::Ollama, "[ollama]"),
+            (VendorId::AnthropicApi, "[anthropic_api]"),
+        ] {
+            let err = config
+                .resolve_account_api_key_for_with(vendor, None, None)
+                .unwrap_err()
+                .to_string();
+            let expected = format!("under {section} in ");
+            assert!(err.contains(&expected), "{vendor:?}: {err}");
+        }
+        let err = config
+            .resolve_account_api_key_for_with(VendorId::AnthropicApi, None, None)
+            .unwrap_err()
+            .to_string();
+        let prefix = "credentials error: Anthropic_API: ";
+        assert!(err.starts_with(prefix), "{err}");
     }
 
     #[test]
