@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- `account add` now rejects a Claude account name already used as
+  `[anthropic] default_label` before creating its directory or saving a
+  configuration that could no longer be loaded.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added
