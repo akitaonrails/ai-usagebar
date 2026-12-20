@@ -47,13 +47,11 @@ async fn fetch_billing_any(
     grok_binary: &Path,
     scope_paths: &ScopePaths,
 ) -> Result<types::BillingResponse> {
-    let mut response = match direct::fetch_billing(&scope_paths.auth).await {
-        Ok(response) => Ok(response),
-        Err(direct_error) => match acp::fetch_billing(grok_binary).await {
-            Ok(response) => Ok(response),
-            Err(_) => Err(direct_error),
-        },
-    }?;
+    let mut response = billing_or_acp(
+        direct::fetch_billing(&scope_paths.auth).await,
+        acp::fetch_billing(grok_binary),
+    )
+    .await?;
     response.reset_credits = resets::fetch(&scope_paths.auth).await.unwrap_or_default();
     if response.subscription_tier_display.is_none()
         && let Ok(Some(display)) = direct::fetch_plan_display(&scope_paths.auth).await
@@ -61,6 +59,22 @@ async fn fetch_billing_any(
         response.subscription_tier_display = Some(display);
     }
     Ok(response)
+}
+
+async fn billing_or_acp(
+    direct: Result<types::BillingResponse>,
+    acp: impl Future<Output = Result<types::BillingResponse>>,
+) -> Result<types::BillingResponse> {
+    match direct {
+        Ok(response) => Ok(response),
+        // ACP would ask for billing again and could hide the rate limit
+        // from the cache's backoff handling.
+        Err(error @ AppError::Http { status: 429, .. }) => Err(error),
+        Err(direct_error) => match acp.await {
+            Ok(response) => Ok(response),
+            Err(_) => Err(direct_error),
+        },
+    }
 }
 
 async fn fetch_snapshot_with<S, F, Fut>(
@@ -700,6 +714,44 @@ mod tests {
         )
         .await;
         assert!(outcome.is_err());
+    }
+
+    #[tokio::test]
+    async fn direct_billing_429_skips_acp_and_arms_backoff() {
+        let (_td, cache) = fixture();
+        let acp_called = AtomicBool::new(false);
+        let limited = AppError::Http {
+            status: 429,
+            body: "billing limited".into(),
+        };
+        let result = fetch_snapshot_with(
+            &cache,
+            Duration::ZERO,
+            now(),
+            || Some("scope-a".into()),
+            || {
+                billing_or_acp(Err(limited), async {
+                    acp_called.store(true, Ordering::SeqCst);
+                    Ok(weekly_response(42.0))
+                })
+            },
+        )
+        .await;
+        assert!(!acp_called.load(Ordering::SeqCst));
+        assert!(matches!(result, Err(AppError::Http { status: 429, .. })));
+        assert!(cache.backoff_remaining().is_some());
+    }
+
+    #[tokio::test]
+    async fn direct_billing_401_still_tries_acp() {
+        let rejected = AppError::Http {
+            status: 401,
+            body: "unauthorized".into(),
+        };
+        let response = billing_or_acp(Err(rejected), async { Ok(weekly_response(42.0)) })
+            .await
+            .unwrap();
+        assert_eq!(response.config.unwrap().credit_usage_percent, Some(42.0));
     }
 
     #[tokio::test]

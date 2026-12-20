@@ -30,10 +30,9 @@ requests use either a current `https://auth.x.ai` login or the older
 `https://accounts.x.ai/sign-in` record; other sign-ins in the file are not
 billing credentials. Token refresh stays with the Grok CLI. If no current
 first-party login is available, ai-usagebar skips the direct request and
-tries the CLI's
-`x.ai/billing` ACP extension (`grok agent stdio`) as it does on a direct
-request failure. If neither returns a reading, run `grok login` and refresh
-the widget.
+tries the CLI's `x.ai/billing` ACP extension (`grok agent stdio`). It also
+tries ACP when the direct request fails, except on HTTP 429. For a sign-in
+error, run `grok login` and refresh the widget.
 
 ### What the bar shows
 
@@ -51,10 +50,10 @@ Banked reset credits, when shown, come from a separate `grok.com` call. That
 call is not part of `/usage` and is not a documented API. If it fails, the
 usage percentage above is unchanged.
 
-An HTTP 429 from the billing fetch pauses refreshes for five minutes, even
-when no usable figure is cached. A cached billing period that ends during
-that wait is no longer shown; the entry displays the rate-limit countdown
-without making another billing request until the wait expires.
+An HTTP 429 from the billing endpoint skips the CLI fallback and pauses
+refreshes for five minutes, even when no usable figure is cached.
+If the cached billing period ends during that wait, the entry shows the
+rate-limit countdown until the next billing request is allowed.
 
 ### Setup
 

@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- SuperGrok now returns a direct billing HTTP 429 to the rate-limit cache
+  policy before trying the Grok Build CLI fallback, so the five-minute
+  cooldown is armed instead of triggering a second billing request.
+
 - HTTP 429 and auth error statuses are now preserved across providers even when
   an upstream error body exceeds the read limit or fails mid-read, keeping the
   five-minute rate-limit cooldown armed.
