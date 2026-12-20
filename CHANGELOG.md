@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+### Fixed
+
+- Codex now keeps fresh usage and the available reset count when the separate
+  request for credit expiration dates times out.
+
 ## [1.61.0] — 2026-12-19
 
 ### Added
