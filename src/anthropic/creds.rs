@@ -768,6 +768,31 @@ mod tests {
     }
 
     #[test]
+    fn write_back_preserves_unknown_fields_inside_the_oauth_object() {
+        let (_dir, path) = write_creds_closed(
+            r#"{"claudeAiOauth":{
+                "accessToken":"OLD","refreshToken":"OLD","expiresAt": 0,
+                "refreshTokenExpiresAt": 1790000000000,
+                "scopes":["user:inference"]
+            }}"#,
+        );
+        let mut oauth = read_from(&path).unwrap().claude_ai_oauth;
+        oauth.access_token = "NEW".into();
+        oauth.refresh_token = "NEW_RT".into();
+        oauth.expires_at_ms = 1234;
+        write_back(&path, &oauth).unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let stored = &v["claudeAiOauth"];
+        assert_eq!(stored["refreshTokenExpiresAt"], 1_790_000_000_000_i64);
+        assert_eq!(stored["scopes"][0], "user:inference");
+        assert_eq!(stored["accessToken"], "NEW");
+        assert_eq!(stored["refreshToken"], "NEW_RT");
+        assert_eq!(stored["expiresAt"], 1234);
+    }
+
+    #[test]
     fn merge_oauth_handles_empty_and_non_object_input() {
         let new_oauth = OauthCreds {
             access_token: "A".into(),
