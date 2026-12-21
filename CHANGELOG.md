@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- The Linux Mint tray no longer gives up on `usage --json` after 15 seconds,
+  which failed the refresh with several providers or one slow one. It now waits
+  60 seconds, like the GNOME extension (#812).
+
 ## [1.62.0] — 2026-12-20
 
 ### Added
