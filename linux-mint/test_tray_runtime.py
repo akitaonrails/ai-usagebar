@@ -145,6 +145,22 @@ class TrayRuntimeTest(unittest.TestCase):
         app.status_icon.set_tooltip_text.assert_called_once_with("Claude: 41%")
         app.indicator.set_label.assert_called_once_with("41%", "100%")
 
+    def test_a_report_slower_than_one_provider_request_is_still_shown(self):
+        report = {"entries": []}
+
+        def slow_run(argv, *, timeout, **_):
+            # The providers are asked one after another: four that each take the
+            # whole 10s request timeout need 40s before anything is printed.
+            if timeout < 40:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(report), "")
+
+        app = MagicMock()
+        with patch.object(tray.subprocess, "run", side_effect=slow_run), \
+             patch.object(tray.GLib, "idle_add") as idle_add:
+            tray.AIUsageTrayApp._fetch_data(app)
+        idle_add.assert_called_once_with(app._on_data_received, report)
+
 
 if __name__ == "__main__":
     unittest.main()
