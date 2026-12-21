@@ -599,6 +599,27 @@ mod tests {
     }
 
     #[test]
+    fn supergrok_uses_the_resolved_grok_binary_when_the_default_is_absent() {
+        let mut cfg = Config::default();
+        let default_bin = PathBuf::from("/home/u/.grok/bin/grok");
+        let unified_bin = PathBuf::from("/home/u/.local/bin/grok");
+        cfg.supergrok.grok_binary = default_bin.clone();
+        let env_none = |_: &str| false;
+        let cmd_none = |_: &[PathBuf]| false;
+        let exists = |path: &Path| path == unified_bin;
+        let probes = probes(&env_none, &exists, &cmd_none);
+
+        let unresolved = statuses_with(&cfg, &probes);
+        assert!(!row(&unresolved, "supergrok").configured);
+
+        let resolved = statuses_with_grok_binary(&cfg, &probes, &unified_bin);
+        assert!(row(&resolved, "supergrok").configured);
+
+        let missing = statuses_with_grok_binary(&cfg, &probes, &default_bin);
+        assert!(!row(&missing, "supergrok").configured);
+    }
+
+    #[test]
     fn an_anthropic_named_account_counts_as_configured() {
         let mut cfg = Config::default();
         let custom = PathBuf::from("/accounts/work/.credentials.json");
