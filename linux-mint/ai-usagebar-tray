@@ -46,6 +46,9 @@ except (ValueError, ImportError):
 AI_USAGEBAR_BIN = installed_binary("ai-usagebar", override=os.environ.get("AI_USAGEBAR_BIN"))
 AI_USAGEBAR_TUI_BIN = installed_binary("ai-usagebar-tui", override=os.environ.get("AI_USAGEBAR_TUI_BIN"))
 ICON_NAME = "ai-usagebar"
+# `usage --json` asks the providers one after another and prints only at the
+# end, so the deadline has to cover all of them. Same as the GNOME extension.
+REFRESH_TIMEOUT_SECS = 60
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.cache")
 LOCK_PATH = os.path.join(RUNTIME_DIR, "ai-usagebar-tray.lock")
 SOCKET_PATH = os.path.join(RUNTIME_DIR, "ai-usagebar-tray.sock")
@@ -673,7 +676,8 @@ class AIUsageTrayApp:
 
     def _fetch_data(self):
         try:
-            res = subprocess.run([AI_USAGEBAR_BIN, "usage", "--json"], capture_output=True, text=True, timeout=15)
+            res = subprocess.run([AI_USAGEBAR_BIN, "usage", "--json"], capture_output=True, text=True,
+                                 timeout=REFRESH_TIMEOUT_SECS)
             if res.returncode == 0 and res.stdout.strip():
                 data = json.loads(res.stdout)
                 GLib.idle_add(self._on_data_received, data)
