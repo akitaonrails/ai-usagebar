@@ -328,8 +328,9 @@ fn parse(raw: &str, source: &str) -> Result<CredentialsFile> {
 }
 
 /// Merge a refreshed `claudeAiOauth` into an existing credentials document
-/// (or a fresh `{}`), preserving any unknown top-level fields the Claude CLI
-/// keeps there (e.g. `mcpOAuth`). Pure so the merge is unit-testable without
+/// (or a fresh `{}`), preserving any unknown fields the Claude CLI keeps at
+/// the top level (e.g. `mcpOAuth`) or inside `claudeAiOauth` (e.g.
+/// `refreshTokenExpiresAt`). Pure so the merge is unit-testable without
 /// touching disk or the Keychain.
 fn merge_oauth(existing: Option<&str>, new_oauth: &OauthCreds) -> Result<serde_json::Value> {
     let mut doc: serde_json::Value = existing
@@ -338,10 +339,18 @@ fn merge_oauth(existing: Option<&str>, new_oauth: &OauthCreds) -> Result<serde_j
     if !doc.is_object() {
         doc = serde_json::json!({});
     }
-    doc.as_object_mut().expect("just ensured object").insert(
-        "claudeAiOauth".into(),
-        serde_json::to_value(new_oauth).map_err(AppError::Json)?,
-    );
+    let slot = doc
+        .as_object_mut()
+        .expect("just ensured object")
+        .entry("claudeAiOauth")
+        .or_insert(serde_json::Value::Null);
+    let updated = serde_json::to_value(new_oauth).map_err(AppError::Json)?;
+    match (slot, updated) {
+        (serde_json::Value::Object(kept), serde_json::Value::Object(updated)) => {
+            kept.extend(updated);
+        }
+        (slot, updated) => *slot = updated,
+    }
     Ok(doc)
 }
 
