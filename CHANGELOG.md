@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- `ai-usagebar vendors --json` and the tray provider catalog now resolve the
+  Grok Build 2.x `~/.local/bin/grok` symlink fallback when checking whether
+  SuperGrok is configured.
+
 ## [1.62.0] — 2026-12-20
 
 ### Added
