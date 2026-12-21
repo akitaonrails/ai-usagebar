@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- An Anthropic token refresh no longer deletes the fields the CLI keeps inside
+  `claudeAiOauth` beyond the ones ai-usagebar reads, such as
+  `refreshTokenExpiresAt`, from the credentials file or the macOS Keychain item
+  (#810).
+
 ## [1.62.0] — 2026-12-20
 
 ### Added
