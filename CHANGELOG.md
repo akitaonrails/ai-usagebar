@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: the menu bar icon no longer goes missing after a login.** With
+  Launch at Login on, the tray's own updater started the new version outside
+  its launchd job. After a WindowServer crash that copy kept running without an
+  icon and kept the single-instance lock, so the tray launchd started at the
+  next login quit at once, until the old process was killed by hand. The
+  updater now has launchd restart the job.
+
 ## [1.62.0] — 2026-12-20
 
 ### Added
