@@ -2412,6 +2412,34 @@ mod account_switch_tests {
 }
 
 #[cfg(test)]
+mod relaunch_tests {
+    use super::*;
+
+    #[test]
+    fn a_job_launchd_restarts_starts_no_copy_of_its_own() {
+        let copy = relaunch(std::path::Path::new("/usr/bin/true"), || true);
+        assert!(copy.is_none(), "a second tray was started");
+    }
+
+    #[test]
+    fn a_tray_launchd_does_not_restart_starts_a_copy_that_waits_for_the_lock() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, seen) = (dir.path().join("tray"), dir.path().join("seen"));
+        let script = format!(
+            "#!/bin/sh\nprintf %s \"${RELAUNCH_ENV}\" > '{}'\n",
+            seen.display()
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut copy = relaunch(&exe, || false).expect("no copy was started");
+        assert!(copy.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "1");
+    }
+}
+
+#[cfg(test)]
 mod theme_tests {
     use super::*;
 

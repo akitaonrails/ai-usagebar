@@ -112,3 +112,35 @@ fn xml_escape(value: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_tray_from_the_login_job_goes_back_to_launchd() {
+        assert!(comes_from_job(Some(OsStr::new(LABEL))));
+        // Started from a terminal, or by opening the app in Finder.
+        for other in [
+            "0",
+            "application.com.akitaonrails.ai-usagebar-tray.1234.5678",
+        ] {
+            assert!(!comes_from_job(Some(OsStr::new(other))), "{other}");
+        }
+        assert!(!comes_from_job(None));
+    }
+
+    #[test]
+    fn the_restart_replaces_the_job_in_the_users_own_session() {
+        let command = restart_command(501);
+        assert_eq!(command.get_program(), "/bin/launchctl");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "kickstart",
+                "-k",
+                "gui/501/com.akitaonrails.ai-usagebar-tray"
+            ]
+        );
+    }
+}
