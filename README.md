@@ -33,10 +33,9 @@ codebase.
   Waybar setups.
 - Quota-threshold desktop notifications are on by default: a window crossing
   97% (configurable in `[notifications]` or macOS Preferences) raises one
-  system alert per crossing on Linux and macOS. At 100% the limit is critical,
-  and banked Codex/SuperGrok
-  reset credits warn 48h before expiring. Set `enabled = false` under
-  `[notifications]` to turn them off — see the
+  system alert per crossing on Linux, macOS and Windows. At 100% the limit is
+  critical, and banked Codex/SuperGrok reset credits warn 48h before expiring.
+  Set `enabled = false` under `[notifications]` to turn them off — see the
   [configuration reference](docs/configuration.md#notifications).
 - Network failures keep the previous data visible; HTTP errors appear in the
   tooltip.

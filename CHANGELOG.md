@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- **Quota notifications on Windows.** `[notifications]` was on by default there,
+  but nothing was ever shown. A window crossing the threshold, or a banked reset
+  credit about to expire, now raises a native toast from the tray, the TUI and
+  `usage`, with the same threshold and re-arming as Linux and macOS (#814).
+
 ## [1.62.0] — 2026-12-20
 
 ### Added
