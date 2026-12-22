@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Antigravity widget fallback to a single live `agy` status-line snapshot.**
+  When the local loopback RPC and `agy` quota fallback fail without an HTTP
+  `401`/`403` auth rejection (for example, when `agy` requires an unpublished
+  CSRF token and `[antigravity] oauth_fallback` is disabled), the widget path
+  (`ai-usagebar --vendor antigravity`) now falls back to a single active
+  status-line session from `antigravity::statusline::active_accounts()`,
+  marking it stale past `STALE_AFTER`. Ambiguous multi-account sessions and
+  auth rejections keep their existing behavior.
+
 ## [1.62.0] — 2026-12-20
 
 ### Added
