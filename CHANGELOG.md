@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- The Linux Mint tray no longer gives up on `usage --json` after 15 seconds,
+  which failed the refresh with several providers or one slow one. It now waits
+  60 seconds, like the GNOME extension (#812).
+
 - `ai-usagebar detect` and tray startup detection now recognize Grok Build 2.x
   unified-only sign-ins (`cursor::session`) when a trusted `grok` binary is
   present, including `~/.local/bin/grok` linked into `$GROK_HOME` or `~/.grok`.
