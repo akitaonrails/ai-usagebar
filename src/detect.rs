@@ -66,11 +66,7 @@ pub fn has_local_credentials(vendor: VendorId, config: &Config) -> bool {
         VendorId::Mistral => key_present(config, vendor),
         VendorId::Moonshot => key_present(config, vendor),
         VendorId::Grok => key_present(config, vendor),
-        VendorId::Supergrok => crate::supergrok::scope::ScopePaths::with_overrides(
-            config.supergrok.auth_path.as_deref(),
-            config.supergrok.config_path.as_deref(),
-        )
-        .is_ok_and(|paths| crate::supergrok::direct::read_billing_key(&paths.auth).is_ok()),
+        VendorId::Supergrok => supergrok_present(config),
         // File-exists only: decrypting would mean a `secret-tool` / Keychain
         // subprocess, and a probe that runs at every frontend start must not
         // spawn one.
@@ -286,6 +282,38 @@ fn cursor_present(config: &Config) -> bool {
         },
     };
     crate::cursor::db::resolve_access_token(&db_path, &agent_auth_path).is_ok()
+}
+
+/// SuperGrok uses either a first-party xAI billing key in `auth.json` or a
+/// Grok Build 2.x unified `cursor::session` paired with a resolved trusted
+/// `grok` binary (`grok usage --json`, #735). File checks only: no subprocess
+/// is spawned and `PATH` is never searched.
+fn supergrok_present(config: &Config) -> bool {
+    let Ok(paths) = crate::supergrok::scope::ScopePaths::with_overrides(
+        config.supergrok.auth_path.as_deref(),
+        config.supergrok.config_path.as_deref(),
+    ) else {
+        return false;
+    };
+    supergrok_present_at(
+        &paths.auth,
+        &config.supergrok.grok_binary,
+        crate::supergrok::resolve_grok_binary,
+    )
+}
+
+fn supergrok_present_at(
+    auth_path: &Path,
+    grok_binary: &Path,
+    resolve_binary: impl FnOnce(&Path) -> PathBuf,
+) -> bool {
+    if crate::supergrok::direct::read_billing_key(auth_path).is_ok() {
+        return true;
+    }
+    if !crate::supergrok::direct::has_unified_session(auth_path) {
+        return false;
+    }
+    resolve_binary(grok_binary).is_file()
 }
 
 /// Which vendors detection has already had its one look at. Persisted as
@@ -864,6 +892,71 @@ mod tests {
         assert!(copilot_hosts_present_at(&hosts));
 
         assert!(!copilot_hosts_present_at(dir.path()));
+    }
+
+    #[test]
+    fn supergrok_detects_unified_session_when_grok_binary_exists() {
+        let dir = TempDir::new().unwrap();
+        let auth = dir.path().join("auth.json");
+        let config_file = dir.path().join("config.toml");
+        let grok = dir.path().join("grok");
+        let missing = dir.path().join("missing-grok");
+        let directory = dir.path().join("grok-dir");
+        std::fs::write(&grok, "").unwrap();
+        std::fs::create_dir(&directory).unwrap();
+
+        let mut config = Config::default();
+        config.supergrok.auth_path = Some(auth.clone());
+        config.supergrok.config_path = Some(config_file);
+        config.supergrok.grok_binary = missing;
+
+        let unified = r#"{"cursor::session":{"key":"unified-token"}}"#;
+        std::fs::write(&auth, unified).unwrap();
+        assert!(!has_local_credentials(VendorId::Supergrok, &config));
+
+        config.supergrok.grok_binary = directory;
+        assert!(!has_local_credentials(VendorId::Supergrok, &config));
+
+        config.supergrok.grok_binary = grok;
+        assert!(has_local_credentials(VendorId::Supergrok, &config));
+
+        let expired_plus_unified = concat!(
+            r#"{"https://auth.x.ai::client":{"auth_mode":"oidc","key":"old","#,
+            r#""expires_at":"2020-01-01T00:00:00Z"},"#,
+            r#""cursor::session":{"key":"unified-token"}}"#,
+        );
+        std::fs::write(&auth, expired_plus_unified).unwrap();
+        assert!(has_local_credentials(VendorId::Supergrok, &config));
+
+        let expired_only = concat!(
+            r#"{"https://auth.x.ai::client":{"auth_mode":"oidc","key":"old","#,
+            r#""expires_at":"2020-01-01T00:00:00Z"}}"#,
+        );
+        std::fs::write(&auth, expired_only).unwrap();
+        assert!(!has_local_credentials(VendorId::Supergrok, &config));
+    }
+
+    #[test]
+    fn supergrok_present_at_uses_resolver_only_for_unified_sessions() {
+        let dir = TempDir::new().unwrap();
+        let auth = dir.path().join("auth.json");
+        let default_bin = dir.path().join("default-grok");
+        let resolved_bin = dir.path().join("local-bin-grok");
+        std::fs::write(&resolved_bin, "").unwrap();
+        let unused = |_: &Path| -> PathBuf { panic!("resolver must not run") };
+
+        let legacy = r#"{"https://accounts.x.ai/sign-in":{"key":"legacy-token"}}"#;
+        std::fs::write(&auth, legacy).unwrap();
+        assert!(supergrok_present_at(&auth, &default_bin, unused));
+
+        let blank_unified = r#"{"cursor::session":{"key":"   "}}"#;
+        std::fs::write(&auth, blank_unified).unwrap();
+        assert!(!supergrok_present_at(&auth, &default_bin, unused));
+
+        let unified = r#"{"cursor::session":{"key":"unified-token"}}"#;
+        std::fs::write(&auth, unified).unwrap();
+        assert!(supergrok_present_at(&auth, &default_bin, |_| resolved_bin.clone()));
+        assert!(!supergrok_present_at(&auth, &default_bin, |path| path.to_path_buf()));
     }
 
     #[test]

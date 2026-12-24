@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- `ai-usagebar detect` and tray startup detection now recognize Grok Build 2.x
+  unified-only sign-ins (`cursor::session`) when a trusted `grok` binary is
+  present, including `~/.local/bin/grok` linked into `$GROK_HOME` or `~/.grok`.
+
 ## [1.62.0] — 2026-12-20
 
 ### Added
