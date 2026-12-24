@@ -2,8 +2,11 @@
 //! loads `~/Library/LaunchAgents` at the next login. We do not `launchctl
 //! load` here — that would spawn a second copy of the already-running tray.
 
+use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 const LABEL: &str = "com.akitaonrails.ai-usagebar-tray";
 
@@ -17,6 +20,38 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     } else {
         remove_plist()
     }
+}
+
+/// Have launchd restart the LaunchAgent's job, which starts whatever binary is
+/// now on disk. launchd ends a running job first, so a tray that is that job
+/// does not come back from this call. `false` when this tray did not come from
+/// the job, or launchd refused (the job is no longer loaded).
+pub fn restart_job() -> bool {
+    comes_from_job(std::env::var_os("XPC_SERVICE_NAME").as_deref())
+        && restart_command(rustix::process::getuid().as_raw())
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
+/// launchd puts the job's label in `XPC_SERVICE_NAME`, and children inherit it.
+/// So a copy that an earlier update started outside launchd also answers yes,
+/// and its next update hands the tray back to the job.
+fn comes_from_job(service_name: Option<&OsStr>) -> bool {
+    service_name.is_some_and(|name| name == LABEL)
+}
+
+fn restart_command(uid: u32) -> Command {
+    let mut command = Command::new("/bin/launchctl");
+    command
+        .args(["kickstart", "-k"])
+        .arg(format!("gui/{uid}/{LABEL}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // When the job's process ends, launchd kills the rest of its process
+        // group; launchctl must outlive that to finish the request.
+        .process_group(0);
+    command
 }
 
 fn plist_path() -> Option<PathBuf> {
@@ -76,4 +111,36 @@ fn xml_escape(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_tray_from_the_login_job_goes_back_to_launchd() {
+        assert!(comes_from_job(Some(OsStr::new(LABEL))));
+        // Started from a terminal, or by opening the app in Finder.
+        for other in [
+            "0",
+            "application.com.akitaonrails.ai-usagebar-tray.1234.5678",
+        ] {
+            assert!(!comes_from_job(Some(OsStr::new(other))), "{other}");
+        }
+        assert!(!comes_from_job(None));
+    }
+
+    #[test]
+    fn the_restart_replaces_the_job_in_the_users_own_session() {
+        let command = restart_command(501);
+        assert_eq!(command.get_program(), "/bin/launchctl");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "kickstart",
+                "-k",
+                "gui/501/com.akitaonrails.ai-usagebar-tray"
+            ]
+        );
+    }
 }

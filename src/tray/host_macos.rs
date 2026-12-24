@@ -225,17 +225,17 @@ struct TrayState {
 
 pub fn run() -> i32 {
     let relaunched = std::env::var_os(RELAUNCH_ENV).is_some();
-    let Some(_lock) = SingleInstance::acquire_waiting(relaunched) else {
+    let Some(lock) = SingleInstance::acquire_waiting(relaunched) else {
         return 0;
     };
-    if let Err(error) = run_loop() {
+    if let Err(error) = run_loop(lock) {
         eprintln!("{error}");
         return 1;
     }
     0
 }
 
-fn run_loop() -> Result<(), String> {
+fn run_loop(lock: SingleInstance) -> Result<(), String> {
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     event_loop.set_activation_policy(ActivationPolicy::Accessory);
     let app_menu = install_edit_menu();
@@ -344,6 +344,7 @@ fn run_loop() -> Result<(), String> {
         notifications_threshold: config.notifications.threshold,
     };
     apply_strip_icon(&mut state);
+    let mut lock = Some(lock);
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -358,7 +359,11 @@ fn run_loop() -> Result<(), String> {
             Event::UserEvent(UserEvent::Hotkey) => toggle_popover_from_keyboard(&mut state),
             Event::UserEvent(UserEvent::Restart(exe)) => {
                 if let Some(exe) = exe {
-                    relaunch(&exe);
+                    // launchd may end this process before `LoopDestroyed` runs, and
+                    // the tray it starts tries the lock only once.
+                    super::device_login::stop_all();
+                    drop(lock.take());
+                    let _ = relaunch(&exe, startup::restart_job);
                 }
                 *control_flow = ControlFlow::Exit;
             }
@@ -827,16 +832,28 @@ fn set_updates(state: &mut TrayState, mode_text: &str) {
     let _ = state.worker.send(WorkerCmd::SetUpdates(mode));
 }
 
-/// Start the freshly swapped binary and let it wait for our lock
-/// (`RELAUNCH_ENV`). Its own process group is what lets it outlive us: when a
-/// LaunchAgent job's process exits, launchd kills the rest of the job's
-/// process group, and "Start at Login" runs the tray as exactly such a job.
-fn relaunch(exe: &std::path::Path) {
+/// Start the freshly swapped binary. A tray that "Start at Login" started is a
+/// launchd job and has to stay one, so launchd restarts it: a copy outside the
+/// job survives a WindowServer crash without its icon but with the lock, and
+/// the tray launchd starts at the next login finds the lock taken and quits.
+///
+/// Any other tray starts its own copy, which waits for our lock
+/// (`RELAUNCH_ENV`). Its own process group is what lets it outlive us when
+/// launchd refused: when a job's process exits, launchd kills the rest of the
+/// job's process group. Returns that copy, or `None` when launchd took over.
+fn relaunch(
+    exe: &std::path::Path,
+    restart_job: impl FnOnce() -> bool,
+) -> Option<std::process::Child> {
     use std::os::unix::process::CommandExt;
-    let _ = std::process::Command::new(exe)
+    if restart_job() {
+        return None;
+    }
+    std::process::Command::new(exe)
         .env(RELAUNCH_ENV, "1")
         .process_group(0)
-        .spawn();
+        .spawn()
+        .ok()
 }
 
 fn set_refresh(state: &mut TrayState, minutes: u64) {
@@ -2296,7 +2313,8 @@ fn find_classed_button(view: &NSView, class: &AnyClass) -> Option<Retained<NSBut
 }
 
 struct SingleInstance {
-    // Held for the process lifetime so the exclusive flock stays taken.
+    // Held until an update hands over to the new tray, else for the process
+    // lifetime, so the exclusive flock stays taken.
     _lock: File,
 }
 
@@ -2390,6 +2408,34 @@ mod account_switch_tests {
         assert!(!account_switch_allowed(&accounts, "anthropic", "two"));
         accounts[0].switching = true;
         assert!(!account_switch_allowed(&accounts, DESKTOP_VENDOR, "two"));
+    }
+}
+
+#[cfg(test)]
+mod relaunch_tests {
+    use super::*;
+
+    #[test]
+    fn a_job_launchd_restarts_starts_no_copy_of_its_own() {
+        let copy = relaunch(std::path::Path::new("/usr/bin/true"), || true);
+        assert!(copy.is_none(), "a second tray was started");
+    }
+
+    #[test]
+    fn a_tray_launchd_does_not_restart_starts_a_copy_that_waits_for_the_lock() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (exe, seen) = (dir.path().join("tray"), dir.path().join("seen"));
+        let script = format!(
+            "#!/bin/sh\nprintf %s \"${RELAUNCH_ENV}\" > '{}'\n",
+            seen.display()
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut copy = relaunch(&exe, || false).expect("no copy was started");
+        assert!(copy.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "1");
     }
 }
 

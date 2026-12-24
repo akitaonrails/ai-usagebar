@@ -2,6 +2,13 @@
 
 ### Fixed
 
+- **macOS: the menu bar icon no longer goes missing after a login.** With
+  Launch at Login on, the tray's own updater started the new version outside
+  its launchd job. After a WindowServer crash that copy kept running without an
+  icon and kept the single-instance lock, so the tray launchd started at the
+  next login quit at once, until the old process was killed by hand. The
+  updater now has launchd restart the job.
+
 - An Anthropic token refresh no longer deletes the fields the CLI keeps inside
   `claudeAiOauth` beyond the ones ai-usagebar reads, such as
   `refreshTokenExpiresAt`, from the credentials file or the macOS Keychain item
