@@ -34,9 +34,17 @@ pub struct OauthCreds {
     /// so we accept both.
     #[serde(rename = "expiresAt", deserialize_with = "de_ms_epoch")]
     pub expires_at_ms: i64,
-    #[serde(rename = "subscriptionType", default)]
+    #[serde(
+        rename = "subscriptionType",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
     pub subscription_type: String,
-    #[serde(rename = "rateLimitTier", default)]
+    #[serde(
+        rename = "rateLimitTier",
+        default,
+        skip_serializing_if = "String::is_empty"
+    )]
     pub rate_limit_tier: String,
     /// Optional `scopes` array — preserved through round-trips so we don't
     /// drop information when we write back after a refresh.
@@ -790,6 +798,8 @@ mod tests {
         assert_eq!(stored["accessToken"], "NEW");
         assert_eq!(stored["refreshToken"], "NEW_RT");
         assert_eq!(stored["expiresAt"], 1234);
+        assert!(stored.get("subscriptionType").is_none());
+        assert!(stored.get("rateLimitTier").is_none());
     }
 
     #[test]
@@ -836,6 +846,8 @@ mod tests {
         assert_eq!(v["someOtherField"], "keep me");
         assert_eq!(v["claudeAiOauth"]["accessToken"], "NEW");
         assert_eq!(v["claudeAiOauth"]["expiresAt"], 1234);
+        assert_eq!(v["claudeAiOauth"]["subscriptionType"], "pro");
+        assert_eq!(v["claudeAiOauth"]["rateLimitTier"], "");
     }
 
     /// #356: a target names the `CLAUDE_CONFIG_DIR` whose `sessions/` belong
