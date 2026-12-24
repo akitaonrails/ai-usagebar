@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- `ai-usagebar vendors --json` and the tray provider catalog now resolve the
+  Grok Build 2.x `~/.local/bin/grok` symlink fallback when checking whether
+  SuperGrok is configured.
+
 - The Linux Mint tray no longer gives up on `usage --json` after 15 seconds,
   which failed the refresh with several providers or one slow one. It now waits
   60 seconds, like the GNOME extension (#812).

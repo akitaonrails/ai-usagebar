@@ -82,6 +82,7 @@ pub struct VendorStatus {
 
 /// The catalog against the real environment.
 pub fn statuses(cfg: &Config) -> Vec<VendorStatus> {
+    let grok_binary = crate::supergrok::resolve_grok_binary(&cfg.supergrok.grok_binary);
     let probes = Probes {
         env_set: &|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()),
         exists: &|path| path.exists(),
@@ -107,13 +108,21 @@ pub fn statuses(cfg: &Config) -> Vec<VendorStatus> {
                 .any(|path| crate::cline::creds::read_from(path).is_some())
         },
     };
-    statuses_with(cfg, &probes)
+    statuses_with_grok_binary(cfg, &probes, &grok_binary)
 }
 
 /// One row per [`VendorId::all`], in that canonical order — so a provider
 /// added to the enum appears in every frontend with no frontend change, which
 /// is the whole point.
 pub fn statuses_with(cfg: &Config, probes: &Probes) -> Vec<VendorStatus> {
+    statuses_with_grok_binary(cfg, probes, &cfg.supergrok.grok_binary)
+}
+
+fn statuses_with_grok_binary(
+    cfg: &Config,
+    probes: &Probes,
+    grok_binary: &Path,
+) -> Vec<VendorStatus> {
     VendorId::all()
         .iter()
         .copied()
@@ -126,7 +135,7 @@ pub fn statuses_with(cfg: &Config, probes: &Probes) -> Vec<VendorStatus> {
                 short_name: id.short_name(),
                 kind: id.auth_kind(),
                 enabled: cfg.is_enabled(id),
-                configured: !needs_credential || credential_present(cfg, id, probes),
+                configured: !needs_credential || credential_present(cfg, id, probes, grok_binary),
                 needs_credential,
                 env: cfg.api_key_env_for(id).to_string(),
                 login: id.login_command(),
@@ -139,7 +148,7 @@ pub fn statuses_with(cfg: &Config, probes: &Probes) -> Vec<VendorStatus> {
 /// documents an environment variable is satisfied by it — the OAuth ones
 /// included, where it is the headless override — and then by an inline
 /// `api_key`, and only then by its own login artifact.
-fn credential_present(cfg: &Config, id: VendorId, probes: &Probes) -> bool {
+fn credential_present(cfg: &Config, id: VendorId, probes: &Probes, grok_binary: &Path) -> bool {
     if id == VendorId::Fireworks
         && cfg
             .fireworks
@@ -258,8 +267,9 @@ fn credential_present(cfg: &Config, id: VendorId, probes: &Probes) -> bool {
                 .map_or_else(crate::kiro::db::default_db_path, Ok)],
         ),
         // SuperGrok rides the Grok Build CLI's own login; its executable is the
-        // only local artifact, and config pins the trusted path.
-        VendorId::Supergrok => (probes.exists)(&cfg.supergrok.grok_binary),
+        // only local artifact, and `statuses` resolves the Grok Build 2.x
+        // unified symlink fallback when `grok_binary` stays at its default.
+        VendorId::Supergrok => (probes.exists)(grok_binary),
         // The Grok Bot desktop app's own credential file is the login.
         VendorId::Grokbot => any_exists(probes, [crate::grokbot::secrets_path(&cfg.grokbot)]),
         // The `bl` CLI's own console-login file is the login.
@@ -586,6 +596,27 @@ mod tests {
         let exists = |path: &Path| path.ends_with(".kimi-code/credentials/kimi-code.json");
         let rows = statuses_with(&Config::default(), &probes(&|_| false, &exists, &|_| false));
         assert!(row(&rows, "kimi").configured);
+    }
+
+    #[test]
+    fn supergrok_uses_the_resolved_grok_binary_when_the_default_is_absent() {
+        let mut cfg = Config::default();
+        let default_bin = PathBuf::from("/home/u/.grok/bin/grok");
+        let unified_bin = PathBuf::from("/home/u/.local/bin/grok");
+        cfg.supergrok.grok_binary = default_bin.clone();
+        let env_none = |_: &str| false;
+        let cmd_none = |_: &[PathBuf]| false;
+        let exists = |path: &Path| path == unified_bin;
+        let probes = probes(&env_none, &exists, &cmd_none);
+
+        let unresolved = statuses_with(&cfg, &probes);
+        assert!(!row(&unresolved, "supergrok").configured);
+
+        let resolved = statuses_with_grok_binary(&cfg, &probes, &unified_bin);
+        assert!(row(&resolved, "supergrok").configured);
+
+        let missing = statuses_with_grok_binary(&cfg, &probes, &default_bin);
+        assert!(!row(&missing, "supergrok").configured);
     }
 
     #[test]
