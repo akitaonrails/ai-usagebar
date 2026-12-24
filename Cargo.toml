@@ -200,7 +200,7 @@ tray-icon = "0.26.1"
 global-hotkey = "0.11"
 
 [dev-dependencies]
-mockito = "1"
+mockito = { version = "1.7", default-features = false, features = ["color"] }
 insta = { version = "1", features = ["json"] }
 pretty_assertions = "1"
 tempfile = "3"
