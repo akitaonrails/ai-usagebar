@@ -82,7 +82,6 @@ pub struct VendorStatus {
 
 /// The catalog against the real environment.
 pub fn statuses(cfg: &Config) -> Vec<VendorStatus> {
-    let grok_binary = crate::supergrok::resolve_grok_binary(&cfg.supergrok.grok_binary);
     let probes = Probes {
         env_set: &|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()),
         exists: &|path| path.exists(),
@@ -108,21 +107,22 @@ pub fn statuses(cfg: &Config) -> Vec<VendorStatus> {
                 .any(|path| crate::cline::creds::read_from(path).is_some())
         },
     };
-    statuses_with_grok_binary(cfg, &probes, &grok_binary)
+    statuses_with_resolver(cfg, &probes, crate::supergrok::resolve_grok_binary)
 }
 
 /// One row per [`VendorId::all`], in that canonical order — so a provider
 /// added to the enum appears in every frontend with no frontend change, which
 /// is the whole point.
 pub fn statuses_with(cfg: &Config, probes: &Probes) -> Vec<VendorStatus> {
-    statuses_with_grok_binary(cfg, probes, &cfg.supergrok.grok_binary)
+    statuses_with_resolver(cfg, probes, Path::to_path_buf)
 }
 
-fn statuses_with_grok_binary(
+fn statuses_with_resolver(
     cfg: &Config,
     probes: &Probes,
-    grok_binary: &Path,
+    resolve_grok_binary: impl FnOnce(&Path) -> PathBuf,
 ) -> Vec<VendorStatus> {
+    let grok_binary = resolve_grok_binary(&cfg.supergrok.grok_binary);
     VendorId::all()
         .iter()
         .copied()
@@ -135,7 +135,7 @@ fn statuses_with_grok_binary(
                 short_name: id.short_name(),
                 kind: id.auth_kind(),
                 enabled: cfg.is_enabled(id),
-                configured: !needs_credential || credential_present(cfg, id, probes, grok_binary),
+                configured: !needs_credential || credential_present(cfg, id, probes, &grok_binary),
                 needs_credential,
                 env: cfg.api_key_env_for(id).to_string(),
                 login: id.login_command(),
@@ -612,10 +612,13 @@ mod tests {
         let unresolved = statuses_with(&cfg, &probes);
         assert!(!row(&unresolved, "supergrok").configured);
 
-        let resolved = statuses_with_grok_binary(&cfg, &probes, &unified_bin);
+        let resolved = statuses_with_resolver(&cfg, &probes, |configured| {
+            assert_eq!(configured, default_bin);
+            unified_bin.clone()
+        });
         assert!(row(&resolved, "supergrok").configured);
 
-        let missing = statuses_with_grok_binary(&cfg, &probes, &default_bin);
+        let missing = statuses_with_resolver(&cfg, &probes, Path::to_path_buf);
         assert!(!row(&missing, "supergrok").configured);
     }
 
