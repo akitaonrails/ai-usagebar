@@ -2,6 +2,11 @@
 
 ### Fixed
 
+- An Anthropic token refresh no longer deletes the fields the CLI keeps inside
+  `claudeAiOauth` beyond the ones ai-usagebar reads, such as
+  `refreshTokenExpiresAt`, from the credentials file or the macOS Keychain item
+  (#810).
+
 - `ai-usagebar vendors --json` and the tray provider catalog now resolve the
   Grok Build 2.x `~/.local/bin/grok` symlink fallback when checking whether
   SuperGrok is configured.
