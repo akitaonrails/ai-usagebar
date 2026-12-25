@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Custom providers: a metric with `resets_at` now shows when it resets.** The
+  TUI, plain `ai-usagebar usage` and the Linux Mint tray printed only the
+  amounts, such as `997 of 1000`. They now print
+  `Resets in 1d 5h · 997 of 1000`, like the built-in providers (#823).
+
 ## [1.63.0] — 2026-12-25
 
 ### Added
