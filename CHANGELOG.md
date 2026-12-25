@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [1.63.0] — 2026-12-25
+
 ### Added
 
 - **Quota notifications on Windows.** `[notifications]` was on by default there,
@@ -6410,7 +6412,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.62.0...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.63.0...HEAD
+[1.63.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.62.0...v1.63.0
 [1.62.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.61.0...v1.62.0
 [1.61.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.60.0...v1.61.0
 [1.60.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.59.0...v1.60.0
