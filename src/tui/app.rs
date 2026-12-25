@@ -1184,7 +1184,7 @@ async fn build_outcome(
                 config.antigravity.oauth_client_id.as_deref(),
                 config.antigravity.oauth_client_secret.as_deref(),
             );
-            let outcome = crate::antigravity::fetch::fetch_snapshot_with_policy(
+            let outcome = match crate::antigravity::fetch::fetch_snapshot_with_policy(
                 client,
                 &cache,
                 ttl,
@@ -1193,7 +1193,21 @@ async fn build_outcome(
                 config.antigravity.ide_language_server,
                 config.antigravity.oauth_fallback,
             )
-            .await?;
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    let accounts =
+                        crate::antigravity::statusline::active_accounts().unwrap_or_default();
+                    crate::antigravity::fetch::statusline_fallback_outcome(
+                        &error,
+                        &accounts,
+                        &config.ui,
+                        chrono::Utc::now(),
+                    )
+                    .ok_or(error)?
+                }
+            };
             Ok(outcome.into())
         }
         VendorId::Grokbot => {

@@ -465,34 +465,6 @@ async fn orcarouter_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
     ))
 }
 
-fn antigravity_statusline_outcome(
-    err: &AppError,
-    accounts: &[antigravity::statusline::AccountSession],
-    now: chrono::DateTime<Utc>,
-) -> Option<antigravity::fetch::FetchOutcome> {
-    if err.is_transient()
-        || matches!(
-            err,
-            AppError::Http {
-                status: 401 | 403,
-                ..
-            }
-        )
-    {
-        return None;
-    }
-    let [account] = accounts else {
-        return None;
-    };
-    let age = now.signed_duration_since(account.updated_at);
-    Some(antigravity::fetch::FetchOutcome {
-        snapshot: account.snapshot.clone(),
-        stale: age > antigravity::statusline::STALE_AFTER,
-        last_error: None,
-        cache_age: age.to_std().ok(),
-    })
-}
-
 /// Antigravity authenticates through whichever local product is running (the
 /// 2.0 app, the `agy` CLI, or the IDE) — there is no API key to resolve. With
 /// none running, the CLI can provide quota. When those paths fail without an
@@ -521,7 +493,7 @@ async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> 
         Err(e) if e.is_transient() => return Ok(WaybarOutput::loading(cli.icon.as_deref())),
         Err(e) => {
             let accounts = antigravity::statusline::active_accounts().unwrap_or_default();
-            match antigravity_statusline_outcome(&e, &accounts, now) {
+            match antigravity::fetch::statusline_fallback_outcome(&e, &accounts, &config.ui, now) {
                 Some(o) => o,
                 None => return Err(e),
             }
@@ -2260,7 +2232,7 @@ mod tests {
             snapshot: crate::usage::AntigravitySnapshot {
                 plan: "Antigravity Starter Quota".into(),
                 account: suffix.into(),
-                source: crate::usage::AntigravitySource::Local,
+                source: crate::usage::AntigravitySource::Statusline,
                 session: None,
                 weekly: Some(crate::usage::UsageWindow {
                     utilization_pct: 14,
@@ -2278,12 +2250,19 @@ mod tests {
     #[test]
     fn antigravity_statusline_fallback_uses_single_fresh_or_stale_session() {
         let now = Utc::now();
+        let ui = crate::config::UiConfig::default();
         let csrf_err = AppError::Credentials("CSRF token unavailable".into());
 
-        let fresh = statusline_account("acc1", now - chrono::Duration::minutes(2));
-        let outcome =
-            antigravity_statusline_outcome(&csrf_err, std::slice::from_ref(&fresh), now).unwrap();
+        let fresh = statusline_account("acc1", now);
+        let outcome = antigravity::fetch::statusline_fallback_outcome(
+            &csrf_err,
+            std::slice::from_ref(&fresh),
+            &ui,
+            now,
+        )
+        .unwrap();
         assert!(!outcome.stale);
+        assert!(!outcome.off_the_wire());
         assert_eq!(outcome.snapshot.plan, "Antigravity Starter Quota");
         assert_eq!(
             outcome.snapshot.weekly.as_ref().unwrap().utilization_pct,
@@ -2295,15 +2274,25 @@ mod tests {
             "acc1",
             now - antigravity::statusline::STALE_AFTER - chrono::Duration::seconds(1),
         );
-        let outcome =
-            antigravity_statusline_outcome(&csrf_err, std::slice::from_ref(&stale), now).unwrap();
+        let outcome = antigravity::fetch::statusline_fallback_outcome(
+            &csrf_err,
+            std::slice::from_ref(&stale),
+            &ui,
+            now,
+        )
+        .unwrap();
         assert!(outcome.stale);
     }
 
     #[test]
-    fn antigravity_statusline_fallback_skips_ambiguous_or_auth_errors() {
+    fn antigravity_statusline_fallback_skips_ambiguous_hidden_or_auth_errors() {
         let now = Utc::now();
+        let ui = crate::config::UiConfig::default();
         let csrf_err = AppError::Credentials("CSRF token unavailable".into());
+        let switched_err = AppError::Credentials(
+            "Antigravity's sign-in changed while reading quota; refresh to read the current account"
+                .into(),
+        );
         let auth_err = AppError::Http {
             status: 401,
             body: "unauthorized".into(),
@@ -2311,8 +2300,46 @@ mod tests {
         let one = statusline_account("acc1", now);
         let two = statusline_account("acc2", now);
 
-        assert!(antigravity_statusline_outcome(&csrf_err, &[], now).is_none());
-        assert!(antigravity_statusline_outcome(&csrf_err, &[one.clone(), two], now).is_none());
-        assert!(antigravity_statusline_outcome(&auth_err, &[one], now).is_none());
+        assert!(antigravity::fetch::statusline_fallback_outcome(&csrf_err, &[], &ui, now).is_none());
+        assert!(
+            antigravity::fetch::statusline_fallback_outcome(
+                &csrf_err,
+                &[one.clone(), two.clone()],
+                &ui,
+                now,
+            )
+            .is_none()
+        );
+        assert!(
+            antigravity::fetch::statusline_fallback_outcome(&auth_err, std::slice::from_ref(&one), &ui, now)
+                .is_none()
+        );
+        assert!(
+            antigravity::fetch::statusline_fallback_outcome(
+                &switched_err,
+                std::slice::from_ref(&one),
+                &ui,
+                now,
+            )
+            .is_none()
+        );
+
+        let mut hidden_second = crate::config::UiConfig::default();
+        hidden_second.hidden_accounts = vec!["antigravity@acc2".into()];
+        let picked = antigravity::fetch::statusline_fallback_outcome(
+            &csrf_err,
+            &[one.clone(), two],
+            &hidden_second,
+            now,
+        )
+        .unwrap();
+        assert_eq!(picked.snapshot.account, "acc1");
+
+        let mut hidden_only = crate::config::UiConfig::default();
+        hidden_only.hidden_accounts = vec!["antigravity@acc1".into()];
+        assert!(
+            antigravity::fetch::statusline_fallback_outcome(&csrf_err, &[one], &hidden_only, now)
+                .is_none()
+        );
     }
 }

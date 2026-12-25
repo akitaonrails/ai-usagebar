@@ -64,6 +64,19 @@ impl<T> Outcome<T> {
         }
     }
 
+    /// Built from a pre-recorded local reading outside the vendor [`Cache`]
+    /// (such as an active Antigravity status-line session file). Clamps a
+    /// zero age to `1ns` so [`Outcome::off_the_wire`] stays `false` and
+    /// replayed snapshots cannot fire wire-only side effects like alerts.
+    pub fn recorded(snapshot: T, stale: bool, age: Option<Duration>) -> Self {
+        Self {
+            snapshot,
+            stale,
+            last_error: None,
+            cache_age: age.map(|d| d.max(Duration::from_nanos(1))),
+        }
+    }
+
     /// Re-type the snapshot, keeping the provenance. This is how a vendor's
     /// own outcome becomes a [`crate::vendor::VendorOutcome`].
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Outcome<U> {
@@ -375,6 +388,18 @@ mod tests {
         assert!(!out.stale);
         assert_eq!(out.last_error, None);
         assert_eq!(out.cache_age, Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_recorded_outcome_is_never_off_the_wire_even_at_zero_age() {
+        let zero = Outcome::recorded("statusline", false, Some(Duration::ZERO));
+        assert!(!zero.off_the_wire());
+        assert_eq!(zero.cache_age, Some(Duration::from_nanos(1)));
+        assert_eq!(zero.last_error, None);
+
+        let unknown_age = Outcome::recorded("statusline", false, None);
+        assert!(!unknown_age.off_the_wire());
+        assert_eq!(unknown_age.cache_age, None);
     }
 
     #[test]
