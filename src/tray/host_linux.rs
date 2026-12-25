@@ -1467,6 +1467,9 @@ fn open_popover_action(state: &mut TrayState, action: OptionsAction) {
 /// registered where it goes (or [`PLACEMENT_WAIT`] runs out); elsewhere it is
 /// positioned by `set_outer_position` and shown at once.
 fn show_popover(state: &mut TrayState, anchor: Option<(i32, i32)>, cursor: Option<hypr::Anchor>) {
+    if state.webview.is_none() {
+        return;
+    }
     if let Some(worker) = &state.theme_worker {
         let _ = worker.refresh.try_send(());
     }
@@ -1582,6 +1585,9 @@ fn open_through_hyprland(
 
 /// Puts the window on screen and hands the page its payload.
 fn reveal_popover(state: &mut TrayState) {
+    if state.webview.is_none() {
+        return;
+    }
     state.window.set_visible(true);
     state.popover_open = true;
     state.shown = true;

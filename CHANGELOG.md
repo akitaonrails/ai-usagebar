@@ -9,6 +9,14 @@
 
 ### Fixed
 
+- **Windows: the tray popover is no longer blank when WebView2 rejects a hidden parent window.**
+  On Windows 11 builds where WebView2 fails `attach_ipc_handler` (`0x80070578`)
+  against an unmapped parent `HWND`, startup now initializes WebView2 while the
+  popover window is DWM-cloaked and shown without activation (`SW_SHOWNOACTIVATE`,
+  `with_focused(false)`), logs any startup failure instead of dropping it,
+  retries once on first open if startup still failed, and refuses to open an
+  empty border window when no WebView is available across all tray hosts (#819).
+
 - **Omarchy: active provider selection no longer rewrites `shell.json`.**
   Switching providers or clicking chips in the Omarchy widget now persists the
   remembered selection in `~/.cache/ai-usagebar/omarchy-state.json` (under

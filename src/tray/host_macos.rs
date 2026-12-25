@@ -294,7 +294,16 @@ fn run_loop(lock: SingleInstance) -> Result<(), String> {
     let menu_bar_look = MenuBarLook::from_style(config.tray.menu_bar_style.as_deref());
     let tray = build_tray()?;
 
-    let webview = build_webview(&window, proxy.clone()).ok();
+    let webview = match build_webview(&window, proxy.clone()) {
+        Ok(webview) => Some(webview),
+        Err(error) => {
+            eprintln!(
+                "ai-usagebar-tray: the popover WebView could not start: {}",
+                crate::display::sanitize_untrusted_line(&error)
+            );
+            None
+        }
+    };
     // #249: when the WKWebView could not be built there is no popover, and an
     // accessory app shows no app menu — attach the emergency menu so the status
     // item still offers Refresh and a clean Quit. Normal operation never
@@ -1546,6 +1555,9 @@ fn open_popover_action(state: &mut TrayState, action: OptionsAction) {
 }
 
 fn show_popover(state: &mut TrayState) {
+    if state.webview.is_none() {
+        return;
+    }
     state.last_press_hide = None;
     if state.last_anchor.is_none() {
         state.last_anchor = Some(cocoa_mouse());

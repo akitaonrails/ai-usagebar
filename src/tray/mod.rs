@@ -84,6 +84,10 @@ mod style;
 // Pure model compiled everywhere so Linux CI runs its tests; the Windows and macOS hosts use it.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 mod options_menu;
+// Windows WebView2 startup/retry health state machine. Pure decisions compiled everywhere so
+// Linux and macOS CI run its tests; only the Windows host calls it.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod webview_state;
 
 pub use browse::http_url;
 pub use icon::{Severity, tray_icon_rgba};

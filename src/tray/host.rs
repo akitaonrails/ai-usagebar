@@ -21,8 +21,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND,
 };
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_CLOAK, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
 use windows_sys::Win32::System::DataExchange::{
@@ -32,8 +32,9 @@ use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock,
 use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, SM_CXSMICON, WindowFromPoint,
+    DestroyWindow, GW_CHILD, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+    GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, SM_CXSMICON, SW_HIDE,
+    SW_SHOWNOACTIVATE, ShowWindow, WindowFromPoint,
 };
 use windows_sys::w;
 use wry::http::{Request, Response, StatusCode, header::CONTENT_TYPE};
@@ -54,6 +55,7 @@ use super::strip::{
 };
 use super::style::PopoverStyle;
 use super::updates::Updates;
+use super::webview_state::{ShowPlan, WebviewHealth};
 use super::{RELAUNCH_ENV, now_ms, profile, startup, taskbar_theme, tui_launch, update_flow};
 use crate::config::{Config, UpdateMode};
 use crate::update::{current_os, sweep_old};
@@ -92,9 +94,6 @@ const PRESS_POLL: Duration = Duration::from_millis(30);
 /// How long a relaunched process keeps retrying the mutex.
 const RELAUNCH_WAIT: Duration = Duration::from_secs(10);
 
-/// Shown on the NotifyIcon when WebView2 is missing (older Windows 10).
-/// The popover cannot open; the icon and right-click menu still work.
-const WEBVIEW2_MISSING: &str = "Install the WebView2 Evergreen Runtime to open the popover.";
 /// `NOTIFYICONDATAW::szTip` holds 128 UTF-16 units including its terminator.
 const TOOLTIP_MAX_UTF16: usize = 127;
 
@@ -170,7 +169,8 @@ struct TrayState {
     webview: Option<WebView>,
     /// The context the webview was built with. wry ties the user-data folder to it, so it must
     /// outlive the webview: kept here, never in a `build_webview` local.
-    _web_context: WebContext,
+    web_context: WebContext,
+    webview_health: WebviewHealth,
     tray: TrayIcon,
     /// Labels for the right-click Options menu; the popover refreshes them by
     /// language with the `menu-labels` IPC.
@@ -225,7 +225,13 @@ pub fn run() -> i32 {
     };
     match run_loop() {
         Ok(()) => 0,
-        Err(_) => 1,
+        Err(error) => {
+            eprintln!(
+                "ai-usagebar-tray: {}",
+                crate::display::sanitize_untrusted_line(&error)
+            );
+            1
+        }
     }
 }
 
@@ -318,15 +324,22 @@ fn run_loop() -> Result<(), String> {
 
     let theme = Theme::Light;
     let mut web_context = popover_web_context();
-    let webview = build_webview(&mut web_context, &window, proxy.clone()).ok();
-    if webview.is_none() {
-        let _ = tray.set_tooltip(Some(WEBVIEW2_MISSING));
-    }
+    let (webview, webview_health) =
+        match build_initial_webview(&mut web_context, &window, proxy.clone()) {
+            Ok(webview) => (Some(webview), WebviewHealth::ready()),
+            Err(error) => {
+                log_webview_error("startup", &error);
+                let health = WebviewHealth::from_startup_error(&error);
+                let _ = tray.set_tooltip(Some(health.tooltip()));
+                (None, health)
+            }
+        };
 
     let mut state = TrayState {
         window,
         webview,
-        _web_context: web_context,
+        web_context,
+        webview_health,
         tray,
         menu_labels: OptionsLabels::default(),
         pending_menu_action: None,
@@ -568,7 +581,7 @@ fn apply_payload(state: &mut TrayState, payload: Value) {
 
 fn refresh_tooltip(state: &mut TrayState) {
     if state.webview.is_none() {
-        let _ = state.tray.set_tooltip(Some(WEBVIEW2_MISSING));
+        let _ = state.tray.set_tooltip(Some(state.webview_health.tooltip()));
         return;
     }
     let content = content_from_payload(&state.payload, &state.stars, &state.strip_order);
@@ -1271,14 +1284,14 @@ fn run_menu_action(state: &TrayState, screen: &str) {
 /// the hook does not exist yet, so the choice is kept and runs on `ready`;
 /// a newer choice before `ready` replaces the older one.
 fn open_popover_action(state: &mut TrayState, action: OptionsAction) {
-    if state.webview.is_none() {
-        return;
-    }
     let Some(screen) = action.popover_action() else {
         return;
     };
     if !state.popover_open {
         show_popover(state, state.last_tray_rect);
+    }
+    if state.webview.is_none() {
+        return;
     }
     if state.js_ready {
         run_menu_action(state, screen);
@@ -1288,6 +1301,10 @@ fn open_popover_action(state: &mut TrayState, action: OptionsAction) {
 }
 
 fn show_popover(state: &mut TrayState, tray_rect: Option<Rect>) {
+    let plan = state.webview_health.plan_show(state.webview.is_some());
+    if plan == ShowPlan::Refuse {
+        return;
+    }
     state.last_tray_rect = tray_rect;
     state.last_press_hide = None;
     if state.popover_width.is_some() {
@@ -1296,6 +1313,23 @@ fn show_popover(state: &mut TrayState, tray_rect: Option<Rect>) {
     position_window(&state.window, tray_rect);
     guard_blur(state);
     state.window.set_visible(true);
+    if plan == ShowPlan::RetryBuild {
+        match build_webview(&mut state.web_context, &state.window, state.proxy.clone()) {
+            Ok(webview) => {
+                state.webview_health.record_retry_success();
+                state.webview = Some(webview);
+                refresh_tooltip(state);
+            }
+            Err(error) => {
+                destroy_child_windows(state.window.hwnd() as HWND);
+                state.window.set_visible(false);
+                log_webview_error("show", &error);
+                state.webview_health.record_retry_failure(&error);
+                refresh_tooltip(state);
+                return;
+            }
+        }
+    }
     state.popover_open = true;
     // The page ignores clicks for a moment, so a stray mouse-up cannot hit the ⋮ in the footer.
     if let Some(webview) = state.webview.as_ref() {
@@ -1381,7 +1415,7 @@ fn icon_area(rect: Rect) -> Area {
 }
 
 /// Opt-in diagnostics: set `AIUB_TRAY_TRACE=1` and every hide, blur and
-/// report lands in `%TEMP%i-usagebar-tray-trace.log` with the window
+/// report lands in `%TEMP%\ai-usagebar-tray-trace.log` with the window
 /// that held the foreground. Off, this is a single atomic load.
 fn trace(message: &str) {
     use std::io::Write;
@@ -1573,6 +1607,77 @@ fn popover_web_context() -> WebContext {
     WebContext::new(Some(dir))
 }
 
+/// Cloak the startup window with DWM and mark it `WS_VISIBLE` without
+/// activating or focusing it while WebView2 initializes (`#819`: WebView2 159
+/// on Windows 11 26300 fails `attach_ipc_handler` with `0x80070578` when built
+/// on a hidden `!WS_VISIBLE` parent `HWND`). Hide while still cloaked so no
+/// frame ever flashes on screen.
+fn build_initial_webview(
+    web_context: &mut WebContext,
+    window: &Window,
+    proxy: EventLoopProxy<UserEvent>,
+) -> Result<WebView, String> {
+    let hwnd = window.hwnd() as HWND;
+    let cloaked = set_window_cloaked(hwnd, true);
+    if cloaked {
+        // SAFETY: `hwnd` is the live popover window; `SW_SHOWNOACTIVATE` sets
+        // `WS_VISIBLE` without stealing foreground focus while DWM cloaks it.
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+    let result = build_webview(web_context, window, proxy);
+    if cloaked {
+        // SAFETY: hide before uncloaking so no frame is composited.
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+        let _ = set_window_cloaked(hwnd, false);
+    }
+    if result.is_err() {
+        destroy_child_windows(hwnd);
+    }
+    result
+}
+
+fn set_window_cloaked(hwnd: HWND, cloaked: bool) -> bool {
+    let value = i32::from(cloaked);
+    // SAFETY: `hwnd` is the live popover window; `value` outlives the call and
+    // its byte size is passed as `cbattribute`.
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK as u32,
+            std::ptr::from_ref(&value).cast(),
+            std::mem::size_of_val(&value) as u32,
+        ) >= 0
+    }
+}
+
+/// When `wry::WebViewBuilder::build` fails after creating its `WRY_WEBVIEW`
+/// child container, `InnerWebView` is never constructed so its `Drop` never
+/// destroys that child `HWND`. Clean up direct child windows before retrying.
+fn destroy_child_windows(parent: HWND) {
+    loop {
+        // SAFETY: `parent` is the live popover window on this GUI thread.
+        let child = unsafe { GetWindow(parent, GW_CHILD) };
+        if child.is_null() {
+            break;
+        }
+        // SAFETY: `child` was just returned as a child of `parent` on the
+        // creating thread. Break if destruction fails so we cannot loop.
+        if unsafe { DestroyWindow(child) } == 0 {
+            break;
+        }
+    }
+}
+
+fn log_webview_error(stage: &str, error: &str) {
+    let clean = crate::display::sanitize_untrusted_line(error);
+    trace(&format!("webview build failed ({stage}): {clean}"));
+    eprintln!("ai-usagebar-tray: the popover WebView could not start ({stage}): {clean}");
+}
+
 fn build_webview(
     web_context: &mut WebContext,
     window: &Window,
@@ -1610,6 +1715,7 @@ fn build_webview(
             }
         })
         .with_transparent(true)
+        .with_focused(false)
         .build(window)
         .map_err(|error| error.to_string())
 }

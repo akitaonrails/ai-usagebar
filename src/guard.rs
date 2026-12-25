@@ -810,6 +810,37 @@ mod tests {
         );
     }
 
+    /// #819: none of the tray hosts may silently discard `build_webview` /
+    /// `build_initial_webview` errors with `.ok()`, nor reveal an empty
+    /// popover window in `show_popover` when no WebView is available.
+    #[test]
+    fn tray_hosts_never_swallow_webview_build_errors_or_show_without_a_webview() {
+        for rel in [
+            "src/tray/host.rs",
+            "src/tray/host_macos.rs",
+            "src/tray/host_linux.rs",
+        ] {
+            let source = std::fs::read_to_string(rel).expect("readable tray host");
+            let code = super::production_code(&source);
+            for (line_idx, line) in code.lines().enumerate() {
+                assert!(
+                    !(line.contains("build_webview(") || line.contains("build_initial_webview("))
+                        || !line.contains(").ok()"),
+                    "{rel}:{} swallows a WebView build error with `.ok()`",
+                    line_idx + 1
+                );
+            }
+            let (_, show_body) = function_bodies(&code)
+                .into_iter()
+                .find(|(header, _)| header.starts_with("fn show_popover("))
+                .unwrap_or_else(|| panic!("{rel} must define `fn show_popover`"));
+            assert!(
+                show_body.contains("webview.is_none()") || show_body.contains("plan_show("),
+                "{rel}: `show_popover` must refuse to open an empty window when no WebView exists"
+            );
+        }
+    }
+
     fn function_bodies(code: &str) -> Vec<(String, &str)> {
         let mut out = Vec::new();
         let bytes = code.as_bytes();
