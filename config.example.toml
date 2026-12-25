@@ -189,8 +189,8 @@
 # menu_bar_short_name = true
 
 # Quota-threshold desktop notifications, fired after a fresh fetch when a
-# window crosses the threshold (Linux notify-send or macOS Notification Center;
-# Windows delivery follows). One notification per crossing: a window re-arms only when
+# window crosses the threshold (Linux notify-send, macOS Notification Center
+# or a Windows toast). One notification per crossing: a window re-arms only when
 # usage drops 7 points below the threshold (to 0% for thresholds of 7 or less)
 # or the window's reset moves later by more than an hour and a half in one
 # step. Small advances of a rolling reset do not accumulate toward the next

@@ -13,8 +13,9 @@
 //! - [`NotifyState`] is the persisted dedupe map
 //!   (`~/.cache/ai-usagebar/notifications.json`), written atomically under
 //!   the same flock discipline as the vendor caches.
-//! - [`NotifySink`] delivers through `notify-send` on Linux and Notification
-//!   Center on macOS, without changing the decision or persisted state.
+//! - [`NotifySink`] delivers through `notify-send` on Linux, Notification
+//!   Center on macOS and a native toast on Windows, without changing the
+//!   decision or persisted state.
 //!
 //! Everything here is best-effort: a missing notifier, an unwritable state
 //! file, or a contended lock is a silent skip — a missed notification beats
@@ -23,6 +24,9 @@
 //!
 //! No burn-rate extrapolation anywhere: reset or refill times in bodies are
 //! only the vendor-reported absolute instants.
+
+#[cfg(any(windows, test))]
+mod toast;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -60,8 +64,8 @@ const CREDIT_WARNING_SECS: i64 = 48 * 3600;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A notifier that hangs must not hang the bar with it.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-const SPAWN_KILL_AFTER: Duration = Duration::from_secs(5);
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Timeout a critical toast asks `notify-send` for, in milliseconds.
 ///
@@ -431,11 +435,11 @@ pub trait NotifySink {
 }
 
 /// The do-nothing sink for platforms without a desktop delivery backend.
-#[cfg(any(not(any(target_os = "linux", target_os = "macos")), test))]
+#[cfg(any(not(any(target_os = "linux", target_os = "macos", windows)), test))]
 #[derive(Debug, Default)]
 pub struct NoopSink;
 
-#[cfg(any(not(any(target_os = "linux", target_os = "macos")), test))]
+#[cfg(any(not(any(target_os = "linux", target_os = "macos", windows)), test))]
 impl NotifySink for NoopSink {
     fn deliver(&mut self, _notification: &Notification) {}
 }
@@ -443,7 +447,7 @@ impl NotifySink for NoopSink {
 /// Linux `notify-send` sink. argv only — never a shell — with stderr nulled:
 /// the notification daemon's complaints are not the bar's problem. A missing
 /// binary or a failed spawn is swallowed; a hanging one is killed after
-/// [`SPAWN_KILL_AFTER`].
+/// [`DELIVERY_TIMEOUT`].
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone)]
 pub struct NotifySendSink {
@@ -515,7 +519,7 @@ impl NotifySink for NotifySendSink {
 /// returns in milliseconds; the cap only matters when the service is wedged.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn reap(mut child: std::process::Child) {
-    let deadline = std::time::Instant::now() + SPAWN_KILL_AFTER;
+    let deadline = std::time::Instant::now() + DELIVERY_TIMEOUT;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return,
@@ -536,7 +540,9 @@ fn production_sink() -> Box<dyn NotifySink + Send> {
     return Box::new(NotifySendSink::new());
     #[cfg(target_os = "macos")]
     return Box::new(MacNotificationSink);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    return Box::new(toast::ToastSink);
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     return Box::new(NoopSink);
 }
 

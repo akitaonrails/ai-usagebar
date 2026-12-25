@@ -87,7 +87,8 @@ enabled = false           # opt in, then press c in ai-usagebar-tui
 
 # Quota-threshold desktop notifications. On by default at 97%: a window that
 # crosses the threshold raises one notification per crossing (Linux uses
-# notify-send; macOS uses Notification Center; Windows delivery follows). A window re-arms only when
+# notify-send; macOS uses Notification Center; Windows shows
+# a toast). A window re-arms only when
 # usage drops 7 points below the threshold (0% for thresholds of 7 or less)
 # or its reset moves later, and
 # banked reset credits (Codex, SuperGrok) notify 48h before they expire.
@@ -532,14 +533,22 @@ default at 97%: after a **fresh** fetch (never a cached or failed one), any
 window at or above the threshold raises one notification — normal urgency
 between the threshold and 99%, critical at 100% (exhausted). Linux delivers
 via `notify-send` (`-a ai-usagebar -c quota`); macOS delivers through
-Notification Center. A critical (100%) toast also asks for a 30-second
+Notification Center; Windows shows a native toast. On Linux, a critical (100%)
+toast also asks for a 30-second
 timeout, so it can expire where the daemon honours one: Omarchy's notification
 plugin keeps critical toasts until they are dismissed and ignores the sender's
 timeout, and
 [omacom/omarchy#12964](https://github.com/omacom/omarchy/pull/12964) is what
 makes it honour a requested one, capped at 30s. The macOS popover also exposes
 the enable switch and
-threshold in Preferences. Windows delivery is planned for a later release.
+threshold in Preferences.
+
+On Windows the toast comes from **AI Usage**, whether the tray, the TUI or
+`usage` fetched the reading, and a critical one stays on screen longer.
+Windows only shows toasts from an app it can name, so the first alert
+registers that name for the current user, under
+`HKCU\Software\Classes\AppUserModelId\AkitaOnRails.AiUsagebar`. If no alert
+appears, check **Settings → System → Notifications** and Do Not Disturb.
 
 One crossing is one notification. A key re-arms only when usage drops 7
 percentage points below the threshold (97 → below 90; for thresholds of 7 or

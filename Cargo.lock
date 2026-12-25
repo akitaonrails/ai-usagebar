@@ -102,6 +102,7 @@ dependencies = [
  "toml_edit 0.25.15+spec-1.1.0",
  "tray-icon",
  "unicode-width",
+ "windows",
  "windows-sys 0.101.0",
  "wry",
 ]
