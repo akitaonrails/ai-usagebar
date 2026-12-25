@@ -465,9 +465,39 @@ async fn orcarouter_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
     ))
 }
 
+fn antigravity_statusline_outcome(
+    err: &AppError,
+    accounts: &[antigravity::statusline::AccountSession],
+    now: chrono::DateTime<Utc>,
+) -> Option<antigravity::fetch::FetchOutcome> {
+    if err.is_transient()
+        || matches!(
+            err,
+            AppError::Http {
+                status: 401 | 403,
+                ..
+            }
+        )
+    {
+        return None;
+    }
+    let [account] = accounts else {
+        return None;
+    };
+    let age = now.signed_duration_since(account.updated_at);
+    Some(antigravity::fetch::FetchOutcome {
+        snapshot: account.snapshot.clone(),
+        stale: age > antigravity::statusline::STALE_AFTER,
+        last_error: None,
+        cache_age: age.to_std().ok(),
+    })
+}
+
 /// Antigravity authenticates through whichever local product is running (the
 /// 2.0 app, the `agy` CLI, or the IDE) — there is no API key to resolve. With
-/// none running, the CLI can provide quota. Direct Google OAuth is opt-in.
+/// none running, the CLI can provide quota. When those paths fail without an
+/// auth rejection, a single live `agy` status-line snapshot can supply the
+/// widget. Direct Google OAuth is opt-in.
 async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
     let client = http_client()?;
     let cache = vendor_cache(cli, "antigravity")?;
@@ -475,6 +505,7 @@ async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> 
         config.antigravity.oauth_client_id.as_deref(),
         config.antigravity.oauth_client_secret.as_deref(),
     );
+    let now = chrono::Utc::now();
     let outcome = match antigravity::fetch::fetch_snapshot_with_policy(
         &client,
         &cache,
@@ -488,7 +519,13 @@ async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> 
     {
         Ok(o) => o,
         Err(e) if e.is_transient() => return Ok(WaybarOutput::loading(cli.icon.as_deref())),
-        Err(e) => return Err(e),
+        Err(e) => {
+            let accounts = antigravity::statusline::active_accounts().unwrap_or_default();
+            match antigravity_statusline_outcome(&e, &accounts, now) {
+                Some(o) => o,
+                None => return Err(e),
+            }
+        }
     };
 
     let theme = theme_from_cli(cli);
@@ -500,7 +537,7 @@ async fn antigravity_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> 
         &snap,
         &theme,
         &opts,
-        chrono::Utc::now(),
+        now,
     ))
 }
 
@@ -2211,5 +2248,71 @@ mod tests {
         assert!(!out.text.contains(key), "{}", out.text);
         assert!(!out.tooltip.contains(key), "{}", out.tooltip);
         assert!(out.tooltip.contains("[key]"), "{}", out.tooltip);
+    }
+
+    fn statusline_account(
+        suffix: &str,
+        updated_at: chrono::DateTime<Utc>,
+    ) -> antigravity::statusline::AccountSession {
+        antigravity::statusline::AccountSession {
+            id_suffix: suffix.into(),
+            masked_email: format!("{suffix}@example.com"),
+            snapshot: crate::usage::AntigravitySnapshot {
+                plan: "Antigravity Starter Quota".into(),
+                account: suffix.into(),
+                source: crate::usage::AntigravitySource::Local,
+                session: None,
+                weekly: Some(crate::usage::UsageWindow {
+                    utilization_pct: 14,
+                    resets_at: None,
+                    window_duration: chrono::Duration::days(7),
+                }),
+                third_party_session: None,
+                third_party_weekly: None,
+                model_pools: Vec::new(),
+            },
+            updated_at,
+        }
+    }
+
+    #[test]
+    fn antigravity_statusline_fallback_uses_single_fresh_or_stale_session() {
+        let now = Utc::now();
+        let csrf_err = AppError::Credentials("CSRF token unavailable".into());
+
+        let fresh = statusline_account("acc1", now - chrono::Duration::minutes(2));
+        let outcome =
+            antigravity_statusline_outcome(&csrf_err, std::slice::from_ref(&fresh), now).unwrap();
+        assert!(!outcome.stale);
+        assert_eq!(outcome.snapshot.plan, "Antigravity Starter Quota");
+        assert_eq!(
+            outcome.snapshot.weekly.as_ref().unwrap().utilization_pct,
+            14
+        );
+        assert!(outcome.cache_age.is_some());
+
+        let stale = statusline_account(
+            "acc1",
+            now - antigravity::statusline::STALE_AFTER - chrono::Duration::seconds(1),
+        );
+        let outcome =
+            antigravity_statusline_outcome(&csrf_err, std::slice::from_ref(&stale), now).unwrap();
+        assert!(outcome.stale);
+    }
+
+    #[test]
+    fn antigravity_statusline_fallback_skips_ambiguous_or_auth_errors() {
+        let now = Utc::now();
+        let csrf_err = AppError::Credentials("CSRF token unavailable".into());
+        let auth_err = AppError::Http {
+            status: 401,
+            body: "unauthorized".into(),
+        };
+        let one = statusline_account("acc1", now);
+        let two = statusline_account("acc2", now);
+
+        assert!(antigravity_statusline_outcome(&csrf_err, &[], now).is_none());
+        assert!(antigravity_statusline_outcome(&csrf_err, &[one.clone(), two], now).is_none());
+        assert!(antigravity_statusline_outcome(&auth_err, &[one], now).is_none());
     }
 }
