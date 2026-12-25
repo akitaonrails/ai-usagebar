@@ -2300,7 +2300,9 @@ mod tests {
         let one = statusline_account("acc1", now);
         let two = statusline_account("acc2", now);
 
-        assert!(antigravity::fetch::statusline_fallback_outcome(&csrf_err, &[], &ui, now).is_none());
+        assert!(
+            antigravity::fetch::statusline_fallback_outcome(&csrf_err, &[], &ui, now).is_none()
+        );
         assert!(
             antigravity::fetch::statusline_fallback_outcome(
                 &csrf_err,
@@ -2311,8 +2313,13 @@ mod tests {
             .is_none()
         );
         assert!(
-            antigravity::fetch::statusline_fallback_outcome(&auth_err, std::slice::from_ref(&one), &ui, now)
-                .is_none()
+            antigravity::fetch::statusline_fallback_outcome(
+                &auth_err,
+                std::slice::from_ref(&one),
+                &ui,
+                now
+            )
+            .is_none()
         );
         assert!(
             antigravity::fetch::statusline_fallback_outcome(
@@ -2324,8 +2331,10 @@ mod tests {
             .is_none()
         );
 
-        let mut hidden_second = crate::config::UiConfig::default();
-        hidden_second.hidden_accounts = vec!["antigravity@acc2".into()];
+        let hidden_second = crate::config::UiConfig {
+            hidden_accounts: vec!["antigravity@acc2".into()],
+            ..Default::default()
+        };
         let picked = antigravity::fetch::statusline_fallback_outcome(
             &csrf_err,
             &[one.clone(), two],
@@ -2335,8 +2344,10 @@ mod tests {
         .unwrap();
         assert_eq!(picked.snapshot.account, "acc1");
 
-        let mut hidden_only = crate::config::UiConfig::default();
-        hidden_only.hidden_accounts = vec!["antigravity@acc1".into()];
+        let hidden_only = crate::config::UiConfig {
+            hidden_accounts: vec!["antigravity@acc1".into()],
+            ..Default::default()
+        };
         assert!(
             antigravity::fetch::statusline_fallback_outcome(&csrf_err, &[one], &hidden_only, now)
                 .is_none()
