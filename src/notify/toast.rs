@@ -25,8 +25,34 @@ fn toast_xml(notification: &Notification) -> String {
     format!(
         "<toast duration=\"{duration}\"><visual><binding template=\"ToastGeneric\">\
          <text>{}</text><text>{}</text></binding></visual></toast>",
-        crate::pango::escape(&notification.title),
-        crate::pango::escape(&notification.body),
+        escape_xml_text(&notification.title),
+        escape_xml_text(&notification.body),
+    )
+}
+
+/// Sanitize untrusted label text into single-line XML 1.0 PCDATA, dropping
+/// Unicode noncharacters (`U+FFFE`, `U+FFFF`) and control characters that
+/// `XmlDocument::LoadXml` rejects.
+fn escape_xml_text(raw: &str) -> String {
+    let clean = crate::display::sanitize_untrusted_line(raw);
+    let mut out = String::with_capacity(clean.len());
+    for ch in clean.chars().filter(|&ch| is_xml_10_char(ch)) {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+const fn is_xml_10_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
     )
 }
 
@@ -182,6 +208,22 @@ mod tests {
     fn an_exhausted_window_stays_on_screen_longer() {
         assert!(
             toast_xml(&notification(Urgency::Critical)).starts_with("<toast duration=\"long\">")
+        );
+    }
+
+    #[test]
+    fn toast_xml_strips_xml_illegal_controls_and_noncharacters_and_escapes_quotes() {
+        let xml = toast_xml(&Notification {
+            title: "Claude \"work\"\u{fffe}\u{ffff}\x00\x0b 'team'".to_string(),
+            body: "resets\nin\x082h".to_string(),
+            urgency: Urgency::Normal,
+            key: "anthropic@work::Session (5h)".to_string(),
+        });
+        assert_eq!(
+            xml,
+            "<toast duration=\"short\"><visual><binding template=\"ToastGeneric\">\
+             <text>Claude &quot;work&quot; &apos;team&apos;</text>\
+             <text>resets in2h</text></binding></visual></toast>"
         );
     }
 }
