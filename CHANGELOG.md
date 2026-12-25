@@ -9,6 +9,13 @@
 
 ### Fixed
 
+- **Omarchy: active provider selection no longer rewrites `shell.json`.**
+  Switching providers or clicking chips in the Omarchy widget now persists the
+  remembered selection in `~/.cache/ai-usagebar/omarchy-state.json` (under
+  `$XDG_CACHE_HOME` when set) instead of `~/.config/omarchy/shell.json`.
+  Existing installs still fall back to any `lastSelectedEntryId` already in
+  `shell.json` until a selection or widget setting is saved (#818).
+
 - **Antigravity widget and TUI fallback to a single live `agy` status-line snapshot.**
   When the local loopback RPC and `agy` quota fallback fail without an HTTP
   `401`/`403` auth rejection (for example, when `agy` requires an unpublished

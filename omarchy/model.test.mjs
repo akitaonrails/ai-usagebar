@@ -377,6 +377,9 @@ assert.match(panelSource, /SettingsView\s*\{/);
 assert.match(panelSource, /function\s+openSettings\s*\(/);
 assert.match(panelSource, /function\s+openEntry\s*\(/);
 assert.match(panelSource, /id:\s*chip\.id/);
+assert.match(panelSource, /Model\.selectionStatePath\(\s*Quickshell\.env\("XDG_CACHE_HOME"\),\s*Quickshell\.env\("HOME"\)\)/);
+assert.match(panelSource, /FileView\s*\{[\s\S]*?id:\s*selectionStateFile[\s\S]*?atomicWrites:\s*true/);
+assert.match(panelSource, /Model\.resolveRememberedEntryId\(\s*stateEntryId,\s*legacyRememberedEntryId\)/);
 assert.match(panelSource, /setting\("lastSelectedEntryId",\s*""\)/);
 assert.match(panelSource, /setting\("showValue",\s*true\)/);
 assert.match(panelSource, /setting\("showProvider",\s*false\)/);
@@ -456,7 +459,8 @@ assert.ok(fs.existsSync(new URL('./icons/openai.svg', import.meta.url)));
 assert.ok(fs.existsSync(new URL('./icons/grok.svg', import.meta.url)));
 assert.ok(fs.existsSync(new URL('./icons/grokbot.svg', import.meta.url)));
 assert.ok(fs.existsSync(new URL('./icons/copilot.svg', import.meta.url)));
-assert.match(panelSource, /function\s+persistSelection\s*\(/);
+assert.match(panelSource, /function\s+persistSelection\s*\([\s\S]*?writeSelectionState\(next\)/);
+assert.doesNotMatch(panelSource, /persistWidgetSettings\(\{\s*lastSelectedEntryId:/);
 assert.match(panelSource, /Model\.settingsWithOverrides\(root\.settings,\s*root\.moduleName,\s*values\)/);
 assert.match(panelSource, /bar\.shell\.updateEntryInline\(root\.moduleName,\s*entry\)/);
 assert.match(panelSource, /persistSelection\(selectedEntryId\)/);
@@ -652,30 +656,61 @@ assert.equal(model.filteredEntries(mixedCaseAccounts, 'openrouter').length, 2);
 assert.equal(model.filteredEntries(openRouterAccounts, 'OPENROUTER@WORK')[0].id, 'openrouter@work');
 
 const priorWidgetSettings = {
-  provider: '', refreshIntervalSec: 90, futureSetting: {keep: true}, id: 'stale-id'
+  provider: '',
+  refreshIntervalSec: 90,
+  futureSetting: {keep: true},
+  lastSelectedEntryId: 'openrouter@personal',
+  id: 'stale-id'
 };
-const selectedWidgetSettings = model.settingsWithSelectedEntry(
-  priorWidgetSettings, 'akitaonrails.ai-usagebar', 'openrouter@personal');
-assert.deepEqual(JSON.parse(JSON.stringify(selectedWidgetSettings)), {
+const hiddenValueSettings = model.settingsWithOverrides(
+  priorWidgetSettings, 'akitaonrails.ai-usagebar', {showValue: false, lastSelectedEntryId: 'ignored'});
+assert.deepEqual(JSON.parse(JSON.stringify(hiddenValueSettings)), {
   id: 'akitaonrails.ai-usagebar',
   provider: '',
   refreshIntervalSec: 90,
   futureSetting: {keep: true},
-  lastSelectedEntryId: 'openrouter@personal'
+  showValue: false
 });
-assert.equal(priorWidgetSettings.lastSelectedEntryId, undefined);
-assert.equal(model.settingsWithSelectedEntry({}, 'akitaonrails.ai-usagebar', ''), null);
-const hiddenValueSettings = model.settingsWithOverrides(
-  selectedWidgetSettings, 'akitaonrails.ai-usagebar', {showValue: false});
-assert.equal(hiddenValueSettings.showValue, false);
-assert.equal(hiddenValueSettings.lastSelectedEntryId, 'openrouter@personal');
-assert.equal(selectedWidgetSettings.showValue, undefined);
+assert.equal(hiddenValueSettings.lastSelectedEntryId, undefined);
+assert.equal(priorWidgetSettings.showValue, undefined);
 const shownProviderSettings = model.settingsWithOverrides(
   hiddenValueSettings, 'akitaonrails.ai-usagebar', {showProvider: true});
 assert.equal(shownProviderSettings.showProvider, true);
 assert.equal(shownProviderSettings.showValue, false);
-assert.equal(shownProviderSettings.lastSelectedEntryId, 'openrouter@personal');
+assert.equal(shownProviderSettings.lastSelectedEntryId, undefined);
 assert.equal(hiddenValueSettings.showProvider, undefined);
+
+assert.equal(
+  model.selectionStatePath('/tmp/xdg-cache/', '/home/user'),
+  '/tmp/xdg-cache/ai-usagebar/omarchy-state.json'
+);
+assert.equal(
+  model.selectionStatePath('relative/cache', '/home/user/'),
+  '/home/user/.cache/ai-usagebar/omarchy-state.json'
+);
+assert.equal(model.selectionStatePath('', 'relative-home'), '');
+assert.equal(
+  model.serializeSelectionState('anthropic@work'),
+  '{"lastSelectedEntryId":"anthropic@work"}\n'
+);
+assert.equal(model.serializeSelectionState('   '), '');
+assert.equal(
+  model.parseSelectionState('{"lastSelectedEntryId":"  anthropic@work\\n "}'),
+  'anthropic@work'
+);
+assert.equal(model.parseSelectionState('{"lastSelectedEntryId":123}'), '');
+assert.equal(model.parseSelectionState('["anthropic"]'), '');
+assert.equal(model.parseSelectionState('not-json'), '');
+assert.equal(model.parseSelectionState('x'.repeat(5000)), '');
+assert.equal(
+  model.resolveRememberedEntryId('openai', 'anthropic@work'),
+  'openai'
+);
+assert.equal(
+  model.resolveRememberedEntryId('', 'anthropic@work'),
+  'anthropic@work'
+);
+assert.equal(model.resolveRememberedEntryId('', ''), '');
 const protectedSettings = model.settingsWithOverrides({}, 'akitaonrails.ai-usagebar', {
   id: 'wrong-id', constructor: 'ignored', prototype: 'ignored', showValue: false
 });

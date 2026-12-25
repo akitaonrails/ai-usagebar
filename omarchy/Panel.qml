@@ -145,7 +145,15 @@ Panel {
   readonly property int refreshIntervalSec: Math.max(30, Math.min(3600,
     Number(setting("refreshIntervalSec", 300)) || 300))
   readonly property string configuredProvider: String(setting("provider", "") || "").trim()
-  readonly property string rememberedEntryId: String(setting("lastSelectedEntryId", "") || "").trim()
+  property string selectionStatePath: Model.selectionStatePath(
+    Quickshell.env("XDG_CACHE_HOME"),
+    Quickshell.env("HOME"))
+  property string stateEntryId: ""
+  property bool selectionStateInitialized: false
+  readonly property string legacyRememberedEntryId: Model.cleanEntryId(setting("lastSelectedEntryId", ""))
+  readonly property string rememberedEntryId: Model.resolveRememberedEntryId(
+    stateEntryId,
+    legacyRememberedEntryId)
   readonly property bool showValue: Model.booleanSetting(setting("showValue", true), true)
   readonly property bool showProvider: Model.booleanSetting(setting("showProvider", false), false)
   readonly property bool showAll: Model.booleanSetting(setting("showAll", false), false)
@@ -303,6 +311,51 @@ Panel {
     function onForegroundChanged() { themeColorsFile.reload() }
   }
 
+  FileView {
+    id: selectionStateFile
+    path: root.selectionStatePath
+    preload: false
+    blockAllReads: true
+    atomicWrites: true
+    printErrors: false
+  }
+
+  function reloadSelectionState() {
+    if (selectionStatePath === "") {
+      stateEntryId = ""
+      return
+    }
+    if (selectionStateInitialized) selectionStateFile.reload()
+    selectionStateInitialized = true
+    stateEntryId = Model.parseSelectionState(selectionStateFile.text())
+  }
+
+  function applySelectionState(entryId) {
+    var next = Model.cleanEntryId(entryId)
+    if (next === "" || next === stateEntryId) return
+    stateEntryId = next
+  }
+
+  function broadcastSelectionState(entryId) {
+    if (!bar || typeof bar.moduleWidgets !== "function") return
+    var peers = bar.moduleWidgets(root.moduleName) || []
+    for (var i = 0; i < peers.length; i++) {
+      var peerPanel = peers[i] ? peers[i].panelItem : null
+      if (peerPanel && peerPanel !== root && typeof peerPanel.applySelectionState === "function")
+        peerPanel.applySelectionState(entryId)
+    }
+  }
+
+  function writeSelectionState(entryId) {
+    var next = Model.cleanEntryId(entryId)
+    if (next === "") return
+    stateEntryId = next
+    var payload = Model.serializeSelectionState(next)
+    if (selectionStatePath !== "" && payload !== "")
+      selectionStateFile.setText(payload)
+    broadcastSelectionState(next)
+  }
+
   function syncSelection() {
     if (visibleEntries.length === 0) {
       selectedEntryId = ""
@@ -333,6 +386,8 @@ Panel {
   }
 
   function persistWidgetSettings(values) {
+    if (stateEntryId === "" && legacyRememberedEntryId !== "")
+      writeSelectionState(legacyRememberedEntryId)
     // Quattro persists inline widget settings in shell.json and pushes them
     // live to every monitor. Keep every existing setting, including settings
     // introduced by future versions, and apply only the requested overrides.
@@ -349,8 +404,9 @@ Panel {
   }
 
   function persistSelection(entryId) {
-    if (String(entryId || "").trim() === rememberedEntryId) return
-    persistWidgetSettings({ lastSelectedEntryId: entryId })
+    var next = Model.cleanEntryId(entryId)
+    if (next === "" || (next === stateEntryId && next === rememberedEntryId)) return
+    writeSelectionState(next)
   }
 
   function setShowValue(enabled) {
@@ -1067,6 +1123,8 @@ Panel {
     return Model.autoTextSafe(statusMessage() || root.tr("app.name"))
   }
 
+  Component.onCompleted: reloadSelectionState()
+  onSelectionStatePathChanged: if (selectionStateInitialized) reloadSelectionState()
   onEntriesChanged: Qt.callLater(syncSelection)
   onConfiguredProviderChanged: Qt.callLater(syncSelection)
   onRememberedEntryIdChanged: Qt.callLater(restoreRememberedSelection)

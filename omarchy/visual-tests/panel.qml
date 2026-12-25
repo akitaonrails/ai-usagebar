@@ -54,10 +54,11 @@ ShellRoot {
   function prepare() {
     var s = scenarios[scenario]
     applyTheme(s.theme)
-    var settings = { reportBinary: binary(s.weekly), showPriorities: true, uiLocale: "en", lastSelectedEntryId: s.entry }
+    var settings = { reportBinary: binary(s.weekly), showPriorities: true, uiLocale: "en" }
     for (var key in s.settings) settings[key] = s.settings[key]
     panel.priorityOpen = false
     panel.settings = settings
+    panel.applySelectionState(s.entry)
     panel.refresh()
     settle.restart()
   }

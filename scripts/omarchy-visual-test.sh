@@ -25,13 +25,15 @@ cleanup() {
 }
 trap cleanup EXIT
 capture_dir="$scratch/output"
-mkdir -- "$capture_dir"
+cache_dir="$scratch/cache"
+mkdir -- "$capture_dir" "$cache_dir"
 
 ln -s -- "$shell_root/Commons" "$scratch/Commons"
 ln -s -- "$shell_root/Ui" "$scratch/Ui"
 ln -s -- "$repo_root/omarchy" "$scratch/Usage"
 ln -s -- "$repo_root/omarchy/visual-tests/shell.qml" "$scratch/shell.qml"
 
+XDG_CACHE_HOME="$cache_dir" \
 AI_USAGEBAR_VISUAL_OUTPUT_DIR="$capture_dir" \
 QT_QPA_PLATFORM=offscreen \
 timeout 15 quickshell -p "$scratch" --no-color \
@@ -69,6 +71,7 @@ else
 fi
 env "${render_env[@]}" \
 PATH="$panel_root/bin:$PATH" \
+XDG_CACHE_HOME="$cache_dir" \
 AI_USAGEBAR_VISUAL_OUTPUT_DIR="$capture_dir" \
 AI_USAGEBAR_VISUAL_BIN_DIR="$panel_root/bin" \
 QT_QPA_PLATFORM=offscreen \
