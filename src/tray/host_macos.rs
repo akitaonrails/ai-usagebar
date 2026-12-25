@@ -361,6 +361,7 @@ fn run_loop(lock: SingleInstance) -> Result<(), String> {
                 if let Some(exe) = exe {
                     // launchd may end this process before `LoopDestroyed` runs, and
                     // the tray it starts tries the lock only once.
+                    let _ = state.worker.send(WorkerCmd::Shutdown);
                     super::device_login::stop_all();
                     drop(lock.take());
                     let _ = relaunch(&exe, startup::restart_job);
@@ -2315,7 +2316,15 @@ fn find_classed_button(view: &NSView, class: &AnyClass) -> Option<Retained<NSBut
 struct SingleInstance {
     // Held until an update hands over to the new tray, else for the process
     // lifetime, so the exclusive flock stays taken.
-    _lock: File,
+    file: File,
+}
+
+impl Drop for SingleInstance {
+    fn drop(&mut self) {
+        // Release immediately even if a concurrently forked helper still
+        // briefly holds a copy of the descriptor before exec.
+        let _ = FileExt::unlock(&self.file);
+    }
 }
 
 impl SingleInstance {
@@ -2345,7 +2354,7 @@ impl SingleInstance {
             .ok()?;
         file.try_lock_exclusive().ok()?;
         let _ = writeln!(&file, "{}", std::process::id());
-        Some(Self { _lock: file })
+        Some(Self { file })
     }
 }
 
