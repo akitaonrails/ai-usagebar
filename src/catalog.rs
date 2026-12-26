@@ -650,6 +650,56 @@ mod tests {
     }
 
     #[test]
+    fn cursor_counts_keychain_only_agent_login_as_configured() {
+        let cfg = Config::default();
+
+        let pure = statuses_with(&cfg, &bare());
+        assert!(!row(&pure, "cursor").configured);
+
+        let with_keychain = statuses_with_resolver(&cfg, &bare(), Path::to_path_buf, || true);
+        assert!(row(&with_keychain, "cursor").configured);
+
+        let no_keychain = statuses_with_resolver(&cfg, &bare(), Path::to_path_buf, || false);
+        assert!(!row(&no_keychain, "cursor").configured);
+    }
+
+    #[test]
+    fn cursor_skips_keychain_probe_when_a_file_exists() {
+        let env_none = |_: &str| false;
+        let cmd_none = |_: &[PathBuf]| false;
+
+        let mut ide_cfg = Config::default();
+        let db = PathBuf::from("/custom/cursor/state.vscdb");
+        ide_cfg.cursor.db_path = Some(db.clone());
+        let ide_exists = |path: &Path| path == db;
+        let ide_probes = probes(&env_none, &ide_exists, &cmd_none);
+        let ide_rows = statuses_with_resolver(&ide_cfg, &ide_probes, Path::to_path_buf, || {
+            panic!("keychain probe must not run when Cursor state.vscdb exists")
+        });
+        assert!(row(&ide_rows, "cursor").configured);
+
+        let mut agent_cfg = Config::default();
+        let auth = PathBuf::from("/custom/cursor/auth.json");
+        agent_cfg.cursor.agent_auth_path = Some(auth.clone());
+        let agent_exists = |path: &Path| path == auth;
+        let agent_probes = probes(&env_none, &agent_exists, &cmd_none);
+        let rows = statuses_with_resolver(&agent_cfg, &agent_probes, Path::to_path_buf, || {
+            panic!("keychain probe must not run when Cursor auth.json exists")
+        });
+        assert!(row(&rows, "cursor").configured);
+    }
+
+    #[test]
+    fn cursor_skips_ambient_keychain_when_agent_auth_path_is_explicit() {
+        let mut cfg = Config::default();
+        cfg.cursor.agent_auth_path = Some(PathBuf::from("/custom/cursor/auth.json"));
+        let rows = statuses_with_resolver(&cfg, &bare(), Path::to_path_buf, || {
+            panic!("explicit agent_auth_path must not fall back to the ambient Keychain")
+        });
+        assert!(!row(&rows, "cursor").configured);
+    }
+
+    #[test]
     fn an_anthropic_named_account_counts_as_configured() {
         let mut cfg = Config::default();
         let custom = PathBuf::from("/accounts/work/.credentials.json");
