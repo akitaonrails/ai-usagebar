@@ -1590,21 +1590,51 @@ struct RegisteredCodex {
     already_existed: bool,
 }
 
+enum CodexLoginOutcome {
+    Ok,
+    Failed(i32),
+    NotFound,
+    StartFailed(std::io::Error),
+}
+
 /// `account add <label> --codex`: register the account, then either adopt the
 /// live `~/.codex` login or sign a new one in under the account's own
 /// `CODEX_HOME`.
 fn add_codex(label: &str, login: bool, adopt: bool) -> i32 {
-    let shown = sanitize_untrusted_line(label);
     let config_path = crate::config::resolved_path().or_else(crate::config::default_path);
     let home = crate::cache::home_dir();
-    let registration = match (config_path, home) {
-        (Some(config_path), Ok(home)) => register_codex_at(&config_path, label, &home),
-        (None, _) => Err(AppError::Other(
-            "could not resolve a config.toml path (no home directory?)".into(),
-        )),
-        (_, Err(error)) => Err(error),
+    let (config, home) = match (config_path, home) {
+        (Some(config), Ok(home)) => (config, home),
+        (None, _) => {
+            let shown = sanitize_untrusted_line(label);
+            eprintln!(
+                "ai-usagebar account: could not add Codex account {shown:?}: \
+                 could not resolve a config.toml path (no home directory?)"
+            );
+            return 1;
+        }
+        (_, Err(error)) => {
+            let shown = sanitize_untrusted_line(label);
+            eprintln!(
+                "ai-usagebar account: could not add Codex account {shown:?}: {}",
+                printable(&error)
+            );
+            return 1;
+        }
     };
-    let registration = match registration {
+    add_codex_at(&config, &home, label, login, adopt, run_codex_login)
+}
+
+fn add_codex_at(
+    config_path: &Path,
+    home: &Path,
+    label: &str,
+    login: bool,
+    adopt: bool,
+    run_login: impl FnOnce(&Path) -> CodexLoginOutcome,
+) -> i32 {
+    let shown = sanitize_untrusted_line(label);
+    let registration = match register_codex_at(config_path, label, home) {
         Ok(registration) => registration,
         Err(error) => {
             eprintln!(
@@ -1638,7 +1668,7 @@ fn add_codex(label: &str, login: bool, adopt: bool) -> i32 {
         .to_path_buf();
     if adopt {
         let adopted = Config::load_from(&registration.config_path).and_then(|config| {
-            let default = codex_switch_slot(&config)?;
+            let default = codex_switch_slot_with(&config, home.join(".codex").join("auth.json"))?;
             let account = config
                 .openai
                 .accounts
@@ -1674,29 +1704,36 @@ fn add_codex(label: &str, login: bool, adopt: bool) -> i32 {
     }
     println!("Opening `codex login` for {shown:?}; your default Codex login is untouched.");
     println!();
-    let mut command = codex_login_command(&codex_home);
-    match command.status() {
-        Ok(status) if status.success() => {
+    match run_login(&codex_home) {
+        CodexLoginOutcome::Ok => {
             let _ = restamp_config(&registration.config_path);
             0
         }
-        Ok(status) => {
+        CodexLoginOutcome::Failed(code) => {
             eprintln!(
-                "`codex login` exited with status {}. The account remains registered; retry with:\n\n  {login_command}\n",
-                status.code().unwrap_or(-1)
+                "`codex login` exited with status {code}. The account remains registered; retry with:\n\n  {login_command}\n"
             );
             1
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        CodexLoginOutcome::NotFound => {
             eprintln!(
                 "`codex` was not found on PATH. The account remains registered; sign in with:\n\n  {login_command}\n"
             );
             1
         }
-        Err(error) => {
+        CodexLoginOutcome::StartFailed(error) => {
             eprintln!("could not start `codex login`: {}", printable(&error));
             1
         }
+    }
+}
+
+fn run_codex_login(codex_home: &Path) -> CodexLoginOutcome {
+    match codex_login_command(codex_home).status() {
+        Ok(status) if status.success() => CodexLoginOutcome::Ok,
+        Ok(status) => CodexLoginOutcome::Failed(status.code().unwrap_or(-1)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => CodexLoginOutcome::NotFound,
+        Err(error) => CodexLoginOutcome::StartFailed(error),
     }
 }
 
