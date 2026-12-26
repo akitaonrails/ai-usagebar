@@ -2449,7 +2449,11 @@ mod tests {
         .unwrap();
 
         assert!(codex_label_is_active(&config_path, &default_auth, "work"));
-        assert!(!codex_label_is_active(&config_path, &default_auth, "personal"));
+        assert!(!codex_label_is_active(
+            &config_path,
+            &default_auth,
+            "personal"
+        ));
 
         std::fs::write(&custom_default, other_login).unwrap();
         assert!(!codex_label_is_active(&config_path, &default_auth, "work"));
