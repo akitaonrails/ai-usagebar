@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: `ai-usagebar vendors` and the tray provider catalog detect Keychain-only `cursor-agent` logins.**
+  `catalog::statuses` now falls back to `cursor::db::read_agent_keychain_token()`
+  when neither Cursor IDE's `state.vscdb` nor `~/.cursor/auth.json` exists and
+  `[cursor] agent_auth_path` is unset, so headless `cursor-agent` logins stored
+  in the macOS login Keychain report `configured: true` (#826).
+
 ## [1.63.0] — 2026-12-25
 
 ### Added
