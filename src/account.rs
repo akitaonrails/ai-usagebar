@@ -1666,9 +1666,10 @@ fn add_codex_at(
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
+    let default_auth_path = home.join(".codex").join("auth.json");
     if adopt {
         let adopted = Config::load_from(&registration.config_path).and_then(|config| {
-            let default = codex_switch_slot_with(&config, home.join(".codex").join("auth.json"))?;
+            let default = codex_switch_slot_with(&config, default_auth_path)?;
             let account = config
                 .openai
                 .accounts
@@ -1702,6 +1703,21 @@ fn add_codex_at(
         println!("Sign in later with:\n\n  {login_command}\n");
         return 0;
     }
+
+    // After a Codex account has been adopted or switched into the default
+    // `auth.json` slot, an isolated `CODEX_HOME` login for that same active
+    // label would create a second live copy of its rotating refresh token and
+    // block subsequent switches. Reauthenticate it in the default slot instead,
+    // or switch Codex to another account first.
+    if codex_label_is_active(&registration.config_path, &default_auth_path, label) {
+        eprintln!(
+            "Cannot open an isolated login for {shown:?} while it is the active Codex login; \
+             that would leave two live copies of its rotating credential. Run plain \
+             `codex login` to reauthenticate it, or switch Codex to another account first."
+        );
+        return 1;
+    }
+
     println!("Opening `codex login` for {shown:?}; your default Codex login is untouched.");
     println!();
     match run_login(&codex_home) {
@@ -1726,6 +1742,19 @@ fn add_codex_at(
             1
         }
     }
+}
+
+fn codex_label_is_active(config_path: &Path, default_path: &Path, label: &str) -> bool {
+    let Ok(config) = Config::load_from(config_path) else {
+        return false;
+    };
+    let default = config
+        .openai
+        .codex_auth_path
+        .as_deref()
+        .unwrap_or(default_path);
+    crate::openai::account::resolve_active_label(default, &config.openai.accounts).as_deref()
+        == Some(label)
 }
 
 fn run_codex_login(codex_home: &Path) -> CodexLoginOutcome {
