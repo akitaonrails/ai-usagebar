@@ -2363,6 +2363,99 @@ mod tests {
     }
 
     #[test]
+    fn add_codex_refuses_isolated_login_while_account_is_active() {
+        let temporary = tempfile::TempDir::new().unwrap();
+        let home = temporary.path();
+        let config_path = home.join("config.toml");
+        let default_auth = home.join(".codex").join("auth.json");
+        let work_auth = home.join(".codex-work").join("auth.json");
+        let personal_auth = home.join(".codex-personal").join("auth.json");
+        let work_login = r#"{"tokens":{"account_id":"acct-work"}}"#;
+
+        std::fs::create_dir_all(default_auth.parent().unwrap()).unwrap();
+        std::fs::write(&default_auth, work_login).unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "[[openai.accounts]]\nlabel = \"work\"\ncodex_auth_path = {:?}\n\n\
+                 [[openai.accounts]]\nlabel = \"personal\"\ncodex_auth_path = {:?}\n",
+                work_auth.display().to_string(),
+                personal_auth.display().to_string()
+            ),
+        )
+        .unwrap();
+
+        let adopt_exit = add_codex_at(&config_path, home, "work", false, true, |_| {
+            panic!("adopt must not run isolated login")
+        });
+        assert_eq!(adopt_exit, 0);
+
+        let mut login_called = false;
+        let active_exit = add_codex_at(&config_path, home, "work", true, false, |_| {
+            login_called = true;
+            CodexLoginOutcome::Ok
+        });
+        assert_eq!(active_exit, 1);
+        assert!(!login_called);
+        assert!(!work_auth.exists());
+
+        let mut no_login_called = false;
+        let no_login_exit = add_codex_at(&config_path, home, "work", false, false, |_| {
+            no_login_called = true;
+            CodexLoginOutcome::Ok
+        });
+        assert_eq!(no_login_exit, 0);
+        assert!(!no_login_called);
+
+        let mut login_dir = None;
+        let inactive_exit = add_codex_at(&config_path, home, "personal", true, false, |dir| {
+            login_dir = Some(dir.to_path_buf());
+            CodexLoginOutcome::Ok
+        });
+        assert_eq!(inactive_exit, 0);
+        assert_eq!(login_dir.as_deref(), personal_auth.parent());
+    }
+
+    #[test]
+    fn codex_label_is_active_respects_configured_codex_auth_path() {
+        let temporary = tempfile::TempDir::new().unwrap();
+        let home = temporary.path();
+        let config_path = home.join("config.toml");
+        let default_auth = home.join(".codex").join("auth.json");
+        let custom_dir = home.join("custom");
+        let custom_default = custom_dir.join("auth.json");
+        let work_dir = home.join(".codex-work");
+        let work_auth = work_dir.join("auth.json");
+        let work_login = r#"{"tokens":{"account_id":"acct-work"}}"#;
+        let other_login = r#"{"tokens":{"account_id":"acct-other"}}"#;
+
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::write(&custom_default, work_login).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(
+            work_dir.join(".auth.json.ai-usagebar-account.json"),
+            r#"{"account_id":"acct-work"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "[openai]\ncodex_auth_path = {:?}\n\n\
+                 [[openai.accounts]]\nlabel = \"work\"\ncodex_auth_path = {:?}\n",
+                custom_default.display().to_string(),
+                work_auth.display().to_string()
+            ),
+        )
+        .unwrap();
+
+        assert!(codex_label_is_active(&config_path, &default_auth, "work"));
+        assert!(!codex_label_is_active(&config_path, &default_auth, "personal"));
+
+        std::fs::write(&custom_default, other_login).unwrap();
+        assert!(!codex_label_is_active(&config_path, &default_auth, "work"));
+    }
+
+    #[test]
     fn status_lines_list_codex_accounts_and_flag_an_unmanaged_login() {
         let report = serde_json::json!({
             "desktop": null,
