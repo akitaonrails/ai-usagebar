@@ -107,20 +107,26 @@ pub fn statuses(cfg: &Config) -> Vec<VendorStatus> {
                 .any(|path| crate::cline::creds::read_from(path).is_some())
         },
     };
-    statuses_with_resolver(cfg, &probes, crate::supergrok::resolve_grok_binary)
+    statuses_with_resolver(
+        cfg,
+        &probes,
+        crate::supergrok::resolve_grok_binary,
+        keychain_has_cursor,
+    )
 }
 
 /// One row per [`VendorId::all`], in that canonical order — so a provider
 /// added to the enum appears in every frontend with no frontend change, which
 /// is the whole point.
 pub fn statuses_with(cfg: &Config, probes: &Probes) -> Vec<VendorStatus> {
-    statuses_with_resolver(cfg, probes, Path::to_path_buf)
+    statuses_with_resolver(cfg, probes, Path::to_path_buf, || false)
 }
 
 fn statuses_with_resolver(
     cfg: &Config,
     probes: &Probes,
     resolve_grok_binary: impl FnOnce(&Path) -> PathBuf,
+    keychain_has_cursor: impl Fn() -> bool,
 ) -> Vec<VendorStatus> {
     let grok_binary = resolve_grok_binary(&cfg.supergrok.grok_binary);
     VendorId::all()
@@ -135,7 +141,8 @@ fn statuses_with_resolver(
                 short_name: id.short_name(),
                 kind: id.auth_kind(),
                 enabled: cfg.is_enabled(id),
-                configured: !needs_credential || credential_present(cfg, id, probes, &grok_binary),
+                configured: !needs_credential
+                    || credential_present(cfg, id, probes, &grok_binary, &keychain_has_cursor),
                 needs_credential,
                 env: cfg.api_key_env_for(id).to_string(),
                 login: id.login_command(),
@@ -148,7 +155,13 @@ fn statuses_with_resolver(
 /// documents an environment variable is satisfied by it — the OAuth ones
 /// included, where it is the headless override — and then by an inline
 /// `api_key`, and only then by its own login artifact.
-fn credential_present(cfg: &Config, id: VendorId, probes: &Probes, grok_binary: &Path) -> bool {
+fn credential_present(
+    cfg: &Config,
+    id: VendorId,
+    probes: &Probes,
+    grok_binary: &Path,
+    keychain_has_cursor: &dyn Fn() -> bool,
+) -> bool {
     if id == VendorId::Fireworks
         && cfg
             .fireworks
@@ -245,20 +258,25 @@ fn credential_present(cfg: &Config, id: VendorId, probes: &Probes, grok_binary: 
         // Kimi takes a key or the Kimi Code CLI's own OAuth login.
         VendorId::Kimi => any_exists(probes, [kimi_credentials_path(cfg)]),
         // Cursor reads the IDE's state database, falling back to the headless
-        // `cursor-agent` CLI's login file — either one means signed in.
-        VendorId::Cursor => any_exists(
-            probes,
-            [
-                cfg.cursor
-                    .db_path
-                    .clone()
-                    .map_or_else(crate::cursor::db::default_db_path, Ok),
-                cfg.cursor
-                    .agent_auth_path
-                    .clone()
-                    .map_or_else(crate::cursor::db::default_agent_auth_path, Ok),
-            ],
-        ),
+        // `cursor-agent` CLI's login file or (on macOS) its login Keychain
+        // item. Skip the ambient Keychain when `agent_auth_path` is explicitly
+        // configured.
+        VendorId::Cursor => {
+            let file = any_exists(
+                probes,
+                [
+                    cfg.cursor
+                        .db_path
+                        .clone()
+                        .map_or_else(crate::cursor::db::default_db_path, Ok),
+                    cfg.cursor
+                        .agent_auth_path
+                        .clone()
+                        .map_or_else(crate::cursor::db::default_agent_auth_path, Ok),
+                ],
+            );
+            file || (cfg.cursor.agent_auth_path.is_none() && keychain_has_cursor())
+        }
         VendorId::Kiro => any_exists(
             probes,
             [cfg.kiro
@@ -351,6 +369,10 @@ fn keychain_has_claude() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn keychain_has_claude() -> bool {
     false
+}
+
+fn keychain_has_cursor() -> bool {
+    crate::cursor::db::read_agent_keychain_token().is_some()
 }
 
 /// `vendors --json`: the catalog as one JSON document.
@@ -612,13 +634,18 @@ mod tests {
         let unresolved = statuses_with(&cfg, &probes);
         assert!(!row(&unresolved, "supergrok").configured);
 
-        let resolved = statuses_with_resolver(&cfg, &probes, |configured| {
-            assert_eq!(configured, default_bin);
-            unified_bin.clone()
-        });
+        let resolved = statuses_with_resolver(
+            &cfg,
+            &probes,
+            |configured| {
+                assert_eq!(configured, default_bin);
+                unified_bin.clone()
+            },
+            || false,
+        );
         assert!(row(&resolved, "supergrok").configured);
 
-        let missing = statuses_with_resolver(&cfg, &probes, Path::to_path_buf);
+        let missing = statuses_with_resolver(&cfg, &probes, Path::to_path_buf, || false);
         assert!(!row(&missing, "supergrok").configured);
     }
 
