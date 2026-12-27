@@ -2571,8 +2571,10 @@ assert.equal(resolvedTheme('system'), 'light');
   // A 5h session keeps its 3 minutes.
   assert.equal(pace(at(18000, 170), now), null);
   assert.equal(paceWarmupHint(at(18000, 170)), 'The pace shows after the first 3m of each window.');
-  // Nothing spent, no window, or already projecting: no warm-up note.
+  // Nothing spent, already spent, no window, or already projecting: no warm-up note.
   assert.equal(paceWarmupText({ ...young, usedPercent: 0 }, now), '');
+  assert.equal(paceWarmupMs({ ...young, usedPercent: 100 }, now), 0);
+  assert.equal(paceWarmupText({ ...young, usedPercent: 100 }, now), '');
   assert.equal(paceWarmupText({ ...young, window: 0 }, now), '');
   assert.equal(paceWarmupText(at(week, 7200), now), '');
 }
