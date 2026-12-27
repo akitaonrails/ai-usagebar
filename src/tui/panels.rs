@@ -946,7 +946,7 @@ pub(crate) fn sections_with_metadata_for(
                 VendorSnapshot::OpenCodeGo(s) => opencode_go_sections(s, now, pace_tolerance),
                 VendorSnapshot::CommandCode(s) => commandcode_sections(s, now),
                 VendorSnapshot::Ollama(s) => ollama_sections(s, now, pace_tolerance),
-                VendorSnapshot::Custom(s) => custom_sections(s),
+                VendorSnapshot::Custom(s) => custom_sections(s, now),
                 VendorSnapshot::Cline(s) => cline_sections(s, now),
                 VendorSnapshot::DeepRelay(s) => deeprelay_sections(s, now),
                 VendorSnapshot::Mistral(s) => mistral_sections(s, now),
@@ -2297,11 +2297,10 @@ fn grok_sections(s: &crate::usage::GrokSnapshot, prefs: DisplayPrefs) -> Section
 }
 
 /// A user-declared `[[custom]]` provider: the plan (if the response carried
-/// one), one gauge per configured metric, then the free-form text rows. The
-/// vendor never states a reset countdown of its own; a metric's `resets_at`
-/// and optional exact `window_secs` ride along as reset metadata so every
-/// frontend paces it exactly like a built-in.
-fn custom_sections(s: &crate::custom::types::CustomSnapshot) -> SectionBuilder {
+/// one), one gauge per configured metric, then the free-form text rows. A
+/// metric's `resets_at` and optional exact `window_secs` also ride along as
+/// reset metadata so every frontend paces it exactly like a built-in.
+fn custom_sections(s: &crate::custom::types::CustomSnapshot, now: DateTime<Utc>) -> SectionBuilder {
     let mut v = SectionBuilder::new(vec![
         Section::Title {
             left: s.plan.clone().unwrap_or_default(),
@@ -2311,12 +2310,23 @@ fn custom_sections(s: &crate::custom::types::CustomSnapshot) -> SectionBuilder {
     ]);
     for metric in &s.metrics {
         let pct = metric.pct.min(100);
+        let mut footnote = metric.footnote.clone();
+        if metric.resets_at.is_some() {
+            // The reset leads, as in every other footnote: frontends that draw
+            // their own countdown strip it from there and keep the amounts.
+            let reset = format!("Resets in {}", countdown::format(metric.resets_at, now));
+            footnote = if footnote.is_empty() {
+                reset
+            } else {
+                format!("{reset} · {footnote}")
+            };
+        }
         let section = Section::Metric {
             label: metric.label.clone(),
             pct,
             severity: severity_for(i32::from(pct)),
             value_label: format!("{pct}%"),
-            footnote: metric.footnote.clone(),
+            footnote,
         };
         match metric.window_secs {
             Some(secs) => v.push_metric_in_window(
@@ -6690,15 +6700,17 @@ mod tests {
         assert!(matches!(
             &sections[2].section,
             Section::Metric { label, pct, value_label, footnote, .. }
-                if label == "Session" && *pct == 40 && value_label == "40%" && footnote == "40 of 100"
+                if label == "Session" && *pct == 40 && value_label == "40%"
+                    && footnote == "Resets in 3h 00m · 40 of 100"
         ));
         assert_eq!(sections[2].reset_at, Some(session_reset));
         assert_eq!(sections[2].window, Some(chrono::Duration::hours(5)));
         // An over-100 percentage is clamped for the gauge; no window is invented.
         assert!(matches!(
             &sections[3].section,
-            Section::Metric { label, pct, value_label, .. }
+            Section::Metric { label, pct, value_label, footnote, .. }
                 if label == "Monthly" && *pct == 100 && value_label == "100%"
+                    && footnote == "Resets in 12d 0h"
         ));
         assert_eq!(sections[3].reset_at, Some(monthly_reset));
         assert_eq!(sections[3].window, None);
@@ -6714,6 +6726,24 @@ mod tests {
         assert_eq!(cells[0].0, "Session 40%");
         assert_eq!(cells[1].0, "Monthly 120%");
         assert_eq!(headline_pct(&snapshot), Some(40));
+
+        // Without a reset the footnote is the amounts alone.
+        let no_reset = VendorSnapshot::Custom(CustomSnapshot {
+            plan: None,
+            metrics: vec![CustomMetric {
+                label: "Storage".into(),
+                pct: 40,
+                footnote: "40 of 100".into(),
+                resets_at: None,
+                window_secs: None,
+            }],
+            texts: vec![],
+        });
+        let sections = sections_with_metadata_for(&ready(no_reset), now(), 5);
+        assert!(matches!(
+            &sections[2].section,
+            Section::Metric { footnote, .. } if footnote == "40 of 100"
+        ));
 
         // No plan and no texts: an empty title, no trailing spacer, no bar.
         let bare = VendorSnapshot::Custom(CustomSnapshot {
