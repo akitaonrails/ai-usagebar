@@ -1372,8 +1372,8 @@ export function stripCommand(layout, cards) {
   const stars = {};
   if (visible.length) {
     for (const card of visible) {
-      const wanted = Array.isArray(source[card.id]) ? source[card.id] : [];
-      if (!wanted.length) continue;
+      if (!Array.isArray(source[card.id])) continue;
+      const wanted = source[card.id];
       const keys = [];
       for (const row of card.rows || []) {
         const key = rowKey(row);
@@ -1382,7 +1382,9 @@ export function stripCommand(layout, cards) {
       for (const key of wanted) {
         if (keys.indexOf(key) < 0) keys.push(key);
       }
-      if (keys.length) stars[card.id] = keys.slice(0, MAX_STARS_PER_PROVIDER);
+      // Keep an explicit empty list as a tombstone so the host does not treat
+      // an all-unstarred layout as first-launch defaults (src/tray/strip.rs).
+      stars[card.id] = keys.slice(0, MAX_STARS_PER_PROVIDER);
     }
   } else {
     for (const id of Object.keys(source)) stars[id] = source[id];

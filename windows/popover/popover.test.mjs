@@ -2199,7 +2199,7 @@ assert.equal(resolvedTheme('system'), 'light');
   assert.deepEqual(restored.stars.openai, []);
   assert.equal(seedStars(restored, cards), restored);
   assert.deepEqual(syncLayout(restored, ['anthropic', 'openai']).stars.openai, []);
-  assert.deepEqual(stripCommand(off, cards).stars, { anthropic: ['metric:Weekly'] });
+  assert.deepEqual(stripCommand(off, cards).stars, { anthropic: ['metric:Weekly'], openai: [] });
 }
 
 {
