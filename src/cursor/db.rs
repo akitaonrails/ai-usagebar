@@ -173,10 +173,27 @@ pub fn read_agent_keychain_token() -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
-/// `security find-generic-password -s <service> -a <account> -w`, read-only;
-/// the secret arrives on stdout, never in argv.
+/// Check whether `cursor-agent`'s access-token item exists in the macOS login
+/// Keychain without decrypting its secret (`-w` omitted). Catalog status checks
+/// run on startup and `vendors`, even when Cursor is disabled, so an
+/// attribute-only lookup avoids triggering a Keychain ACL prompt or pulling the
+/// plaintext token into memory just to discard it.
 #[cfg(target_os = "macos")]
-fn agent_keychain_command() -> std::process::Command {
+pub fn has_agent_keychain_token() -> bool {
+    agent_keychain_exists_command()
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn has_agent_keychain_token() -> bool {
+    false
+}
+
+/// Shared base command for `cursor-agent`'s Keychain item: read-only
+/// `security find-generic-password` with vendor secrets scrubbed from the env.
+#[cfg(target_os = "macos")]
+fn agent_keychain_base_command() -> std::process::Command {
     let mut command = std::process::Command::new("/usr/bin/security");
     command
         .args([
@@ -185,7 +202,6 @@ fn agent_keychain_command() -> std::process::Command {
             AGENT_KEYCHAIN_SERVICE,
             "-a",
             AGENT_KEYCHAIN_ACCOUNT,
-            "-w",
         ])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -193,6 +209,24 @@ fn agent_keychain_command() -> std::process::Command {
     for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
         command.env_remove(var);
     }
+    command
+}
+
+/// `security find-generic-password -s <service> -a <account> -w`, read-only;
+/// the secret arrives on stdout, never in argv.
+#[cfg(target_os = "macos")]
+fn agent_keychain_command() -> std::process::Command {
+    let mut command = agent_keychain_base_command();
+    command.arg("-w");
+    command
+}
+
+/// Attribute-only `security find-generic-password` without `-w`, discarding
+/// stdout so presence checks never decrypt item data.
+#[cfg(target_os = "macos")]
+fn agent_keychain_exists_command() -> std::process::Command {
+    let mut command = agent_keychain_base_command();
+    command.stdout(std::process::Stdio::null());
     command
 }
 
@@ -782,18 +816,32 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn agent_keychain_lookup_scrubs_vendor_secret_env_vars() {
-        let command = agent_keychain_command();
-        assert_eq!(command.get_program(), "/usr/bin/security");
-        let removed: Vec<String> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(key, _)| key.to_string_lossy().into_owned())
-            .collect();
-        for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
-            assert!(
-                removed.iter().any(|key| key == var),
-                "expected {var} to be scrubbed from the cursor-agent keychain lookup"
-            );
+        for command in [agent_keychain_command(), agent_keychain_exists_command()] {
+            assert_eq!(command.get_program(), "/usr/bin/security");
+            let removed: Vec<String> = command
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(key, _)| key.to_string_lossy().into_owned())
+                .collect();
+            for var in crate::vendor::vendor_secret_env_vars_to_remove(&[]) {
+                assert!(
+                    removed.iter().any(|key| key == var),
+                    "expected {var} to be scrubbed from the cursor-agent keychain lookup"
+                );
+            }
         }
+    }
+
+    /// Catalog presence checks must not pass `-w`, so macOS does not decrypt
+    /// the item secret or raise a Keychain ACL prompt just to report whether
+    /// Cursor is configured.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn agent_keychain_exists_command_omits_secret_flag() {
+        let command = agent_keychain_exists_command();
+        let args: Vec<&std::ffi::OsStr> = command.get_args().collect();
+        assert!(!args.contains(&std::ffi::OsStr::new("-w")), "{args:?}");
+        assert!(args.contains(&std::ffi::OsStr::new(AGENT_KEYCHAIN_SERVICE)));
+        assert!(args.contains(&std::ffi::OsStr::new(AGENT_KEYCHAIN_ACCOUNT)));
     }
 }

@@ -12,10 +12,11 @@
   `CODEX_HOME=~/.codex-<label> codex login` and creating a second live copy of
   its rotating credential, matching Claude's `account add` guard (#824, #825).
 - **macOS: `ai-usagebar vendors` and the tray provider catalog detect Keychain-only `cursor-agent` logins.**
-  `catalog::statuses` now falls back to `cursor::db::read_agent_keychain_token()`
-  when neither Cursor IDE's `state.vscdb` nor `~/.cursor/auth.json` exists and
-  `[cursor] agent_auth_path` is unset, so headless `cursor-agent` logins stored
-  in the macOS login Keychain report `configured: true` (#826, #827).
+  `catalog::statuses` now checks for `cursor-agent`'s macOS login Keychain item
+  (attribute-only, without decrypting the secret) when neither Cursor IDE's
+  `state.vscdb` nor `~/.cursor/auth.json` exists and `[cursor] agent_auth_path`
+  is unset, so headless `cursor-agent` logins report `configured: true`
+  (#826, #827).
 
 ## [1.63.0] — 2026-12-25
 

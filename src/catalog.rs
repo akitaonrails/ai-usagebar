@@ -372,7 +372,7 @@ fn keychain_has_claude() -> bool {
 }
 
 fn keychain_has_cursor() -> bool {
-    crate::cursor::db::read_agent_keychain_token().is_some()
+    crate::cursor::db::has_agent_keychain_token()
 }
 
 /// `vendors --json`: the catalog as one JSON document.
