@@ -232,9 +232,12 @@ pub fn project(
     let fraction_at_reset = used_fraction + rate_per_ms * (remaining_ms as f64);
     let limit_reached_at = if fraction_at_reset > 1.0 && rate_per_ms > 0.0 {
         let ms_until_limit = ((1.0 - used_fraction) / rate_per_ms).round();
-        if ms_until_limit.is_finite() && ms_until_limit > 0.0 && ms_until_limit <= i64::MAX as f64 {
-            let reached = now + chrono::Duration::milliseconds(ms_until_limit as i64);
-            (reached < reset).then_some(reached)
+        if ms_until_limit.is_finite()
+            && ms_until_limit > 0.0
+            && ms_until_limit < remaining_ms as f64
+        {
+            now.checked_add_signed(chrono::Duration::milliseconds(ms_until_limit as i64))
+                .filter(|reached| *reached < reset)
         } else {
             None
         }

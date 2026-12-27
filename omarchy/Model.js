@@ -388,7 +388,7 @@ var PROJECTION_MIN_WINDOW_DIVISOR = 15
  * @returns {{fractionAtReset: number, projectedPercent: number, limitReachedAtMs: number|null, runsOut: boolean}|null}
  */
 function usageProjection(row, nowMs) {
-  if (!row || row.type !== "metric" || cleanText(row.group, 80) !== "" || cleanText(row.regen, 40) !== "")
+  if (!row || row.type !== "metric" || cleanText(row.group, 80) !== "" || cleanText(row.regen, 40) !== "" || row.headline === "value")
     return null
   var used = row.percent_precise !== null && row.percent_precise !== undefined
     && isFinite(Number(row.percent_precise))
@@ -410,9 +410,9 @@ function usageProjection(row, nowMs) {
   var fractionAtReset = usedFraction + ratePerMs * remainingMs
   var limitReachedAtMs = null
   if (fractionAtReset > 1 && ratePerMs > 0) {
-    var candidate = now + (1 - usedFraction) / ratePerMs
+    var candidate = Math.round(now + (1 - usedFraction) / ratePerMs)
     if (isFinite(candidate) && candidate > now && candidate < resetMs)
-      limitReachedAtMs = Math.round(candidate)
+      limitReachedAtMs = candidate
   }
   return {
     fractionAtReset: fractionAtReset,

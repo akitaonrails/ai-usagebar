@@ -896,8 +896,11 @@ figure ranks it below the shared windows.
 For a fresh, active fixed quota with an exact duration and reset time, the
 report includes `elapsed_percent` and, after at least 10% of the window has
 elapsed and usage is non-zero, `projected_percent`: what the final percentage
-would be at the current pace, capped at 999. An unknown duration or a refill
-budget does not get a projection.
+would be at the current pace, capped at 999. After at least one fifteenth of
+the window has elapsed with non-zero usage below 100%, the report also emits
+`runs_out_at` (an RFC 3339 UTC timestamp) when straight-line burn is on pace to
+reach 100% strictly before `reset_at`; it is omitted when usage will last until
+reset. An unknown duration or a refill budget does not get a projection.
 
 `ai-usagebar usage --json --trend` also records fresh quota samples in the local
 cache. After three samples, `spark` is a Unicode sparkline and `spark_points`

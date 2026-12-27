@@ -1824,16 +1824,17 @@ Panel {
     readonly property bool grouped: row ? String(row.group || "") !== "" : false
     readonly property string severity: !grouped && row ? String(row.severity || "") : ""
     readonly property color ragColor: root.severityColorOf(metricRow.severity)
+    readonly property bool paceElevated: root.colorCodeUsage && metricRow.paceRunsOut
+      && (metricRow.severity === "low" || metricRow.severity === "mid")
+    readonly property color effectiveRagColor: paceElevated ? root.themeOrange : metricRow.ragColor
     readonly property color labelColor: grouped ? root.dim : root.foreground
-    readonly property color valueColor: grouped ? metricRow.labelColor : metricRow.ragColor
+    readonly property color valueColor: grouped ? metricRow.labelColor : metricRow.effectiveRagColor
     readonly property color fillColor: grouped
       ? root.alpha(root.foreground, 0.38)
-      : (root.colorCodeUsage && metricRow.paceRunsOut && metricRow.severity === "low"
-        ? root.themeOrange
-        : metricRow.ragColor)
+      : metricRow.effectiveRagColor
     readonly property int indent: grouped ? Style.space(10) : 0
     readonly property string detailText: I18n.displayDetail(root.uiLocale, Model.metricDetail(row))
-    readonly property var paceProjectionData: root.paceProjection
+    readonly property var paceProjectionData: root.paceProjection && !(root.entry && root.entry.stale)
       ? Model.usageProjection(row, root.nowMs) : null
     readonly property bool paceRunsOut: paceProjectionData ? paceProjectionData.runsOut === true : false
     readonly property string paceText: paceProjectionData
@@ -1980,7 +1981,7 @@ Panel {
       leftPadding: metricRow.indent
       text: metricRow.paceText
       textFormat: Text.PlainText
-      color: metricRow.paceRunsOut ? root.themeOrange : root.dim
+      color: root.colorCodeUsage && metricRow.paceRunsOut ? root.themeOrange : root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.caption
       wrapMode: Text.WordWrap

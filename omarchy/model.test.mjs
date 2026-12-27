@@ -394,7 +394,9 @@ assert.match(panelSource, /persistWidgetSettings\(\{\s*paceMarker:\s*next\s*\}\)
 assert.match(panelSource, /markerPercent:\s*root\.paceMarker\s*\?\s*Model\.paceMarkerPercent\(/, 'the pace marker follows its setting');
 assert.match(panelSource, /Model\.booleanSetting\(setting\("paceProjection",\s*true\),\s*true\)/);
 assert.match(panelSource, /persistWidgetSettings\(\{\s*paceProjection:\s*next\s*\}\)/);
-assert.match(panelSource, /paceProjectionData:\s*root\.paceProjection\s*\?\s*Model\.usageProjection\(/, 'the pace forecast follows its setting');
+assert.match(panelSource, /paceProjectionData:\s*root\.paceProjection\s*&&\s*!\(root\.entry\s*&&\s*root\.entry\.stale\)\s*\?\s*Model\.usageProjection\(/, 'the pace forecast follows its setting and hides on stale entries');
+assert.match(panelSource, /paceElevated:\s*root\.colorCodeUsage\s*&&\s*metricRow\.paceRunsOut\s*&&\s*\(metricRow\.severity === "low" \|\| metricRow\.severity === "mid"\)/, 'pace elevation applies monotonically across low and mid severity bands');
+assert.match(panelSource, /text:\s*metricRow\.paceText[\s\S]*?color:\s*root\.colorCodeUsage\s*&&\s*metricRow\.paceRunsOut\s*\?\s*root\.themeOrange\s*:\s*root\.dim/, 'the pace forecast line respects colorCodeUsage');
 assert.match(panelSource, /Model\.normalizeBarWindow\(setting\("barWindow",\s*"auto"\)\)/);
 // The pin covers the bar value and its echoes (hero value, tooltip):
 // summary (bar label/chips) is pinned, while panel rows keep every pool.
@@ -1840,12 +1842,13 @@ assert.equal(model.shownPercent('x', 'left'), null);
   assert.equal(model.usageProjection(rowFor(20, 1), nowMs), null);
   assert.ok(model.usageProjection(rowFor(20, 2), nowMs) !== null);
 
-  // Spent, zero, refill, grouped, missing window/reset, or past reset stay quiet.
+  // Spent, zero, refill, grouped, value-headline, missing window/reset, or past reset stay quiet.
   for (const [name, overrides] of [
     ['spent', {percent: 100}],
     ['zero', {percent: 0}],
     ['refill budget', {regen: '2%'}],
     ['grouped sub-row', {group: 'Breakdown'}],
+    ['value headline', {headline: 'value'}],
     ['no window', {window_secs: null}],
     ['no reset', {reset_at: ''}],
     ['past reset', {reset_at: new Date(nowMs - 60000).toISOString()}],
@@ -1853,6 +1856,17 @@ assert.equal(model.shownPercent('x', 'left'), null);
   ]) {
     assert.equal(model.usageProjection(rowFor(50, 10, overrides), nowMs), null, `${name} has no pace projection`);
   }
+  // A rate barely over 100% whose rounded run-out lands on resetMs itself must
+  // not claim it runs out before reset.
+  const hairline = model.usageProjection({
+    type: 'metric',
+    label: 'Session',
+    percent: 50,
+    percent_precise: 50.0000001,
+    window_secs: 18000,
+    reset_at: new Date(nowMs + 9000 * 1000).toISOString()
+  }, nowMs);
+  assert.ok(hairline && !hairline.runsOut && hairline.limitReachedAtMs === null);
   assert.equal(model.usageProjection(null, nowMs), null);
   assert.equal(i18n.formatPaceProjection(null, nowMs, 'en', 'used'), '');
 }
