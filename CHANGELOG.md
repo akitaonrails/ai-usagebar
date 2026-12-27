@@ -1,5 +1,25 @@
 ## [Unreleased]
 
+### Added
+
+- **Straight-line pace projection (`runs_out_at`) and Omarchy pace forecast.**
+  `pacing::project` computes a Codenotch-style straight-line projection across
+  any timed quota window after the first fifteenth has elapsed, emitting an
+  optional `runs_out_at` UTC timestamp in `usage --json` when usage is on pace
+  to hit 100% before reset. The Omarchy Quattro plugin now displays the live
+  forecast beneath each timed meter (`On pace to run out in …` in amber when
+  running out early, or `On pace for … at reset`), elevates low-band
+  color-coded meters to amber when projected to run out, and adds a **Show pace
+  forecast** (`paceProjection`, default `true`) toggle under Settings → Display
+  in all 5 supported locales.
+
+### Fixed
+
+- **Antigravity: include elapsed and point pacing in panel and report details.**
+  `antigravity_sections` now enables pacing on active timed windows (matching
+  Claude, Codex, Grok Bot, and other timed providers) while leaving unstarted
+  windows without a reset unchanged.
+
 ## [1.63.0] — 2026-12-25
 
 ### Added

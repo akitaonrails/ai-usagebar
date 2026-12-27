@@ -213,6 +213,8 @@ var MESSAGES = {
     "toggle.brand_colors_desc": "Tints each provider's logo with its brand color, softened toward your foreground color. A usage warning color still wins. Off by default. Applies immediately.",
     "toggle.pace_marker": "Show pace marker",
     "toggle.pace_marker_desc": "Draw a tick on each panel meter where an even burn would sit by now, so being ahead of or behind pace reads at a glance. On by default. Applies immediately.",
+    "toggle.pace_projection": "Show pace forecast",
+    "toggle.pace_projection_desc": "Predict when a usage window will run out at the current pace, or where it is on pace to finish at reset. Hidden during the first fifteenth of a window. On by default. Applies immediately.",
     "bar_window.help": "Which quota the bar shows. Providers lacking it fall back to highest. Applies immediately.",
     "bar_window.auto": "Highest (auto)",
     "bar_window.session": "5-hour (session)",
@@ -295,6 +297,9 @@ var MESSAGES = {
     "reset.date": "{month} {day}",
     "reset.in": "Resets in {duration} · {clock}",
     "reset.regen": "Regenerates {regen} in {duration} · {clock}",
+    "pace.runs_out": "On pace to run out in {duration} · {clock}",
+    "pace.on_pace_used": "On pace for {percent}% at reset",
+    "pace.on_pace_left": "On pace for {percent}% left at reset",
     "updated.unavailable": "Updated time unavailable",
     "updated.just_now": "Updated just now",
     "updated.ago": "Updated {duration} ago",
@@ -426,6 +431,8 @@ var MESSAGES = {
     "toggle.brand_colors_desc": "Окрашивает логотип каждого провайдера в его фирменный цвет, смягчённый цветом интерфейса. Цвет предупреждения об usage приоритетнее. По умолчанию выкл. Применяется сразу.",
     "toggle.pace_marker": "Показывать отметку темпа",
     "toggle.pace_marker_desc": "Рисует риску на каждой полоске панели там, где был бы равномерный расход к этому моменту, чтобы опережение или отставание было видно сразу. По умолчанию вкл. Применяется сразу.",
+    "toggle.pace_projection": "Показывать прогноз темпа",
+    "toggle.pace_projection_desc": "Показывает, когда квота закончится при текущем темпе или сколько будет использовано к сбросу. Скрыто в первую пятнадцатую часть окна. По умолчанию вкл. Применяется сразу.",
     "bar_window.help": "Какую квоту показывает панель. Если окна нет — берётся наибольшая. Применяется сразу.",
     "bar_window.auto": "Наибольшая (auto)",
     "bar_window.session": "5 часов (session)",
@@ -508,6 +515,9 @@ var MESSAGES = {
     "reset.date": "{month} {day}",
     "reset.in": "Сброс через {duration} · {clock}",
     "reset.regen": "Восстановление {regen} через {duration} · {clock}",
+    "pace.runs_out": "Закончится при таком темпе через {duration} · {clock}",
+    "pace.on_pace_used": "По темпу: {percent}% к сбросу",
+    "pace.on_pace_left": "По темпу: останется {percent}% к сбросу",
     "updated.unavailable": "Время обновления недоступно",
     "updated.just_now": "Обновлено только что",
     "updated.ago": "Обновлено {duration} назад",
@@ -639,6 +649,8 @@ var MESSAGES = {
     "toggle.brand_colors_desc": "Pinta o logo de cada provedor com a cor da marca, suavizada pela cor de texto. A cor de alerta de uso continua valendo. Desativado por padrão. Aplica imediatamente.",
     "toggle.pace_marker": "Mostrar marcador de ritmo",
     "toggle.pace_marker_desc": "Desenha um traço em cada medidor do painel onde um consumo uniforme estaria agora, para ver de relance se você está acima ou abaixo do ritmo. Ativado por padrão. Aplica imediatamente.",
+    "toggle.pace_projection": "Mostrar previsão de ritmo",
+    "toggle.pace_projection_desc": "Prevê quando a cota vai acabar no ritmo atual ou quanto estará usado na redefinição. Oculto durante o primeiro décimo quinto da janela. Ativado por padrão. Aplica imediatamente.",
     "bar_window.help": "Qual cota a barra mostra. Sem essa janela, usa a maior. Aplica imediatamente.",
     "bar_window.auto": "Maior uso (auto)",
     "bar_window.session": "5 horas (session)",
@@ -721,6 +733,9 @@ var MESSAGES = {
     "reset.date": "{month} {day}",
     "reset.in": "Redefine em {duration} · {clock}",
     "reset.regen": "Regenera {regen} em {duration} · {clock}",
+    "pace.runs_out": "Neste ritmo, acaba em {duration} · {clock}",
+    "pace.on_pace_used": "No ritmo de {percent}% até a redefinição",
+    "pace.on_pace_left": "No ritmo de {percent}% restante na redefinição",
     "updated.unavailable": "Horário de atualização indisponível",
     "updated.just_now": "Atualizado agora",
     "updated.ago": "Atualizado há {duration}",
@@ -870,6 +885,8 @@ var MESSAGES = {
     "toggle.brand_colors_desc": "각 공급자 로고를 브랜드 색상으로 칠하되 전경색과 섞어 부드럽게 표시합니다. 사용량 경고 색상이 우선합니다. 기본값은 끔입니다. 즉시 적용됩니다.",
     "toggle.pace_marker": "속도 표시선 보기",
     "toggle.pace_marker_desc": "균등하게 사용했다면 지금 도달했을 위치에 패널 미터마다 눈금을 그려, 속도보다 앞서는지 뒤처지는지 한눈에 보이게 합니다. 기본값은 켬입니다. 즉시 적용됩니다.",
+    "toggle.pace_projection": "속도 예측 보기",
+    "toggle.pace_projection_desc": "현재 속도로 언제 한도가 소진되는지 또는 초기화 시 예상 사용량을 표시합니다. 기간의 처음 1/15 동안은 숨깁니다. 기본값은 켬입니다. 즉시 적용됩니다.",
     "bar_window.help": "상단 바에 표시할 할당량입니다. 해당 기간이 없는 제공자는 최고값으로 대체합니다. 즉시 적용됩니다.",
     "bar_window.auto": "최고값(자동)",
     "bar_window.session": "5시간(세션)",
@@ -934,6 +951,9 @@ var MESSAGES = {
     "reset.date": "{month} {day}일",
     "reset.in": "{duration} 후 초기화 · {clock}",
     "reset.regen": "{duration} 후 {regen} 재생성 · {clock}",
+    "pace.runs_out": "현재 속도로 {duration} 후 소진 · {clock}",
+    "pace.on_pace_used": "초기화 시 약 {percent}% 예상",
+    "pace.on_pace_left": "초기화 시 약 {percent}% 남을 예상",
     "updated.unavailable": "업데이트 시각 없음",
     "updated.just_now": "방금 업데이트됨",
     "updated.ago": "{duration} 전 업데이트됨",
@@ -1065,6 +1085,8 @@ var MESSAGES = {
     "toggle.brand_colors_desc": "Tiñe el logo de cada proveedor con el color de su marca, suavizado hacia el color de primer plano. El color de aviso de uso sigue teniendo prioridad. Desactivado por defecto. Se aplica de inmediato.",
     "toggle.pace_marker": "Mostrar marcador de ritmo",
     "toggle.pace_marker_desc": "Dibuja una marca en cada medidor del panel donde estaría un consumo uniforme a esta altura, para ver de un vistazo si vas por delante o por detrás del ritmo. Activado por defecto. Se aplica de inmediato.",
+    "toggle.pace_projection": "Mostrar previsión de ritmo",
+    "toggle.pace_projection_desc": "Predice cuándo se agotará la cuota al ritmo actual o dónde terminará al reiniciarse. Oculto durante el primer quinceavo de la ventana. Activado por defecto. Se aplica de inmediato.",
     "bar_window.help": "Qué cuota muestra la barra. Los proveedores que no la tienen usan la más alta. Se aplica de inmediato.",
     "bar_window.auto": "Mayor uso (auto)",
     "bar_window.session": "5 horas (session)",
@@ -1147,6 +1169,9 @@ var MESSAGES = {
     "reset.date": "{day} {month}",
     "reset.in": "Se reinicia en {duration} · {clock}",
     "reset.regen": "Regenera {regen} en {duration} · {clock}",
+    "pace.runs_out": "A este ritmo se agota en {duration} · {clock}",
+    "pace.on_pace_used": "A este ritmo: {percent}% al reinicio",
+    "pace.on_pace_left": "A este ritmo: {percent}% restante al reinicio",
     "updated.unavailable": "Hora de actualización no disponible",
     "updated.just_now": "Actualizado ahora mismo",
     "updated.ago": "Actualizado hace {duration}",
@@ -1294,6 +1319,14 @@ function isSameLocalDay(a, b) {
     && a.getDate() === b.getDate()
 }
 
+function formatClock(targetMs, nowMs, locale) {
+  var at = new Date(targetMs)
+  var clock = pad2(at.getHours()) + ":" + pad2(at.getMinutes())
+  if (!isSameLocalDay(at, new Date(Number(nowMs))))
+    clock = t(locale, "reset.date", { month: monthName(locale, at.getMonth()), day: at.getDate() }) + " " + clock
+  return clock
+}
+
 // Locale-aware copies of Model.formatReset / formatUpdated for panel display.
 function formatReset(resetAt, nowMs, locale, regen) {
   if (!resetAt) return ""
@@ -1301,10 +1334,7 @@ function formatReset(resetAt, nowMs, locale, regen) {
   if (!isFinite(resetMs)) return ""
   var remaining = resetMs - Number(nowMs)
   if (remaining <= 0) return t(locale, "reset.due")
-  var at = new Date(resetMs)
-  var clock = pad2(at.getHours()) + ":" + pad2(at.getMinutes())
-  if (!isSameLocalDay(at, new Date(Number(nowMs))))
-    clock = t(locale, "reset.date", { month: monthName(locale, at.getMonth()), day: at.getDate() }) + " " + clock
+  var clock = formatClock(resetMs, nowMs, locale)
   if (regen) {
     return t(locale, "reset.regen", {
       regen: regen,
@@ -1315,6 +1345,29 @@ function formatReset(resetAt, nowMs, locale, regen) {
   return t(locale, "reset.in", {
     duration: formatDuration(remaining, locale),
     clock: clock
+  })
+}
+
+function formatPaceProjection(projection, nowMs, locale, showAs) {
+  if (!projection || typeof projection !== "object") return ""
+  var now = Number(nowMs)
+  if (projection.runsOut && isFinite(projection.limitReachedAtMs) && isFinite(now)) {
+    var until = projection.limitReachedAtMs - now
+    if (until <= 0) return ""
+    return t(locale, "pace.runs_out", {
+      duration: formatDuration(until, locale),
+      clock: formatClock(projection.limitReachedAtMs, now, locale)
+    })
+  }
+  var projected = Number(projection.projectedPercent)
+  if (!isFinite(projected)) return ""
+  if (String(showAs || "") === "left") {
+    return t(locale, "pace.on_pace_left", {
+      percent: Math.max(0, Math.min(100, 100 - Math.round(projected)))
+    })
+  }
+  return t(locale, "pace.on_pace_used", {
+    percent: Math.max(0, Math.round(projected))
   })
 }
 

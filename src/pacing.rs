@@ -16,6 +16,12 @@ use chrono::{DateTime, Utc};
 /// icon. Mirrors claudebar's default `PACE_TOLERANCE=5`.
 pub const DEFAULT_TOLERANCE: u32 = 5;
 
+/// Minimum share of a window that must elapse before a straight-line pace
+/// projection is reported: one fifteenth of the window (20m of 5h, ~11h of
+/// 7d, 2d of 30d). Mirrors Codenotch's `UsageProjection` warm-up so a busy
+/// start does not produce noisy run-out warnings.
+pub const PROJECTION_MIN_WINDOW_DIVISOR: i64 = 15;
+
 /// A small enum captures the three visual pace states. Keeping the icon out
 /// of strings lets the TUI render `Style`-colored chars and the widget render
 /// raw glyphs without any string parsing on the other end.
@@ -164,6 +170,82 @@ pub fn calc(
         ratio_label,
         point_label,
     }
+}
+
+/// Straight-line pace projection: where a usage window ends up if consumption
+/// continues at the same rate it has averaged since the window opened.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UsageProjection {
+    /// Projected fraction of the limit used by the reset (e.g. `0.75` for 75%,
+    /// `1.5` when the limit runs out before reset).
+    pub fraction_at_reset: f64,
+    /// Predicted UTC instant when usage reaches 100%, if that occurs before
+    /// the reset. `None` when the current pace lasts until reset.
+    pub limit_reached_at: Option<DateTime<Utc>>,
+}
+
+impl UsageProjection {
+    /// Whether the window is projected to hit 100% before its reset.
+    pub fn runs_out(&self) -> bool {
+        self.limit_reached_at.is_some()
+    }
+
+    /// Projected usage percentage at reset, rounded and capped at 999.
+    pub fn projected_pct(&self) -> u16 {
+        (self.fraction_at_reset * 100.0).round().clamp(0.0, 999.0) as u16
+    }
+}
+
+/// Compute a straight-line pace projection for a usage window, matching
+/// Codenotch's `LimitWindow.usageProjection(now:)`.
+///
+/// Returns `None` when:
+/// - `used_pct` is not finite, negative, or already exhausted (`>= 100.0`),
+/// - `window` is non-positive,
+/// - `reset` is missing or not strictly in the future, or
+/// - less than one fifteenth of the window has elapsed.
+pub fn project(
+    used_pct: f64,
+    reset: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    window: chrono::Duration,
+) -> Option<UsageProjection> {
+    if !used_pct.is_finite() || !(0.0..100.0).contains(&used_pct) {
+        return None;
+    }
+    let total_ms = window.num_milliseconds();
+    if total_ms <= 0 {
+        return None;
+    }
+    let reset = reset?;
+    let remaining_ms = reset.signed_duration_since(now).num_milliseconds();
+    if remaining_ms <= 0 {
+        return None;
+    }
+    let elapsed_ms = total_ms - remaining_ms.min(total_ms);
+    if i128::from(elapsed_ms) * i128::from(PROJECTION_MIN_WINDOW_DIVISOR) < i128::from(total_ms) {
+        return None;
+    }
+
+    let used_fraction = used_pct / 100.0;
+    let rate_per_ms = used_fraction / (elapsed_ms as f64);
+    let fraction_at_reset = used_fraction + rate_per_ms * (remaining_ms as f64);
+    let limit_reached_at = if fraction_at_reset > 1.0 && rate_per_ms > 0.0 {
+        let ms_until_limit = ((1.0 - used_fraction) / rate_per_ms).round();
+        if ms_until_limit.is_finite() && ms_until_limit > 0.0 && ms_until_limit <= i64::MAX as f64 {
+            let reached = now + chrono::Duration::milliseconds(ms_until_limit as i64);
+            (reached < reset).then_some(reached)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Some(UsageProjection {
+        fraction_at_reset,
+        limit_reached_at,
+    })
 }
 
 /// Color band keyed on signed point delta. Mirrors claudebar's
@@ -367,5 +449,108 @@ mod tests {
         assert_eq!(n.point_pace, Pace::OnTrack);
         assert_eq!(n.ratio_label, "on track");
         assert_eq!(n.point_label, "on track");
+    }
+
+    #[test]
+    fn projection_quiet_month_lasts_and_reports_fraction_at_reset() {
+        let now = at(12, 0);
+        let month = chrono::Duration::days(30);
+        let reset = now + chrono::Duration::days(20); // 10 days elapsed
+        let p = project(3.8, Some(reset), now, month).expect("projection available after 1/15");
+        assert!((p.fraction_at_reset - 0.114).abs() < 1e-5);
+        assert_eq!(p.projected_pct(), 11);
+        assert_eq!(p.limit_reached_at, None);
+        assert!(!p.runs_out());
+    }
+
+    #[test]
+    fn projection_heavy_window_predicts_when_limit_runs_out() {
+        // Half gone in 10 days of a 30-day window -> other half lasts 10 more days.
+        let now = at(12, 0);
+        let month = chrono::Duration::days(30);
+        let reset = now + chrono::Duration::days(20);
+        let p = project(50.0, Some(reset), now, month).expect("projection");
+        assert!((p.fraction_at_reset - 1.5).abs() < 1e-5);
+        assert_eq!(p.projected_pct(), 150);
+        assert!(p.runs_out());
+        let reached = p.limit_reached_at.expect("runs out before reset");
+        assert_eq!(
+            reached.signed_duration_since(now),
+            chrono::Duration::days(10)
+        );
+    }
+
+    #[test]
+    fn projection_five_hour_session_predicts_run_out_instant() {
+        // 50% used after 1h of a 5h session -> runs out in 1 more hour.
+        let now = at(12, 0);
+        let reset = now + chrono::Duration::hours(4);
+        let p = project(50.0, Some(reset), now, FIVE_H).expect("projection");
+        assert!((p.fraction_at_reset - 2.5).abs() < 1e-5);
+        assert_eq!(p.limit_reached_at, Some(now + chrono::Duration::hours(1)));
+    }
+
+    #[test]
+    fn projection_withheld_during_first_fifteenth_of_window() {
+        let now = at(12, 0);
+        let month = chrono::Duration::days(30);
+        // 1 day elapsed (< 2 days = 30/15) -> None
+        assert_eq!(
+            project(20.0, Some(now + chrono::Duration::days(29)), now, month),
+            None
+        );
+        // 2 days elapsed (== 30/15) -> Some
+        assert!(project(20.0, Some(now + chrono::Duration::days(28)), now, month).is_some());
+        // 19 minutes elapsed of 5h (< 20m = 300m/15) -> None
+        assert_eq!(
+            project(
+                20.0,
+                Some(now + chrono::Duration::minutes(281)),
+                now,
+                FIVE_H
+            ),
+            None
+        );
+        // 20 minutes elapsed of 5h (== 300m/15) -> Some
+        assert!(
+            project(
+                20.0,
+                Some(now + chrono::Duration::minutes(280)),
+                now,
+                FIVE_H
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn projection_returns_none_when_spent_or_invalid() {
+        let now = at(12, 0);
+        let reset = now + chrono::Duration::hours(2);
+        assert_eq!(project(100.0, Some(reset), now, FIVE_H), None);
+        assert_eq!(project(120.0, Some(reset), now, FIVE_H), None);
+        assert_eq!(project(-1.0, Some(reset), now, FIVE_H), None);
+        assert_eq!(project(f64::NAN, Some(reset), now, FIVE_H), None);
+        assert_eq!(project(f64::INFINITY, Some(reset), now, FIVE_H), None);
+        assert_eq!(project(50.0, None, now, FIVE_H), None);
+        assert_eq!(project(50.0, Some(now), now, FIVE_H), None);
+        assert_eq!(
+            project(50.0, Some(now - chrono::Duration::minutes(1)), now, FIVE_H),
+            None
+        );
+        assert_eq!(
+            project(50.0, Some(reset), now, chrono::Duration::zero()),
+            None
+        );
+    }
+
+    #[test]
+    fn projection_zero_usage_never_runs_out() {
+        let now = at(12, 0);
+        let reset = now + chrono::Duration::hours(2);
+        let p = project(0.0, Some(reset), now, FIVE_H).expect("zero usage is valid");
+        assert_eq!(p.fraction_at_reset, 0.0);
+        assert_eq!(p.limit_reached_at, None);
+        assert!(!p.runs_out());
     }
 }

@@ -938,7 +938,7 @@ pub(crate) fn sections_with_metadata_for(
                 VendorSnapshot::Devin(s) => devin_sections(s, now, pace_tolerance),
                 VendorSnapshot::Droid(s) => droid_sections(s, now, pace_tolerance),
                 VendorSnapshot::MuseCode(s) => muse_sections(s, now, pace_tolerance),
-                VendorSnapshot::Antigravity(s) => antigravity_sections(s, now),
+                VendorSnapshot::Antigravity(s) => antigravity_sections(s, now, pace_tolerance),
                 VendorSnapshot::Cursor(s) => cursor_sections(s, now, pace_tolerance),
                 VendorSnapshot::Minimax(s) => minimax_sections(s, now, pace_tolerance),
                 VendorSnapshot::Kiro(s) => kiro_sections(s, now),
@@ -1506,6 +1506,7 @@ fn orcarouter_sections(s: &crate::usage::OrcaRouterSnapshot, now: DateTime<Utc>)
 fn antigravity_sections(
     s: &crate::usage::AntigravitySnapshot,
     now: DateTime<Utc>,
+    tol: u32,
 ) -> SectionBuilder {
     let mut v = SectionBuilder::new(vec![Section::Title {
         left: s.plan.clone(),
@@ -1524,7 +1525,7 @@ fn antigravity_sections(
             value: String::new(),
         });
         for row in rows {
-            push_window(&mut v, row.label, row.window, now, 5, false);
+            push_window(&mut v, row.label, row.window, now, tol, true);
             if row.model_pool {
                 v.mark_model_pool();
             }
@@ -6609,6 +6610,42 @@ mod tests {
             })
             .expect("Argon row");
         assert!(argon > weekly);
+    }
+
+    #[test]
+    fn antigravity_active_windows_include_elapsed_and_point_pace() {
+        let VendorSnapshot::Antigravity(mut snap) =
+            antigravity_snap(crate::usage::AntigravitySource::Local)
+        else {
+            unreachable!()
+        };
+        snap.third_party_session = Some(UsageWindow {
+            utilization_pct: 0,
+            resets_at: None,
+            window_duration: chrono::Duration::hours(5),
+        });
+        let sections = sections_for(&ready(VendorSnapshot::Antigravity(snap)), now(), 5);
+        // Session: 43% used, 2h remaining of 5h -> 60% elapsed, 17pts under.
+        let gemini = sections
+            .iter()
+            .find_map(|s| match s {
+                Section::Metric {
+                    label, footnote, ..
+                } if label == "Gemini" => Some(footnote.as_str()),
+                _ => None,
+            })
+            .expect("Gemini session metric");
+        assert_eq!(gemini, "Resets in 2h 00m · 60% elapsed · 17pts under");
+        let third_party = sections
+            .iter()
+            .find_map(|s| match s {
+                Section::Metric {
+                    label, footnote, ..
+                } if label == "Third-party models" => Some(footnote.as_str()),
+                _ => None,
+            })
+            .expect("Third-party models metric");
+        assert_eq!(third_party, "Resets in —");
     }
 
     /// Figures read off the API while nothing runs say so; a running product's

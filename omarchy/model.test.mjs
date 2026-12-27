@@ -280,6 +280,10 @@ assert.equal(manifest.barWidget.defaults.paceMarker, true);
 const paceMarkerSchema = manifest.barWidget.schema.find(row => row.key === 'paceMarker');
 assert.equal(paceMarkerSchema.type, 'boolean');
 assert.equal(paceMarkerSchema.defaultValue, true);
+assert.equal(manifest.barWidget.defaults.paceProjection, true);
+const paceProjectionSchema = manifest.barWidget.schema.find(row => row.key === 'paceProjection');
+assert.equal(paceProjectionSchema.type, 'boolean');
+assert.equal(paceProjectionSchema.defaultValue, true);
 assert.equal(manifest.barWidget.defaults.uiLocale, 'auto');
 const uiLocaleSchema = manifest.barWidget.schema.find(row => row.key === 'uiLocale');
 assert.equal(uiLocaleSchema.type, 'enum');
@@ -388,6 +392,9 @@ assert.match(panelSource, /setting\("colorCodeUsage",\s*false\)/);
 assert.match(panelSource, /Model\.booleanSetting\(setting\("paceMarker",\s*true\),\s*true\)/);
 assert.match(panelSource, /persistWidgetSettings\(\{\s*paceMarker:\s*next\s*\}\)/);
 assert.match(panelSource, /markerPercent:\s*root\.paceMarker\s*\?\s*Model\.paceMarkerPercent\(/, 'the pace marker follows its setting');
+assert.match(panelSource, /Model\.booleanSetting\(setting\("paceProjection",\s*true\),\s*true\)/);
+assert.match(panelSource, /persistWidgetSettings\(\{\s*paceProjection:\s*next\s*\}\)/);
+assert.match(panelSource, /paceProjectionData:\s*root\.paceProjection\s*\?\s*Model\.usageProjection\(/, 'the pace forecast follows its setting');
 assert.match(panelSource, /Model\.normalizeBarWindow\(setting\("barWindow",\s*"auto"\)\)/);
 // The pin covers the bar value and its echoes (hero value, tooltip):
 // summary (bar label/chips) is pinned, while panel rows keep every pool.
@@ -499,6 +506,8 @@ assert.match(settingsViewSource, /signal\s+uiLocaleRequested\(string\s+value\)/)
 assert.match(settingsViewSource, /root\.tr\("toggle\.color_code"\)/);
 assert.match(settingsViewSource, /signal\s+paceMarkerRequested\(bool\s+enabled\)/);
 assert.match(settingsViewSource, /root\.tr\("toggle\.pace_marker"\)/);
+assert.match(settingsViewSource, /signal\s+paceProjectionRequested\(bool\s+enabled\)/);
+assert.match(settingsViewSource, /root\.tr\("toggle\.pace_projection"\)/);
 assert.match(settingsViewSource, /signal\s+barWindowRequested\(string\s+value\)/);
 assert.match(settingsViewSource, /text:\s*root\.tr\("section\.bar_window"\)/);
 assert.match(settingsViewSource, /value:\s*"auto",\s*label:\s*root\.tr\("bar_window\.auto"\)/);
@@ -1771,9 +1780,81 @@ assert.equal(model.shownPercent('x', 'left'), null);
   }
   assert.equal(model.paceMarkerPercent(null, nowMs, 'used'), null);
   const parsed = model.parseReport(JSON.stringify({entries: [{id: 'claude', label: 'Claude', sections: [
-    {type: 'metric', label: 'Session (5h)', percent: 45, reset_at: '2026-11-11T21:00:00Z', window_secs: 18000},
+    {type: 'metric', label: 'Session (5h)', percent: 45, reset_at: '2026-11-11T21:00:00Z', runs_out_at: '2026-11-11T20:30:00Z', window_secs: 18000},
   ]}]}));
   assert.equal(model.paceMarkerPercent(parsed.entries[0].sections[0], nowMs, 'used'), 60, 'a parsed report row carries what the marker needs');
+  assert.equal(parsed.entries[0].sections[0].runs_out_at, '2026-11-11T20:30:00Z');
+}
+
+// Straight-line pace projection (Codenotch UsageProjection parity).
+{
+  const nowMs = Date.parse('2026-11-11T12:00:00Z');
+  const monthSecs = 30 * 86400;
+  const rowFor = (percent, elapsedDays, overrides) => ({
+    type: 'metric',
+    percent,
+    percent_precise: null,
+    headline: 'percent',
+    group: '',
+    regen: '',
+    reset_at: new Date(nowMs + (30 - elapsedDays) * 86400 * 1000).toISOString(),
+    window_secs: monthSecs,
+    ...overrides,
+  });
+
+  // Quiet month: 3.8% used in 10 of 30 days -> ~11.4% at reset, lasts.
+  const quiet = model.usageProjection(rowFor(4, 10, {percent_precise: 3.8}), nowMs);
+  assert.ok(quiet);
+  assert.ok(Math.abs(quiet.fractionAtReset - 0.114) < 1e-5);
+  assert.equal(quiet.projectedPercent, 11);
+  assert.equal(quiet.runsOut, false);
+  assert.equal(quiet.limitReachedAtMs, null);
+  assert.equal(i18n.formatPaceProjection(quiet, nowMs, 'en', 'used'), 'On pace for 11% at reset');
+  assert.equal(i18n.formatPaceProjection(quiet, nowMs, 'en', 'left'), 'On pace for 89% left at reset');
+
+  // Heavy month: 50% used in 10 of 30 days -> runs out in 10 more days.
+  const heavy = model.usageProjection(rowFor(50, 10), nowMs);
+  assert.ok(heavy);
+  assert.ok(Math.abs(heavy.fractionAtReset - 1.5) < 1e-5);
+  assert.equal(heavy.projectedPercent, 150);
+  assert.equal(heavy.runsOut, true);
+  assert.equal(heavy.limitReachedAtMs, nowMs + 10 * 86400 * 1000);
+  const heavyText = i18n.formatPaceProjection(heavy, nowMs, 'en', 'used');
+  assert.match(heavyText, /^On pace to run out in 10d 0h · /);
+  for (const locale of Array.from(i18n.SUPPORTED)) {
+    const localized = i18n.formatPaceProjection(heavy, nowMs, locale, 'used');
+    assert.ok(localized.length > 0 && !localized.includes('{'), `${locale} runs-out format`);
+  }
+
+  // Heavy 5h session: 50% used after 1h -> runs out in 1h.
+  const sessionFast = model.usageProjection({
+    type: 'metric', percent: 50, percent_precise: null, headline: 'percent',
+    group: '', regen: '', reset_at: new Date(nowMs + 4 * 3600 * 1000).toISOString(),
+    window_secs: 18000,
+  }, nowMs);
+  assert.ok(sessionFast && sessionFast.runsOut);
+  assert.equal(sessionFast.limitReachedAtMs, nowMs + 3600 * 1000);
+  assert.match(i18n.formatPaceProjection(sessionFast, nowMs, 'en', 'used'), /^On pace to run out in 1h 0m · \d{2}:\d{2}$/);
+
+  // First fifteenth of a window is too early to tell (1d < 2d of 30d; 2d passes).
+  assert.equal(model.usageProjection(rowFor(20, 1), nowMs), null);
+  assert.ok(model.usageProjection(rowFor(20, 2), nowMs) !== null);
+
+  // Spent, zero, refill, grouped, missing window/reset, or past reset stay quiet.
+  for (const [name, overrides] of [
+    ['spent', {percent: 100}],
+    ['zero', {percent: 0}],
+    ['refill budget', {regen: '2%'}],
+    ['grouped sub-row', {group: 'Breakdown'}],
+    ['no window', {window_secs: null}],
+    ['no reset', {reset_at: ''}],
+    ['past reset', {reset_at: new Date(nowMs - 60000).toISOString()}],
+    ['not a metric', {type: 'text'}],
+  ]) {
+    assert.equal(model.usageProjection(rowFor(50, 10, overrides), nowMs), null, `${name} has no pace projection`);
+  }
+  assert.equal(model.usageProjection(null, nowMs), null);
+  assert.equal(i18n.formatPaceProjection(null, nowMs, 'en', 'used'), '');
 }
 assert.equal(model.percentText(18, 'left'), '82%');
 assert.equal(model.percentText(18), '18%');
@@ -2357,13 +2438,13 @@ assert.equal(model.cursorPoolOf(null), '');
   assert.match(panel, /persistWidgetSettings\(\{\s*brandIcons:\s*next\s*\}\)/);
   assert.match(panel, /brand: root\.priorityOpen \|\| root\.settingsOpen \|\| !root\.brandIcons \? "" : Model\.brandIconFile\(root\.entry\)/);
   assert.match(settingsForm, /signal brandIconsRequested\(bool enabled\)/);
-  const displayKeys = ['showValue', 'brandIcons', 'tabNames', 'showProvider', 'colorCodeUsage', 'brandColors', 'paceMarker', 'showAll'];
-  assert.deepEqual(displayKeys.map(key => manifest.barWidget.defaults[key]), [true, true, false, false, false, false, true, false]);
+  const displayKeys = ['showValue', 'brandIcons', 'tabNames', 'showProvider', 'colorCodeUsage', 'brandColors', 'paceMarker', 'paceProjection', 'showAll'];
+  assert.deepEqual(displayKeys.map(key => manifest.barWidget.defaults[key]), [true, true, false, false, false, false, true, true, false]);
   assert.deepEqual(manifest.barWidget.schema.filter(row => displayKeys.includes(row.key)).map(row => row.key), displayKeys);
-  assert.deepEqual(manifest.barWidget.schema.filter(row => displayKeys.includes(row.key)).map(row => row.defaultValue), [true, true, false, false, false, false, true, false]);
+  assert.deepEqual(manifest.barWidget.schema.filter(row => displayKeys.includes(row.key)).map(row => row.defaultValue), [true, true, false, false, false, false, true, true, false]);
   assert.deepEqual(
     Array.from(settingsForm.matchAll(/label: root\.tr\("toggle\.(\w+)"\)/g), match => match[1]),
-    ['show_value', 'brand_icons', 'tab_names', 'show_provider', 'color_code', 'brand_colors', 'pace_marker', 'show_all']);
+    ['show_value', 'brand_icons', 'tab_names', 'show_provider', 'color_code', 'brand_colors', 'pace_marker', 'pace_projection', 'show_all']);
   assert.match(settingsForm, /signal tabNamesRequested\(bool enabled\)/);
   // Without logos the names always show, so the switch is locked on.
   assert.match(settingsForm, /checked: root\.tabNames \|\| !root\.brandIcons\s*foreground[\s\S]*?enabled: root\.brandIcons && !root\.saving/);

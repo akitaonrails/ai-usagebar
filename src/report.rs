@@ -110,6 +110,7 @@ impl Entry {
                 regen,
                 elapsed_percent,
                 projected_percent,
+                runs_out_at,
                 spark,
                 spark_points,
                 ..
@@ -136,6 +137,18 @@ impl Entry {
                     .unwrap_or(f64::from(*percent));
                 (*elapsed_percent, *projected_percent) =
                     usage_pace(usage, *reset_at, *window_secs, now);
+                *runs_out_at = window_secs
+                    .filter(|secs| *secs > 0)
+                    .and_then(|secs| i64::try_from(secs).ok())
+                    .and_then(|secs| {
+                        crate::pacing::project(
+                            usage,
+                            *reset_at,
+                            now,
+                            chrono::Duration::seconds(secs),
+                        )
+                    })
+                    .and_then(|projection| projection.limit_reached_at);
             }
             if let Some(history) = history.as_deref_mut() {
                 let key = crate::history::metric_key(&self.id, group.as_deref().or(heading), label);
@@ -449,6 +462,12 @@ enum ReportSection {
         /// denominator is unknown. This is a pace estimate, not a prediction.
         #[serde(skip_serializing_if = "Option::is_none")]
         projected_percent: Option<u16>,
+        /// Predicted UTC instant when usage reaches 100% at the current
+        /// straight-line pace, if that happens before `reset_at`. Absent during
+        /// the first fifteenth of a window, once spent (`>= 100%`), for refill
+        /// budgets, or when the current pace lasts until reset.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        runs_out_at: Option<DateTime<Utc>>,
         /// Recent samples of this metric as Unicode blocks, oldest to newest.
         /// Present after three samples; a compact trend for text frontends.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -968,6 +987,7 @@ fn entry_from_state(tab: &TabId, state: &TabState, now: chrono::DateTime<Utc>) -
                         .map(|window| window.num_seconds() as u64),
                     elapsed_percent: None,
                     projected_percent: None,
+                    runs_out_at: None,
                     spark: None,
                     spark_points: None,
                     group: projected.group.map(str::to_string),
@@ -1334,6 +1354,7 @@ fn session_section(session: &ContextSession) -> ReportSection {
         window_secs: None,
         elapsed_percent: None,
         projected_percent: None,
+        runs_out_at: None,
         spark: None,
         spark_points: None,
         group: Some(SESSIONS_GROUP.into()),
@@ -1584,6 +1605,7 @@ fn json_rows(entries: &[Entry]) -> Vec<serde_json::Value> {
                         window_secs,
                         elapsed_percent,
                         projected_percent,
+                        runs_out_at,
                         spark,
                         spark_points,
                         group,
@@ -1610,6 +1632,9 @@ fn json_rows(entries: &[Entry]) -> Vec<serde_json::Value> {
                         }
                         if let Some(projected) = projected_percent {
                             metric["projected_percent"] = json!(projected);
+                        }
+                        if let Some(runs_out) = runs_out_at {
+                            metric["runs_out_at"] = json!(runs_out);
                         }
                         if let Some(spark) = spark {
                             metric["spark"] = json!(spark);
@@ -1885,6 +1910,7 @@ mod tests {
             window_secs: None,
             elapsed_percent: None,
             projected_percent: None,
+            runs_out_at: None,
             spark: None,
             spark_points: None,
             group: None,
@@ -2071,6 +2097,45 @@ mod tests {
         assert_eq!(usage_pace(10.0, None, Some(100), now), (None, None));
         assert_eq!(usage_pace(10.0, after(0), Some(100), now), (None, None));
         assert_eq!(usage_pace(10.0, after(-100), Some(100), now), (None, None));
+    }
+
+    #[test]
+    fn annotate_emits_runs_out_at_only_when_pace_exhausts_before_reset() {
+        let now = "2026-11-23T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let make_metric = |label: &str, pct: u16, rem_hours: i64| {
+            let mut section = metric(label, pct, &format!("{pct}%"), "");
+            if let ReportSection::Metric {
+                reset_at,
+                window_secs,
+                ..
+            } = &mut section
+            {
+                *reset_at = Some(now + chrono::Duration::hours(rem_hours));
+                *window_secs = Some(18_000);
+            }
+            section
+        };
+        let mut entries = [entry(
+            "claude",
+            vec![
+                // 50% used after 1h of 5h -> runs out in 1h (13:00:00Z)
+                make_metric("Fast", 50, 4),
+                // 20% used after 2h of 5h -> lasts until reset -> no runs_out_at
+                make_metric("Calm", 20, 3),
+                // 100% already spent -> no runs_out_at
+                make_metric("Spent", 100, 3),
+            ],
+        )];
+        annotate_usage(&mut entries, None, now);
+        let rows = json_rows(&entries);
+        let sections = rows[0]["sections"].as_array().unwrap();
+        let metrics = rows[0]["metrics"].as_array().unwrap();
+        assert_eq!(sections[0]["runs_out_at"], json!("2026-11-23T13:00:00Z"));
+        assert_eq!(metrics[0]["runs_out_at"], json!("2026-11-23T13:00:00Z"));
+        assert!(sections[1].get("runs_out_at").is_none());
+        assert!(metrics[1].get("runs_out_at").is_none());
+        assert!(sections[2].get("runs_out_at").is_none());
+        assert!(metrics[2].get("runs_out_at").is_none());
     }
 
     fn antigravity_account(index: usize) -> crate::antigravity::statusline::AccountSession {
