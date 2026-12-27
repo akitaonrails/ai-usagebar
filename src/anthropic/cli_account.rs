@@ -134,9 +134,20 @@ pub fn resolve_active_label(
     accounts: &[AnthropicAccount],
 ) -> Option<String> {
     let live = identity_in(home_claude_json)?;
+    // The account occupying the default config dir (`~/.claude`) is the plain
+    // `claude` login itself: its identity marker is `~/.claude.json`, the very
+    // file `live` was read from, not a `~/.claude/.claude.json` inside it.
+    // Hand-configured accounts (no `account add` adoption) never get that
+    // inner marker, so looking only inside the config dir left the live
+    // default-dir account unrecognized — and every caller then treated its
+    // dead shadow file as its own live slot (observed 2026-12-27).
+    let default_config_dir = home_claude_json.parent().map(|home| home.join(".claude"));
     accounts
         .iter()
         .find(|account| {
+            if Some(account.config_dir()) == default_config_dir {
+                return true;
+            }
             identity_in(&account.config_dir().join(CLAUDE_JSON))
                 .is_some_and(|identity| identity.is(&live))
         })
@@ -657,6 +668,39 @@ mod tests {
         assert_eq!(
             account_email_in(&f.home).as_deref(),
             Some("me@personal.test")
+        );
+    }
+
+    #[test]
+    fn an_account_on_the_default_config_dir_is_the_live_login() {
+        // Hand-configured (never adopted): the account points at
+        // `~/.claude/.credentials.json` and no `~/.claude/.claude.json`
+        // marker exists. The home marker itself names this account, because
+        // the default config dir's login *is* the plain `claude` login.
+        let root = tempfile::TempDir::new().unwrap();
+        let home_dir = root.path().join("home");
+        let home = home_dir.join(CLAUDE_JSON);
+        write(&home, &marker("uuid-personal", "me@personal.test"));
+        let default_account = AnthropicAccount {
+            label: "personal".into(),
+            credentials_path: home_dir.join(".claude").join(".credentials.json"),
+        };
+        let other = AnthropicAccount {
+            label: "work".into(),
+            credentials_path: root
+                .path()
+                .join("accounts")
+                .join("work")
+                .join(".credentials.json"),
+        };
+        write(
+            &other.config_dir().join(CLAUDE_JSON),
+            &marker("uuid-work", "me@work.test"),
+        );
+        // Deliberately no marker inside `~/.claude/`.
+        assert_eq!(
+            resolve_active_label(&home, &[other, default_account]).as_deref(),
+            Some("personal")
         );
     }
 
