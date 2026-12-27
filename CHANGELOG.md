@@ -6,6 +6,11 @@
   TUI, plain `ai-usagebar usage` and the Linux Mint tray printed only the
   amounts, such as `997 of 1000`. They now print
   `Resets in 1d 5h · 997 of 1000`, like the built-in providers (#823).
+- **`account add <label> --codex` refuses to open an isolated login while that account is active.**
+  Re-running `ai-usagebar account add <label> --codex` for the account currently
+  in `~/.codex/auth.json` now exits with an error instead of spawning
+  `CODEX_HOME=~/.codex-<label> codex login` and creating a second live copy of
+  its rotating credential, matching Claude's `account add` guard (#824, #825).
 
 ## [1.63.0] — 2026-12-25
 

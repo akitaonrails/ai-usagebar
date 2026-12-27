@@ -1590,21 +1590,51 @@ struct RegisteredCodex {
     already_existed: bool,
 }
 
+enum CodexLoginOutcome {
+    Ok,
+    Failed(i32),
+    NotFound,
+    StartFailed(std::io::Error),
+}
+
 /// `account add <label> --codex`: register the account, then either adopt the
 /// live `~/.codex` login or sign a new one in under the account's own
 /// `CODEX_HOME`.
 fn add_codex(label: &str, login: bool, adopt: bool) -> i32 {
-    let shown = sanitize_untrusted_line(label);
     let config_path = crate::config::resolved_path().or_else(crate::config::default_path);
     let home = crate::cache::home_dir();
-    let registration = match (config_path, home) {
-        (Some(config_path), Ok(home)) => register_codex_at(&config_path, label, &home),
-        (None, _) => Err(AppError::Other(
-            "could not resolve a config.toml path (no home directory?)".into(),
-        )),
-        (_, Err(error)) => Err(error),
+    let (config, home) = match (config_path, home) {
+        (Some(config), Ok(home)) => (config, home),
+        (None, _) => {
+            let shown = sanitize_untrusted_line(label);
+            eprintln!(
+                "ai-usagebar account: could not add Codex account {shown:?}: \
+                 could not resolve a config.toml path (no home directory?)"
+            );
+            return 1;
+        }
+        (_, Err(error)) => {
+            let shown = sanitize_untrusted_line(label);
+            eprintln!(
+                "ai-usagebar account: could not add Codex account {shown:?}: {}",
+                printable(&error)
+            );
+            return 1;
+        }
     };
-    let registration = match registration {
+    add_codex_at(&config, &home, label, login, adopt, run_codex_login)
+}
+
+fn add_codex_at(
+    config_path: &Path,
+    home: &Path,
+    label: &str,
+    login: bool,
+    adopt: bool,
+    run_login: impl FnOnce(&Path) -> CodexLoginOutcome,
+) -> i32 {
+    let shown = sanitize_untrusted_line(label);
+    let registration = match register_codex_at(config_path, label, home) {
         Ok(registration) => registration,
         Err(error) => {
             eprintln!(
@@ -1636,9 +1666,10 @@ fn add_codex(label: &str, login: bool, adopt: bool) -> i32 {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .to_path_buf();
+    let default_auth_path = home.join(".codex").join("auth.json");
     if adopt {
         let adopted = Config::load_from(&registration.config_path).and_then(|config| {
-            let default = codex_switch_slot(&config)?;
+            let default = codex_switch_slot_with(&config, default_auth_path)?;
             let account = config
                 .openai
                 .accounts
@@ -1672,31 +1703,66 @@ fn add_codex(label: &str, login: bool, adopt: bool) -> i32 {
         println!("Sign in later with:\n\n  {login_command}\n");
         return 0;
     }
+
+    // After a Codex account has been adopted or switched into the default
+    // `auth.json` slot, an isolated `CODEX_HOME` login for that same active
+    // label would create a second live copy of its rotating refresh token and
+    // block subsequent switches. Reauthenticate it in the default slot instead,
+    // or switch Codex to another account first.
+    if codex_label_is_active(&registration.config_path, &default_auth_path, label) {
+        eprintln!(
+            "Cannot open an isolated login for {shown:?} while it is the active Codex login; \
+             that would leave two live copies of its rotating credential. Run plain \
+             `codex login` to reauthenticate it, or switch Codex to another account first."
+        );
+        return 1;
+    }
+
     println!("Opening `codex login` for {shown:?}; your default Codex login is untouched.");
     println!();
-    let mut command = codex_login_command(&codex_home);
-    match command.status() {
-        Ok(status) if status.success() => {
+    match run_login(&codex_home) {
+        CodexLoginOutcome::Ok => {
             let _ = restamp_config(&registration.config_path);
             0
         }
-        Ok(status) => {
+        CodexLoginOutcome::Failed(code) => {
             eprintln!(
-                "`codex login` exited with status {}. The account remains registered; retry with:\n\n  {login_command}\n",
-                status.code().unwrap_or(-1)
+                "`codex login` exited with status {code}. The account remains registered; retry with:\n\n  {login_command}\n"
             );
             1
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        CodexLoginOutcome::NotFound => {
             eprintln!(
                 "`codex` was not found on PATH. The account remains registered; sign in with:\n\n  {login_command}\n"
             );
             1
         }
-        Err(error) => {
+        CodexLoginOutcome::StartFailed(error) => {
             eprintln!("could not start `codex login`: {}", printable(&error));
             1
         }
+    }
+}
+
+fn codex_label_is_active(config_path: &Path, default_path: &Path, label: &str) -> bool {
+    let Ok(config) = Config::load_from(config_path) else {
+        return false;
+    };
+    let default = config
+        .openai
+        .codex_auth_path
+        .as_deref()
+        .unwrap_or(default_path);
+    crate::openai::account::resolve_active_label(default, &config.openai.accounts).as_deref()
+        == Some(label)
+}
+
+fn run_codex_login(codex_home: &Path) -> CodexLoginOutcome {
+    match codex_login_command(codex_home).status() {
+        Ok(status) if status.success() => CodexLoginOutcome::Ok,
+        Ok(status) => CodexLoginOutcome::Failed(status.code().unwrap_or(-1)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => CodexLoginOutcome::NotFound,
+        Err(error) => CodexLoginOutcome::StartFailed(error),
     }
 }
 
@@ -2294,6 +2360,103 @@ mod tests {
         config.openai.codex_auth_path = Some(PathBuf::from("/tmp/mirror/auth.json"));
         let error = codex_switch_slot_with(&config, codex_default).unwrap_err();
         assert!(error.to_string().contains("codex_auth_path"), "{error}");
+    }
+
+    #[test]
+    fn add_codex_refuses_isolated_login_while_account_is_active() {
+        let temporary = tempfile::TempDir::new().unwrap();
+        let home = temporary.path();
+        let config_path = home.join("config.toml");
+        let default_auth = home.join(".codex").join("auth.json");
+        let work_auth = home.join(".codex-work").join("auth.json");
+        let personal_auth = home.join(".codex-personal").join("auth.json");
+        let work_login = r#"{"tokens":{"account_id":"acct-work"}}"#;
+
+        std::fs::create_dir_all(default_auth.parent().unwrap()).unwrap();
+        std::fs::write(&default_auth, work_login).unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "[[openai.accounts]]\nlabel = \"work\"\ncodex_auth_path = {:?}\n\n\
+                 [[openai.accounts]]\nlabel = \"personal\"\ncodex_auth_path = {:?}\n",
+                work_auth.display().to_string(),
+                personal_auth.display().to_string()
+            ),
+        )
+        .unwrap();
+
+        let adopt_exit = add_codex_at(&config_path, home, "work", false, true, |_| {
+            panic!("adopt must not run isolated login")
+        });
+        assert_eq!(adopt_exit, 0);
+
+        let mut login_called = false;
+        let active_exit = add_codex_at(&config_path, home, "work", true, false, |_| {
+            login_called = true;
+            CodexLoginOutcome::Ok
+        });
+        assert_eq!(active_exit, 1);
+        assert!(!login_called);
+        assert!(!work_auth.exists());
+
+        let mut no_login_called = false;
+        let no_login_exit = add_codex_at(&config_path, home, "work", false, false, |_| {
+            no_login_called = true;
+            CodexLoginOutcome::Ok
+        });
+        assert_eq!(no_login_exit, 0);
+        assert!(!no_login_called);
+
+        let mut login_dir = None;
+        let inactive_exit = add_codex_at(&config_path, home, "personal", true, false, |dir| {
+            login_dir = Some(dir.to_path_buf());
+            CodexLoginOutcome::Ok
+        });
+        assert_eq!(inactive_exit, 0);
+        assert_eq!(login_dir.as_deref(), personal_auth.parent());
+    }
+
+    #[test]
+    fn codex_label_is_active_respects_configured_codex_auth_path() {
+        let temporary = tempfile::TempDir::new().unwrap();
+        let home = temporary.path();
+        let config_path = home.join("config.toml");
+        let default_auth = home.join(".codex").join("auth.json");
+        let custom_dir = home.join("custom");
+        let custom_default = custom_dir.join("auth.json");
+        let work_dir = home.join(".codex-work");
+        let work_auth = work_dir.join("auth.json");
+        let work_login = r#"{"tokens":{"account_id":"acct-work"}}"#;
+        let other_login = r#"{"tokens":{"account_id":"acct-other"}}"#;
+
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::write(&custom_default, work_login).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(
+            work_dir.join(".auth.json.ai-usagebar-account.json"),
+            r#"{"account_id":"acct-work"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "[openai]\ncodex_auth_path = {:?}\n\n\
+                 [[openai.accounts]]\nlabel = \"work\"\ncodex_auth_path = {:?}\n",
+                custom_default.display().to_string(),
+                work_auth.display().to_string()
+            ),
+        )
+        .unwrap();
+
+        assert!(codex_label_is_active(&config_path, &default_auth, "work"));
+        assert!(!codex_label_is_active(
+            &config_path,
+            &default_auth,
+            "personal"
+        ));
+
+        std::fs::write(&custom_default, other_login).unwrap();
+        assert!(!codex_label_is_active(&config_path, &default_auth, "work"));
     }
 
     #[test]
