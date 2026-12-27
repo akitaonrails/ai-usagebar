@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::update::{
-    BINARIES, Download, LOCAL_FEED, MAX_ASSET_BYTES, Release, current_arch, current_os,
-    download_url_allowed, installed_name, is_newer, latest_release_url, parse_release,
-    parse_sha256_sidecar, select_downloads, self_update_blocker, stage_swap, staging_dir,
-    verify_sha256,
+    BINARIES, Download, LOCAL_FEED, MAX_ASSET_BYTES, Release, SwapRollback, current_arch,
+    current_os, download_url_allowed, installed_name, is_newer, latest_release_url, parse_release,
+    parse_sha256_sidecar, select_downloads, self_update_blocker, stage_swap_with_rollback,
+    staging_dir, verify_sha256,
 };
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -142,15 +142,26 @@ fn dir_is_writable(dir: &Path) -> bool {
     tempfile::NamedTempFile::new_in(dir).is_ok()
 }
 
+/// Result of swapping a verified release onto disk: the tray executable to
+/// relaunch plus the rollback plan in case spawning it fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledUpdate {
+    pub exe: PathBuf,
+    pub rollback: SwapRollback,
+}
+
 /// Download every asset the release ships for this machine, verify each
 /// against its sha256 sidecar, then swap the binaries beside the running
-/// exe. Returns the path of the new tray exe to relaunch.
+/// exe. Returns the path of the new tray exe to relaunch and a rollback plan.
 ///
 /// Windows replaces all three binaries, as its zip installed all three. Off
 /// Windows the CLI and TUI are replaced only when they already sit beside the
 /// tray: a new executable in a `PATH` directory could shadow the copy the user
 /// installed elsewhere (`cargo install`, Homebrew).
-pub async fn install(client: &reqwest::Client, release: &Release) -> Result<PathBuf, String> {
+pub async fn install(
+    client: &reqwest::Client,
+    release: &Release,
+) -> Result<InstalledUpdate, String> {
     if cfg!(debug_assertions) && LOCAL_FEED.is_none() {
         return Err("This is a development build; rebuild from source to update.".into());
     }
@@ -178,9 +189,12 @@ pub async fn install(client: &reqwest::Client, release: &Release) -> Result<Path
         make_executable(&path)?;
         staged.push((name, path));
     }
-    stage_swap(&install_dir, &staged)?;
+    let rollback = stage_swap_with_rollback(&install_dir, &staged)?;
     let _ = std::fs::remove_dir_all(&staging);
-    Ok(install_dir.join(installed_name(BINARIES[0], os)))
+    Ok(InstalledUpdate {
+        exe: install_dir.join(installed_name(BINARIES[0], os)),
+        rollback,
+    })
 }
 
 /// The download lands as a plain 0600 file; the swapped binary must run.

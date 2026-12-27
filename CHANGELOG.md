@@ -15,6 +15,12 @@
 
 ### Fixed
 
+- **Tray self-update: roll back and stay running if the updated executable fails to start.**
+  When relaunching the newly swapped tray fails (for example under Windows
+  Smart App Control or antivirus blocks), the tray now restores the `.old`
+  binaries, removes any newly added files, stays running instead of exiting
+  silently, and surfaces the error in the update banner with **Try Again**
+  (#822).
 - **Antigravity: include elapsed and point pacing in panel and report details.**
   `antigravity_sections` now enables pacing on active timed windows (matching
   Claude, Codex, Grok Bot, and other timed providers) while leaving unstarted

@@ -54,7 +54,7 @@ use super::strip::{
     Stars, UsageReading, content_from_payload, parse_strip_ipc, tooltip, truncate_utf16,
 };
 use super::style::PopoverStyle;
-use super::updates::Updates;
+use super::updates::{RestartOutcome, RestartTarget, Updates};
 use super::webview_state::{ShowPlan, WebviewHealth};
 use super::{RELAUNCH_ENV, now_ms, profile, startup, taskbar_theme, tui_launch, update_flow};
 use crate::config::{Config, UpdateMode};
@@ -113,9 +113,10 @@ enum UserEvent {
     },
     /// The global shortcut fired.
     Hotkey,
-    /// An update is ready: start the verified exe and quit, or, with `None`, just quit because
+    /// An update is ready: start the verified exe and quit (rolling back and
+    /// staying alive on spawn failure), or, with `None`, just quit because
     /// Scoop's script installs the update and starts the new tray itself.
-    Restart(Option<PathBuf>),
+    Restart(Option<RestartTarget>),
     /// Windows switched between light and dark; recolor the tray glyph.
     TaskbarTheme,
 }
@@ -394,11 +395,14 @@ fn run_loop() -> Result<(), String> {
                     refresh_icon(&mut state);
                 }
             }
-            Event::UserEvent(UserEvent::Restart(exe)) => {
-                if let Some(exe) = exe {
-                    relaunch(&exe);
+            Event::UserEvent(UserEvent::Restart(target)) => {
+                match super::updates::finish_restart(target, &state.facts, relaunch) {
+                    RestartOutcome::Exit => *control_flow = ControlFlow::Exit,
+                    RestartOutcome::StayAlive(error) => {
+                        eprintln!("ai-usagebar-tray: {error}");
+                        apply_facts(&mut state);
+                    }
                 }
-                *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::OutsidePress { session, x, y }) => {
                 if state.popover_open && session == state.popover_session.load(Ordering::SeqCst) {
@@ -619,10 +623,12 @@ fn toggle_popover_from_keyboard(state: &mut TrayState) {
     }
 }
 
-fn relaunch(exe: &std::path::Path) {
-    let _ = std::process::Command::new(exe)
+fn relaunch(exe: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new(exe)
         .env(RELAUNCH_ENV, "1")
-        .spawn();
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 enum ShortcutOutcome {

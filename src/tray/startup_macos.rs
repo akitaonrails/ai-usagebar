@@ -22,12 +22,17 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Whether this tray was started from (or inherited) our LaunchAgent job.
+pub fn is_launchd_job() -> bool {
+    comes_from_job(std::env::var_os("XPC_SERVICE_NAME").as_deref())
+}
+
 /// Have launchd restart the LaunchAgent's job, which starts whatever binary is
 /// now on disk. launchd ends a running job first, so a tray that is that job
 /// does not come back from this call. `false` when this tray did not come from
 /// the job, or launchd refused (the job is no longer loaded).
 pub fn restart_job() -> bool {
-    comes_from_job(std::env::var_os("XPC_SERVICE_NAME").as_deref())
+    is_launchd_job()
         && restart_command(rustix::process::getuid().as_raw())
             .status()
             .is_ok_and(|status| status.success())

@@ -60,7 +60,7 @@ use super::payload::{
 use super::placement::{self, Area, Insets};
 use super::strip::{Stars, UsageReading, content_from_payload, parse_strip_ipc, tooltip};
 use super::style::PopoverStyle;
-use super::updates::Updates;
+use super::updates::{RestartOutcome, RestartTarget, Updates};
 use super::{RELAUNCH_ENV, now_ms, profile, startup};
 use crate::config::{Config, UpdateMode};
 use crate::theme::{OmarchyAppearance, read_omarchy_text};
@@ -156,7 +156,7 @@ enum UserEvent {
     Facts,
     /// An update asked for a restart. Linux never self-updates (`installable`
     /// refuses), so this is only the shared worker's callback being satisfied.
-    Restart(Option<PathBuf>),
+    Restart(Option<RestartTarget>),
     /// The Hyprland worker placed an opening: show the popover.
     Placed {
         generation: u64,
@@ -455,11 +455,14 @@ fn run_loop(lock: Option<SingleInstance>) -> Result<(), String> {
                 }
             }
             Event::UserEvent(UserEvent::Facts) => apply_facts(&mut state),
-            Event::UserEvent(UserEvent::Restart(exe)) => {
-                if let Some(exe) = exe {
-                    relaunch(&exe);
+            Event::UserEvent(UserEvent::Restart(target)) => {
+                match super::updates::finish_restart(target, &state.facts, relaunch) {
+                    RestartOutcome::Exit => *control_flow = ControlFlow::Exit,
+                    RestartOutcome::StayAlive(error) => {
+                        eprintln!("ai-usagebar-tray: {error}");
+                        apply_facts(&mut state);
+                    }
                 }
-                *control_flow = ControlFlow::Exit;
             }
             Event::WindowEvent {
                 event: WindowEvent::Focused(false),
@@ -998,12 +1001,14 @@ async fn push_report(proxy: &EventLoopProxy<UserEvent>, facts: &SharedFacts) {
     let _ = proxy.send_event(UserEvent::Report(payload));
 }
 
-fn relaunch(exe: &Path) {
+fn relaunch(exe: &Path) -> Result<(), String> {
     // Spawned and not waited on: the new tray outlives this one by design
     // (it waits for our lock, see `RELAUNCH_ENV`). Never reached on Linux today.
-    let _ = std::process::Command::new(exe)
+    std::process::Command::new(exe)
         .env(RELAUNCH_ENV, "1")
-        .spawn();
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 // ---------------------------------------------------------------------------

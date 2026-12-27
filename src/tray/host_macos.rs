@@ -63,7 +63,7 @@ use super::strip::{
     bars_rgba, content_from_payload, parse_hidden_rows, parse_strip_ipc, tooltip,
 };
 use super::style::PopoverStyle;
-use super::updates::Updates;
+use super::updates::{RestartOutcome, RestartTarget, Updates};
 use super::{RELAUNCH_ENV, now_ms, startup, tui_launch, update_flow};
 use crate::config::{Config, UpdateMode};
 use crate::update::{current_os, sweep_old};
@@ -86,9 +86,10 @@ enum UserEvent {
     ClickOutside,
     Hotkey,
     Facts,
-    /// An update is ready: start the verified exe and quit, or, with `None`, just quit because
+    /// An update is ready: start the verified exe and quit (rolling back and
+    /// staying alive on spawn failure), or, with `None`, just quit because
     /// Scoop's script installs the update and starts the new tray itself.
-    Restart(Option<PathBuf>),
+    Restart(Option<RestartTarget>),
 }
 
 enum WorkerCmd {
@@ -366,16 +367,33 @@ fn run_loop(lock: SingleInstance) -> Result<(), String> {
             Event::UserEvent(UserEvent::Report(payload)) => apply_payload(&mut state, payload),
             Event::UserEvent(UserEvent::Facts) => apply_facts(&mut state),
             Event::UserEvent(UserEvent::Hotkey) => toggle_popover_from_keyboard(&mut state),
-            Event::UserEvent(UserEvent::Restart(exe)) => {
-                if let Some(exe) = exe {
-                    // launchd may end this process before `LoopDestroyed` runs, and
-                    // the tray it starts tries the lock only once.
-                    let _ = state.worker.send(WorkerCmd::Shutdown);
-                    super::device_login::stop_all();
-                    drop(lock.take());
-                    let _ = relaunch(&exe, startup::restart_job);
+            Event::UserEvent(UserEvent::Restart(target)) => {
+                let outcome = super::updates::finish_restart(target, &state.facts, |exe| {
+                    if startup::is_launchd_job() {
+                        // launchd may end this process before `LoopDestroyed` runs, and
+                        // the tray it starts tries the lock only once.
+                        super::device_login::stop_all();
+                        drop(lock.take());
+                    }
+                    relaunch(exe, startup::restart_job)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+                match outcome {
+                    RestartOutcome::Exit => {
+                        let _ = state.worker.send(WorkerCmd::Shutdown);
+                        super::device_login::stop_all();
+                        drop(lock.take());
+                        *control_flow = ControlFlow::Exit;
+                    }
+                    RestartOutcome::StayAlive(error) => {
+                        if lock.is_none() {
+                            lock = SingleInstance::acquire();
+                        }
+                        eprintln!("ai-usagebar-tray: {error}");
+                        apply_facts(&mut state);
+                    }
                 }
-                *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::FocusPopover) => {
                 if state.popover_open {
@@ -854,16 +872,16 @@ fn set_updates(state: &mut TrayState, mode_text: &str) {
 fn relaunch(
     exe: &std::path::Path,
     restart_job: impl FnOnce() -> bool,
-) -> Option<std::process::Child> {
+) -> std::io::Result<Option<std::process::Child>> {
     use std::os::unix::process::CommandExt;
     if restart_job() {
-        return None;
+        return Ok(None);
     }
     std::process::Command::new(exe)
         .env(RELAUNCH_ENV, "1")
         .process_group(0)
         .spawn()
-        .ok()
+        .map(Some)
 }
 
 fn set_refresh(state: &mut TrayState, minutes: u64) {
@@ -2438,7 +2456,7 @@ mod relaunch_tests {
 
     #[test]
     fn a_job_launchd_restarts_starts_no_copy_of_its_own() {
-        let copy = relaunch(std::path::Path::new("/usr/bin/true"), || true);
+        let copy = relaunch(std::path::Path::new("/usr/bin/true"), || true).unwrap();
         assert!(copy.is_none(), "a second tray was started");
     }
 
@@ -2454,9 +2472,18 @@ mod relaunch_tests {
         std::fs::write(&exe, script).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let mut copy = relaunch(&exe, || false).expect("no copy was started");
+        let mut copy = relaunch(&exe, || false)
+            .unwrap()
+            .expect("no copy was started");
         assert!(copy.wait().unwrap().success());
         assert_eq!(std::fs::read_to_string(&seen).unwrap(), "1");
+    }
+
+    #[test]
+    fn a_missing_exe_returns_an_error_instead_of_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        assert!(relaunch(&missing, || false).is_err());
     }
 }
 

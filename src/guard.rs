@@ -841,6 +841,43 @@ mod tests {
         }
     }
 
+    /// #822: none of the tray hosts may discard `relaunch` spawn errors or exit
+    /// unconditionally when `UserEvent::Restart` fails to start the updated exe.
+    #[test]
+    fn tray_hosts_never_discard_relaunch_errors_or_exit_unconditionally_on_restart() {
+        for rel in [
+            "src/tray/host.rs",
+            "src/tray/host_macos.rs",
+            "src/tray/host_linux.rs",
+        ] {
+            let source = std::fs::read_to_string(rel).expect("readable tray host");
+            let code = super::production_code(&source);
+            let (_, relaunch_body) = function_bodies(&code)
+                .into_iter()
+                .find(|(header, _)| header.starts_with("fn relaunch("))
+                .unwrap_or_else(|| panic!("{rel} must define `fn relaunch`"));
+            let relaunch_pos = code
+                .find("fn relaunch(")
+                .unwrap_or_else(|| panic!("{rel} must define `fn relaunch`"));
+            let relaunch_sig =
+                &code[relaunch_pos..relaunch_pos + code[relaunch_pos..].find('{').unwrap()];
+            assert!(
+                relaunch_sig.contains("->") && relaunch_sig.contains("Result<"),
+                "{rel}: `fn relaunch` must return a Result instead of discarding spawn errors: {relaunch_sig}"
+            );
+            assert!(
+                !relaunch_body.contains("let _ =") && !relaunch_body.contains(".ok()"),
+                "{rel}: `fn relaunch` must not swallow spawn errors"
+            );
+            assert!(
+                code.contains("finish_restart(")
+                    && code.contains("RestartOutcome::Exit")
+                    && code.contains("RestartOutcome::StayAlive"),
+                "{rel}: `UserEvent::Restart` must route through `finish_restart` and stay alive on spawn failure"
+            );
+        }
+    }
+
     fn function_bodies(code: &str) -> Vec<(String, &str)> {
         let mut out = Vec::new();
         let bytes = code.as_bytes();

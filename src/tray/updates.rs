@@ -16,10 +16,79 @@ use super::payload::{SharedFacts, UpdateFact, with_facts};
 use super::scoop::ScoopApp;
 use super::update_flow;
 use crate::config::UpdateMode;
-use crate::update::{CHECK_INTERVAL, Release, UpdateState};
+use crate::update::{CHECK_INTERVAL, Release, SwapRollback, UpdateState};
+
+/// Swapped update handed from the worker thread to the host event loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartTarget {
+    pub exe: PathBuf,
+    pub rollback: SwapRollback,
+    pub url: String,
+    pub version: String,
+}
+
+/// Decision returned by [`finish_restart`] to every tray host's event loop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartOutcome {
+    /// Either the new tray spawned (or Scoop is taking over) — exit now.
+    Exit,
+    /// Spawning the new tray failed: `.old` binaries were rolled back and the
+    /// sanitized error is already written to shared `facts`; keep running.
+    StayAlive(String),
+}
+
+/// Complete a tray restart request without abandoning the running tray when
+/// the replacement executable cannot start (#822).
+///
+/// - `target == None` is the Scoop handoff (the detached Scoop script waits on
+///   our PID to exit), so return [`RestartOutcome::Exit`] immediately.
+/// - `target == Some(target)` tries `spawn(&target.exe)`. On `Ok(())`, return
+///   [`RestartOutcome::Exit`]. On `Err(spawn_error)`, roll back the swapped
+///   binaries, record a sanitized failed [`UpdateFact`] on `facts`, and return
+///   [`RestartOutcome::StayAlive`].
+pub fn finish_restart(
+    target: Option<RestartTarget>,
+    facts: &SharedFacts,
+    spawn: impl FnOnce(&Path) -> Result<(), String>,
+) -> RestartOutcome {
+    let Some(target) = target else {
+        return RestartOutcome::Exit;
+    };
+    match spawn(&target.exe) {
+        Ok(()) => RestartOutcome::Exit,
+        Err(spawn_error) => {
+            let rollback_err = target.rollback.rollback().err();
+            let error = format_relaunch_error(&spawn_error, rollback_err.as_deref());
+            with_facts(facts, |f| {
+                f.update = Some(UpdateFact {
+                    error: error.clone(),
+                    homebrew: false,
+                    installable: true,
+                    state: "failed".into(),
+                    url: target.url,
+                    version: target.version,
+                });
+            });
+            RestartOutcome::StayAlive(error)
+        }
+    }
+}
+
+fn format_relaunch_error(spawn_error: &str, rollback_error: Option<&str>) -> String {
+    let spawn = crate::display::sanitize_untrusted_line(spawn_error);
+    match rollback_error {
+        None => {
+            format!("could not start the updated tray ({spawn}); restored the previous version")
+        }
+        Some(rollback) => {
+            let rollback = crate::display::sanitize_untrusted_line(rollback);
+            format!("could not start the updated tray ({spawn}); rollback also failed ({rollback})")
+        }
+    }
+}
 
 type Announce = Box<dyn Fn() + Send>;
-type Restart = Box<dyn Fn(Option<PathBuf>) + Send>;
+type Restart = Box<dyn Fn(Option<RestartTarget>) + Send>;
 /// Start Scoop's hand-off for the given version (test seam).
 type Spawn = Box<dyn Fn(&ScoopApp, &str) -> Result<(), String> + Send>;
 
@@ -277,9 +346,14 @@ impl Updates {
         };
         self.set_fact(Some(fact_for(&release, "downloading", String::new(), true)));
         match update_flow::install(&client, &release).await {
-            Ok(exe) => {
+            Ok(installed) => {
                 self.set_fact(Some(fact_for(&release, "installing", String::new(), true)));
-                (self.restart)(Some(exe));
+                (self.restart)(Some(RestartTarget {
+                    exe: installed.exe,
+                    rollback: installed.rollback,
+                    url: release.html_url.clone(),
+                    version: release.version.clone(),
+                }));
             }
             Err(error) => {
                 self.set_fact(Some(fact_for(&release, "failed", error, true)));
@@ -684,5 +758,183 @@ mod tests {
         updates.check(false).await;
         assert!(update_fact(&facts).is_none());
         assert_eq!(facts.lock().unwrap().update_checked_at, 0);
+    }
+
+    #[test]
+    fn finish_restart_rolls_back_stays_alive_and_records_sanitized_error_on_spawn_failure() {
+        let dir = TempDir::new().unwrap();
+        let install = dir.path().join("bin");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+
+        std::fs::write(install.join("ai-usagebar-tray.exe"), b"tray-v1").unwrap();
+        std::fs::write(install.join("ai-usagebar.exe"), b"cli-v1").unwrap();
+        std::fs::write(stage.join("tray"), b"tray-v2").unwrap();
+        std::fs::write(stage.join("cli"), b"cli-v2").unwrap();
+        std::fs::write(stage.join("tui"), b"tui-v2").unwrap();
+
+        let rollback = crate::update::stage_swap_with_rollback(
+            &install,
+            &[
+                ("ai-usagebar-tray.exe".into(), stage.join("tray")),
+                ("ai-usagebar.exe".into(), stage.join("cli")),
+                ("ai-usagebar-tui.exe".into(), stage.join("tui")),
+            ],
+        )
+        .unwrap();
+
+        let facts: SharedFacts = Arc::new(Mutex::new(HostFacts::new("1.63.0", false)));
+        let target = RestartTarget {
+            exe: install.join("ai-usagebar-tray.exe"),
+            rollback,
+            url: "https://github.com/akitaonrails/ai-usagebar/releases/tag/v1.64.0".into(),
+            version: "1.64.0".into(),
+        };
+
+        let outcome = finish_restart(Some(target), &facts, |_| {
+            Err("\x1b[31mAn Application Control policy has blocked this file. (os error 4551)\nsecond line".into())
+        });
+
+        let RestartOutcome::StayAlive(message) = outcome else {
+            panic!("expected StayAlive on spawn failure, got {outcome:?}");
+        };
+        assert!(
+            !message.contains('\x1b'),
+            "ANSI must be stripped: {message}"
+        );
+        assert!(
+            !message.contains('\n'),
+            "newlines must be stripped: {message}"
+        );
+        assert!(message.contains("4551"), "{message}");
+        assert!(
+            message.contains("restored the previous version"),
+            "{message}"
+        );
+
+        // Binaries rolled back cleanly to v1, and newly added binary removed.
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v1"
+        );
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar.exe")).unwrap(),
+            b"cli-v1"
+        );
+        assert!(!install.join("ai-usagebar-tray.exe.old").exists());
+        assert!(!install.join("ai-usagebar.exe.old").exists());
+        assert!(!install.join("ai-usagebar-tui.exe").exists());
+
+        // Shared facts carry the failed UpdateFact so the popover surfaces it with Try Again.
+        let fact = update_fact(&facts).expect("failed update fact recorded");
+        assert_eq!(fact.state, "failed");
+        assert_eq!(fact.version, "1.64.0");
+        assert_eq!(
+            fact.url,
+            "https://github.com/akitaonrails/ai-usagebar/releases/tag/v1.64.0"
+        );
+        assert!(fact.installable);
+        assert_eq!(fact.error, message);
+
+        // A subsequent retry swaps cleanly with no stale `.old` files left behind.
+        std::fs::write(stage.join("tray-retry"), b"tray-v2-retry").unwrap();
+        let retry = crate::update::stage_swap_with_rollback(
+            &install,
+            &[("ai-usagebar-tray.exe".into(), stage.join("tray-retry"))],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v2-retry"
+        );
+        retry.rollback().unwrap();
+    }
+
+    #[test]
+    fn finish_restart_combines_spawn_and_rollback_errors_when_rollback_also_fails() {
+        let dir = TempDir::new().unwrap();
+        let install = dir.path().join("bin");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+
+        std::fs::write(install.join("ai-usagebar-tray.exe"), b"tray-v1").unwrap();
+        std::fs::write(install.join("ai-usagebar.exe"), b"cli-v1").unwrap();
+        std::fs::write(stage.join("tray"), b"tray-v2").unwrap();
+        std::fs::write(stage.join("cli"), b"cli-v2").unwrap();
+
+        let rollback = crate::update::stage_swap_with_rollback(
+            &install,
+            &[
+                ("ai-usagebar-tray.exe".into(), stage.join("tray")),
+                ("ai-usagebar.exe".into(), stage.join("cli")),
+            ],
+        )
+        .unwrap();
+        std::fs::remove_file(install.join("ai-usagebar.exe.old")).unwrap();
+
+        let facts: SharedFacts = Arc::new(Mutex::new(HostFacts::new("1.63.0", false)));
+        let target = RestartTarget {
+            exe: install.join("ai-usagebar-tray.exe"),
+            rollback,
+            url: "https://example.invalid/v1.64.0".into(),
+            version: "1.64.0".into(),
+        };
+
+        let RestartOutcome::StayAlive(message) = finish_restart(Some(target), &facts, |_| {
+            Err("access denied (os error 5)".into())
+        }) else {
+            panic!("expected StayAlive");
+        };
+        assert!(message.contains("os error 5"), "{message}");
+        assert!(message.contains("rollback also failed"), "{message}");
+        assert!(message.contains("ai-usagebar.exe"), "{message}");
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v1"
+        );
+        assert_eq!(update_fact(&facts).unwrap().error, message);
+    }
+
+    #[test]
+    fn finish_restart_exits_and_keeps_swapped_binaries_when_relaunch_succeeds() {
+        let dir = TempDir::new().unwrap();
+        let install = dir.path().join("bin");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+
+        std::fs::write(install.join("ai-usagebar-tray.exe"), b"tray-v1").unwrap();
+        std::fs::write(stage.join("tray"), b"tray-v2").unwrap();
+
+        let rollback = crate::update::stage_swap_with_rollback(
+            &install,
+            &[("ai-usagebar-tray.exe".into(), stage.join("tray"))],
+        )
+        .unwrap();
+        let facts: SharedFacts = Arc::new(Mutex::new(HostFacts::new("1.63.0", false)));
+        let target = RestartTarget {
+            exe: install.join("ai-usagebar-tray.exe"),
+            rollback,
+            url: "https://example.invalid/v1.64.0".into(),
+            version: "1.64.0".into(),
+        };
+
+        assert_eq!(
+            finish_restart(Some(target), &facts, |_| Ok(())),
+            RestartOutcome::Exit
+        );
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v2"
+        );
+        assert!(install.join("ai-usagebar-tray.exe.old").is_file());
+
+        // Scoop handoff (`None`) exits immediately without spawning.
+        assert_eq!(
+            finish_restart(None, &facts, |_| panic!("Scoop handoff must not spawn")),
+            RestartOutcome::Exit
+        );
     }
 }

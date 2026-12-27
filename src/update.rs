@@ -463,7 +463,85 @@ fn hex_lower(bytes: &[u8]) -> String {
     text
 }
 
-/// One entry [`stage_swap`] has completed, kept so a later failure can undo it.
+/// One binary [`stage_swap_with_rollback`] placed on disk, together with the
+/// `.old` backup of the previous binary when one existed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwappedFile {
+    pub dest: PathBuf,
+    pub old: Option<PathBuf>,
+}
+
+/// Undo plan returned by [`stage_swap_with_rollback`] so a host whose relaunch
+/// of the new tray fails can restore the previous binaries before staying alive.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SwapRollback {
+    entries: Vec<SwappedFile>,
+}
+
+impl SwapRollback {
+    /// Destination paths that [`stage_swap_with_rollback`] wrote.
+    pub fn installed_paths(&self) -> Vec<PathBuf> {
+        self.entries
+            .iter()
+            .map(|entry| entry.dest.clone())
+            .collect()
+    }
+
+    /// Restore the pre-swap binaries in reverse order.
+    ///
+    /// Every entry is attempted even if an earlier one fails so a single
+    /// locked or missing file does not leave the other binaries stranded.
+    /// An existing `dest` is removed only when its `.old` backup is present
+    /// and a direct rename fails (Windows returns `AlreadyExists` when the
+    /// destination exists; if antivirus already quarantined `dest`, the first
+    /// rename succeeds directly). Newly installed files (`old: None`) are
+    /// removed so no mixed-version binaries remain beside the running tray.
+    pub fn rollback(&self) -> std::result::Result<(), String> {
+        let mut errors = Vec::new();
+        for entry in self.entries.iter().rev() {
+            match &entry.old {
+                Some(old) => {
+                    if let Err(first_err) = fs::rename(old, &entry.dest) {
+                        if old.exists() && entry.dest.exists() {
+                            match fs::remove_file(&entry.dest)
+                                .and_then(|()| fs::rename(old, &entry.dest))
+                            {
+                                Ok(()) => continue,
+                                Err(retry_err) => errors.push(format!(
+                                    "restore {}: {retry_err}",
+                                    crate::display::sanitize_untrusted_path(&entry.dest)
+                                )),
+                            }
+                        } else {
+                            errors.push(format!(
+                                "restore {}: {first_err}",
+                                crate::display::sanitize_untrusted_path(&entry.dest)
+                            ));
+                        }
+                    }
+                }
+                None => {
+                    if let Err(err) = fs::remove_file(&entry.dest)
+                        && err.kind() != std::io::ErrorKind::NotFound
+                    {
+                        errors.push(format!(
+                            "remove {}: {err}",
+                            crate::display::sanitize_untrusted_path(&entry.dest)
+                        ));
+                    }
+                }
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+}
+
+/// One entry [`stage_swap_with_rollback`] has completed, kept so a later
+/// failure during the swap can undo it back to staging.
 struct Swapped {
     dest: PathBuf,
     old: Option<PathBuf>,
@@ -485,6 +563,16 @@ pub fn stage_swap(
     install_dir: &Path,
     staged: &[(String, PathBuf)],
 ) -> std::result::Result<Vec<PathBuf>, String> {
+    stage_swap_with_rollback(install_dir, staged).map(|plan| plan.installed_paths())
+}
+
+/// Like [`stage_swap`], returning a [`SwapRollback`] plan so callers that
+/// relaunch the updated binary can restore the previous version if spawning
+/// the new executable fails.
+pub fn stage_swap_with_rollback(
+    install_dir: &Path,
+    staged: &[(String, PathBuf)],
+) -> std::result::Result<SwapRollback, String> {
     for (name, source) in staged {
         if !asset_name_is_safe(name) {
             return Err(format!("refusing to install a file named {name:?}"));
@@ -506,7 +594,15 @@ pub fn stage_swap(
             }
         }
     }
-    Ok(done.into_iter().map(|swapped| swapped.dest).collect())
+    Ok(SwapRollback {
+        entries: done
+            .into_iter()
+            .map(|swapped| SwappedFile {
+                dest: swapped.dest,
+                old: swapped.old,
+            })
+            .collect(),
+    })
 }
 
 fn swap_one(install_dir: &Path, name: &str, source: &Path) -> std::result::Result<Swapped, String> {
@@ -1341,5 +1437,118 @@ mod tests {
             staging_dir(root, "1.11.0"),
             Path::new("cache").join("updates").join("1.11.0")
         );
+    }
+
+    #[test]
+    fn swap_rollback_restores_old_binaries_and_removes_newly_installed_ones() {
+        let dir = TempDir::new().unwrap();
+        let install = dir.path().join("bin");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+
+        std::fs::write(install.join("ai-usagebar-tray.exe"), b"tray-v1").unwrap();
+        std::fs::write(install.join("ai-usagebar.exe"), b"cli-v1").unwrap();
+        std::fs::write(stage.join("tray"), b"tray-v2").unwrap();
+        std::fs::write(stage.join("cli"), b"cli-v2").unwrap();
+        std::fs::write(stage.join("tui"), b"tui-v2").unwrap();
+
+        let plan = stage_swap_with_rollback(
+            &install,
+            &[
+                ("ai-usagebar-tray.exe".into(), stage.join("tray")),
+                ("ai-usagebar.exe".into(), stage.join("cli")),
+                ("ai-usagebar-tui.exe".into(), stage.join("tui")),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v2"
+        );
+        assert!(install.join("ai-usagebar-tray.exe.old").is_file());
+        assert!(install.join("ai-usagebar-tui.exe").is_file());
+
+        plan.rollback().unwrap();
+
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v1"
+        );
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar.exe")).unwrap(),
+            b"cli-v1"
+        );
+        assert!(!install.join("ai-usagebar-tray.exe.old").exists());
+        assert!(!install.join("ai-usagebar.exe.old").exists());
+        assert!(!install.join("ai-usagebar-tui.exe").exists());
+    }
+
+    #[test]
+    fn swap_rollback_restores_when_replacement_was_already_deleted() {
+        let dir = TempDir::new().unwrap();
+        let install = dir.path().join("bin");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+
+        std::fs::write(install.join("ai-usagebar-tray.exe"), b"tray-v1").unwrap();
+        std::fs::write(stage.join("tray"), b"tray-v2").unwrap();
+
+        let plan = stage_swap_with_rollback(
+            &install,
+            &[("ai-usagebar-tray.exe".into(), stage.join("tray"))],
+        )
+        .unwrap();
+        // Simulate antivirus quarantining the freshly swapped replacement.
+        std::fs::remove_file(install.join("ai-usagebar-tray.exe")).unwrap();
+
+        plan.rollback().unwrap();
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v1"
+        );
+        assert!(!install.join("ai-usagebar-tray.exe.old").exists());
+    }
+
+    #[test]
+    fn swap_rollback_reports_errors_while_still_restoring_other_entries() {
+        let dir = TempDir::new().unwrap();
+        let install = dir.path().join("bin");
+        let stage = dir.path().join("stage");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::create_dir_all(&stage).unwrap();
+
+        std::fs::write(install.join("ai-usagebar-tray.exe"), b"tray-v1").unwrap();
+        std::fs::write(install.join("ai-usagebar.exe"), b"cli-v1").unwrap();
+        std::fs::write(stage.join("tray"), b"tray-v2").unwrap();
+        std::fs::write(stage.join("cli"), b"cli-v2").unwrap();
+
+        let plan = stage_swap_with_rollback(
+            &install,
+            &[
+                ("ai-usagebar-tray.exe".into(), stage.join("tray")),
+                ("ai-usagebar.exe".into(), stage.join("cli")),
+            ],
+        )
+        .unwrap();
+        // Lose one `.old` backup: rollback must report it without deleting its
+        // `dest`, and must still restore the remaining binary.
+        std::fs::remove_file(install.join("ai-usagebar.exe.old")).unwrap();
+
+        let error = plan.rollback().unwrap_err();
+        assert!(error.contains("ai-usagebar.exe"), "{error}");
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar.exe")).unwrap(),
+            b"cli-v2",
+            "missing .old must not delete dest"
+        );
+        assert_eq!(
+            std::fs::read(install.join("ai-usagebar-tray.exe")).unwrap(),
+            b"tray-v1",
+            "other swapped binaries must still be restored"
+        );
+        assert!(!install.join("ai-usagebar-tray.exe.old").exists());
     }
 }
