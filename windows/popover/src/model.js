@@ -1007,12 +1007,13 @@ function paceMinElapsedMs(windowSecs) {
 }
 
 // Milliseconds until pace() has a projection for this row, or 0 when it has
-// one already or never will (no window, no reset, nothing spent). The meter
-// shows "Estimating…" meanwhile instead of an empty note.
+// one already or never will (no window, no reset, nothing spent, or already
+// spent). The meter shows "Estimating…" meanwhile instead of an empty note.
 export function paceWarmupMs(row, nowMs) {
   if (!row || typeof row !== "object") return 0;
   const window = windowSeconds(row.window);
-  if (window === 0 || !(finiteNumber(row.usedPercent) > 0)) return 0;
+  const used = finiteNumber(row.usedPercent);
+  if (window === 0 || used <= 0 || used >= 100) return 0;
   const now = Number(nowMs) || 0;
   const resetMs = Date.parse(String(row.resetAt || ""));
   if (Number.isNaN(resetMs) || resetMs <= now) return 0;

@@ -20,6 +20,9 @@
 - Unstarring the last metric in the tray popover no longer restores the default
   menu-bar bars and tray tooltip metrics; explicit empty star lists are now sent
   to the host instead of an empty map (#831, #832).
+- An exhausted quota row (100% used) in the tray popover no longer shows
+  `Estimating…` during the pace warm-up window when Always show pace is
+  enabled (#833, #834).
 
 ## [1.63.0] — 2026-12-25
 
