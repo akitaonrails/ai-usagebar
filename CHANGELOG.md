@@ -17,6 +17,9 @@
   `state.vscdb` nor `~/.cursor/auth.json` exists and `[cursor] agent_auth_path`
   is unset, so headless `cursor-agent` logins report `configured: true`
   (#826, #827).
+- Unstarring the last metric in the tray popover no longer restores the default
+  menu-bar bars and tray tooltip metrics; explicit empty star lists are now sent
+  to the host instead of an empty map (#831, #832).
 
 ## [1.63.0] — 2026-12-25
 

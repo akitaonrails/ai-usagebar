@@ -2199,7 +2199,30 @@ assert.equal(resolvedTheme('system'), 'light');
   assert.deepEqual(restored.stars.openai, []);
   assert.equal(seedStars(restored, cards), restored);
   assert.deepEqual(syncLayout(restored, ['anthropic', 'openai']).stars.openai, []);
-  assert.deepEqual(stripCommand(off, cards).stars, { anthropic: ['metric:Weekly'] });
+  assert.deepEqual(stripCommand(off, cards).stars, { anthropic: ['metric:Weekly'], openai: [] });
+}
+
+{
+  // ARRANGE: a user with one or more visible providers unstars every metric (#831)
+  const payload = parseHostPayload({
+    entries: [
+      { id: 'anthropic', display_name: 'Claude', sections: [{ type: 'metric', label: 'Weekly', percent: 19 }] },
+      { id: 'openai', display_name: 'Codex', sections: [{ type: 'metric', label: 'Codex weekly', percent: 2 }] },
+    ],
+  });
+  const cards = projectCards(payload, 0);
+  const start = seedStars(emptyLayout(), cards);
+
+  // ACT: remove the last star from every provider
+  let stars = toggleStar(start.stars, 'openai', 'metric:Codex weekly').stars;
+  stars = toggleStar(stars, 'anthropic', 'metric:Weekly').stars;
+  const allOff = { ...start, stars };
+
+  // ASSERT: stripCommand sends empty-list tombstones instead of {}, so the host
+  // does not fall back to first-launch defaults; an unseeded layout still sends {}
+  assert.deepEqual(stripCommand(allOff, cards).stars, { anthropic: [], openai: [] });
+  assert.deepEqual(stripCommand(allOff, [cards[0]]).stars, { anthropic: [] });
+  assert.deepEqual(stripCommand(emptyLayout(), cards).stars, {});
 }
 
 {
