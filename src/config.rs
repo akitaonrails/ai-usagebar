@@ -446,16 +446,21 @@ impl AnthropicAccount {
 pub(crate) struct CredentialProbes<'a> {
     pub(crate) default_path: &'a dyn Fn() -> Result<PathBuf>,
     pub(crate) holds_own_credential: &'a dyn Fn(&AnthropicAccount) -> Result<bool>,
+    /// Whether the macOS Keychain holds a `CLAUDE_CONFIG_DIR`-scoped item
+    /// for a directory — the only thing that makes a named account whose
+    /// file *is* the default file a distinct holder from the default slot.
+    pub(crate) keychain_has_claude_for: &'a dyn Fn(&Path) -> Result<bool>,
 }
 
 impl CredentialProbes<'static> {
-    /// The real lookups: `~/.claude/.credentials.json` and
-    /// [`AnthropicAccount::holds_own_credential`] (which asks the macOS
-    /// Keychain).
+    /// The real lookups: `~/.claude/.credentials.json`,
+    /// [`AnthropicAccount::holds_own_credential`], and the macOS Keychain's
+    /// per-directory item lookup.
     pub(crate) fn system() -> Self {
         Self {
             default_path: &crate::anthropic::creds::default_path,
             holds_own_credential: &AnthropicAccount::holds_own_credential,
+            keychain_has_claude_for: &crate::anthropic::creds::keychain_has_claude_for,
         }
     }
 }
@@ -642,8 +647,26 @@ impl AnthropicConfig {
         probes: &CredentialProbes<'_>,
     ) -> Result<CredsTarget> {
         let account = self.account(label)?;
-        if cli_active == Some(label) && !(probes.holds_own_credential)(&account)? {
-            return Ok(CredsTarget::Default((probes.default_path)()?));
+        if cli_active == Some(label) {
+            let default = (probes.default_path)()?;
+            if account.credentials_path == default {
+                // The named slot IS the default slot: a plain `claude` login
+                // writes the unhashed Keychain item, not this file, so the
+                // file left behind can be a dead shadow whose refresh token
+                // rotated away while the default item stayed live — the
+                // account then reports `stale` for days (observed 2026-12-27:
+                // file expired 25/12, default item refreshed 27/12, tab stuck
+                // on 429). Only a `CLAUDE_CONFIG_DIR`-scoped Keychain item
+                // makes this slot a distinct holder; without one, the
+                // `Default` target's Keychain-first read is the live lineage
+                // (and its file fallback is the same file, so nothing is
+                // lost). A locked Keychain errors out instead of guessing.
+                if !(probes.keychain_has_claude_for)(&account.config_dir())? {
+                    return Ok(CredsTarget::Default(default));
+                }
+            } else if !(probes.holds_own_credential)(&account)? {
+                return Ok(CredsTarget::Default(default));
+            }
         }
         Ok(CredsTarget::Named {
             config_dir: account.config_dir(),
@@ -6865,13 +6888,24 @@ api_key = "sk-ant-admin01-side"
         Ok(PathBuf::from(FAKE_DEFAULT_CREDS))
     }
 
-    /// Target selection with no real `$HOME`, cache dir or Keychain.
+    /// Target selection with no real `$HOME`, cache dir or Keychain. The
+    /// Keychain-scoped probe defaults to "no scoped item", which only matters
+    /// for an account whose file *is* the default file; tests for that case
+    /// pass their own through [`probes_with_keychain`].
     fn probes<'a>(
         holds_own_credential: &'a dyn Fn(&AnthropicAccount) -> Result<bool>,
+    ) -> CredentialProbes<'a> {
+        probes_with_keychain(holds_own_credential, &|_| Ok(false))
+    }
+
+    fn probes_with_keychain<'a>(
+        holds_own_credential: &'a dyn Fn(&AnthropicAccount) -> Result<bool>,
+        keychain_has_claude_for: &'a dyn Fn(&Path) -> Result<bool>,
     ) -> CredentialProbes<'a> {
         CredentialProbes {
             default_path: &fake_default_path,
             holds_own_credential,
+            keychain_has_claude_for,
         }
     }
 
@@ -6958,6 +6992,96 @@ api_key = "sk-ant-admin01-side"
             matches!(&moved, CredsTarget::Default(path) if path == Path::new(FAKE_DEFAULT_CREDS)),
             "{moved:?}"
         );
+    }
+
+    #[test]
+    fn a_live_account_on_the_default_file_reads_the_default_keychain_item() {
+        // The 2026-12-27 regression. A named account pointing at the default
+        // file (`~/.claude/.credentials.json`) is the account a plain `claude`
+        // login uses, so its live credential sits in the unhashed Keychain
+        // item. The file left behind is a dead shadow (refresh token rotated
+        // away), yet mere file existence made `holds_own_credential` true and
+        // the tab read the shadow, reporting `stale · 1d ago` on 429s while
+        // the default item had been refreshed that morning. With no
+        // `CLAUDE_CONFIG_DIR`-scoped item, the `Default` target's
+        // Keychain-first read is the only live lineage.
+        let cfg = AnthropicConfig {
+            accounts: vec![AnthropicAccount {
+                label: "personal".into(),
+                credentials_path: FAKE_DEFAULT_CREDS.into(),
+            }],
+            ..Default::default()
+        };
+        let target = cfg
+            .account_creds_target(
+                "personal",
+                Some("personal"),
+                &probes_with_keychain(
+                    // The dead shadow file exists — the old probe said
+                    // "own slot", and that was the bug.
+                    &|_| Ok(true),
+                    &|asked| {
+                        assert_eq!(asked, Path::new("/nonexistent-home/.claude"));
+                        Ok(false)
+                    },
+                ),
+            )
+            .unwrap();
+        assert!(
+            matches!(&target, CredsTarget::Default(path) if path == Path::new(FAKE_DEFAULT_CREDS)),
+            "{target:?}"
+        );
+    }
+
+    #[test]
+    fn a_default_file_account_with_a_scoped_keychain_item_keeps_its_own_slot() {
+        // Same shape as above, but the user *does* log in with
+        // `CLAUDE_CONFIG_DIR=<default dir> claude`: the scoped item is then a
+        // distinct, live holder, and the unhashed default item may belong to
+        // another login. The scoped item must win.
+        let cfg = AnthropicConfig {
+            accounts: vec![AnthropicAccount {
+                label: "personal".into(),
+                credentials_path: FAKE_DEFAULT_CREDS.into(),
+            }],
+            ..Default::default()
+        };
+        let target = cfg
+            .account_creds_target(
+                "personal",
+                Some("personal"),
+                &probes_with_keychain(&|_| Ok(true), &|_| Ok(true)),
+            )
+            .unwrap();
+        assert!(
+            matches!(&target, CredsTarget::Named { path, config_dir }
+                if path == Path::new(FAKE_DEFAULT_CREDS)
+                    && config_dir == Path::new("/nonexistent-home/.claude")),
+            "{target:?}"
+        );
+    }
+
+    #[test]
+    fn a_default_file_account_with_an_unreadable_keychain_is_reported() {
+        // A locked Keychain is not "no scoped item": guessing either target
+        // would read a credential that may belong to another account.
+        let cfg = AnthropicConfig {
+            accounts: vec![AnthropicAccount {
+                label: "personal".into(),
+                credentials_path: FAKE_DEFAULT_CREDS.into(),
+            }],
+            ..Default::default()
+        };
+        let error = cfg
+            .account_creds_target(
+                "personal",
+                Some("personal"),
+                &probes_with_keychain(&|_| Ok(true), &|_| {
+                    Err(AppError::Credentials("keychain locked".into()))
+                }),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("keychain locked"), "{error}");
     }
 
     #[test]

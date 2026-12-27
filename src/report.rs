@@ -4730,6 +4730,10 @@ mod tests {
         CredentialProbes {
             default_path: &fake_default_creds,
             holds_own_credential: &file_only,
+            // No Keychain in tests: an account pointing at the default file
+            // routes to the default target, whose file fallback is that same
+            // file.
+            keychain_has_claude_for: &|_| Ok(false),
         }
     }
 
