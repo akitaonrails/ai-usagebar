@@ -1,7 +1,24 @@
 ## [Unreleased]
 
+### Added
+
+- **Straight-line pace projection (`runs_out_at`) and Omarchy pace forecast.**
+  `pacing::project` computes a straight-line projection across any timed quota
+  window after the first fifteenth has elapsed, emitting an optional
+  `runs_out_at` UTC timestamp in `usage --json` when usage is on pace to hit
+  100% before reset. The Omarchy Quattro plugin now displays the live forecast
+  beneath each timed meter (`On pace to run out in …` when running out early,
+  or `On pace for … at reset`), elevates low- and mid-band color-coded meters
+  when projected to run out, and adds a **Show pace forecast**
+  (`paceProjection`, default `true`) toggle under Settings → Display in all 5
+  supported locales (#828).
+
 ### Fixed
 
+- **Antigravity: include elapsed and point pacing in panel and report details.**
+  `antigravity_sections` now enables pacing on active timed windows (matching
+  Claude, Codex, Grok Bot, and other timed providers) while leaving unstarted
+  windows without a reset unchanged (#828).
 - **Custom providers: a metric with `resets_at` now shows when it resets.** The
   TUI, plain `ai-usagebar usage` and the Linux Mint tray printed only the
   amounts, such as `997 of 1000`. They now print

@@ -34,6 +34,7 @@
       "colorCodeUsage": false,
       "brandColors": false,
       "paceMarker": true,
+      "paceProjection": true,
       "showAll": false,
       "uiLocale": "auto",
       "barWindow": "auto",
@@ -117,6 +118,13 @@
         "type": "boolean",
         "label": "Show pace marker",
         "description": "Draw a tick on each panel meter where an even burn would sit by now, so being ahead of or behind pace reads at a glance. On by default.",
+        "defaultValue": true
+      },
+      {
+        "key": "paceProjection",
+        "type": "boolean",
+        "label": "Show pace forecast",
+        "description": "Predict when a usage window will run out at the current pace, or where it is on pace to finish at reset. Hidden during the first fifteenth of a window. On by default.",
         "defaultValue": true
       },
       {

@@ -69,6 +69,7 @@ function normalizeSection(raw) {
       headline: headline,
       severity: severity,
       reset_at: cleanText(raw.reset_at, 80),
+      runs_out_at: cleanText(raw.runs_out_at, 80),
       window_secs: windowSecs,
       group: cleanText(raw.group, 80),
       regen: cleanText(raw.regen, 40),
@@ -369,6 +370,56 @@ function paceMarkerPercent(row, nowMs, showAs) {
   var windowMs = windowSecs * 1000
   var elapsed = Math.max(0, Math.min(100, (windowMs - (resetMs - now)) * 100 / windowMs))
   return metricShowAs(row, showAs) === "left" ? 100 - elapsed : elapsed
+}
+
+var PROJECTION_MIN_WINDOW_DIVISOR = 15
+
+/**
+ * Straight-line pace projection mirroring Codenotch's `UsageProjection` and
+ * Rust's `pacing::project`: where a timed window ends up if consumption keeps
+ * moving at the average rate since the window opened.
+ *
+ * Returns null during the first fifteenth of a window, once exhausted
+ * (>= 100%), when nothing has been used yet (0%), for refill budgets, grouped
+ * sub-rows, or windows without a known duration and future reset.
+ *
+ * @param {Object} row Metric row from the report.
+ * @param {number} nowMs Current time in epoch milliseconds.
+ * @returns {{fractionAtReset: number, projectedPercent: number, limitReachedAtMs: number|null, runsOut: boolean}|null}
+ */
+function usageProjection(row, nowMs) {
+  if (!row || row.type !== "metric" || cleanText(row.group, 80) !== "" || cleanText(row.regen, 40) !== "")
+    return null
+  var used = row.percent_precise !== null && row.percent_precise !== undefined
+    && isFinite(Number(row.percent_precise))
+    ? Number(row.percent_precise)
+    : Number(row.percent)
+  if (!isFinite(used) || used <= 0 || used >= 100) return null
+  var windowSecs = Number(row.window_secs)
+  if (!isFinite(windowSecs) || windowSecs <= 0) return null
+  var resetMs = new Date(String(row.reset_at || "")).getTime()
+  var now = Number(nowMs)
+  if (!isFinite(resetMs) || !isFinite(now) || resetMs <= now) return null
+  var windowMs = windowSecs * 1000
+  var remainingMs = resetMs - now
+  var elapsedMs = windowMs - Math.min(remainingMs, windowMs)
+  if (elapsedMs * PROJECTION_MIN_WINDOW_DIVISOR < windowMs) return null
+
+  var usedFraction = used / 100
+  var ratePerMs = usedFraction / elapsedMs
+  var fractionAtReset = usedFraction + ratePerMs * remainingMs
+  var limitReachedAtMs = null
+  if (fractionAtReset > 1 && ratePerMs > 0) {
+    var candidate = now + (1 - usedFraction) / ratePerMs
+    if (isFinite(candidate) && candidate > now && candidate < resetMs)
+      limitReachedAtMs = Math.round(candidate)
+  }
+  return {
+    fractionAtReset: fractionAtReset,
+    projectedPercent: Math.min(999, Math.round(fractionAtReset * 100)),
+    limitReachedAtMs: limitReachedAtMs,
+    runsOut: limitReachedAtMs !== null
+  }
 }
 
 // Prints a shown percentage with at most one decimal ("70.5%", "70%") so a

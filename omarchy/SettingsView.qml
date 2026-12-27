@@ -36,6 +36,7 @@ Column {
   property bool colorCodeUsage: false
   property bool brandColors: false
   property bool paceMarker: true
+  property bool paceProjection: true
   property string uiLocale: "en"
   property string uiLocaleSetting: "auto"
   property string barWindow: "auto"
@@ -84,6 +85,7 @@ Column {
   signal colorCodeUsageRequested(bool enabled)
   signal brandColorsRequested(bool enabled)
   signal paceMarkerRequested(bool enabled)
+  signal paceProjectionRequested(bool enabled)
   signal uiLocaleRequested(string value)
   signal barWindowRequested(string value)
   signal showAsRequested(string value)
@@ -419,6 +421,16 @@ Column {
         fontFamily: root.fontFamily
         enabled: !root.saving
         onClicked: root.paceMarkerRequested(!root.paceMarker)
+      }
+      Toggle {
+        width: parent.width
+        label: root.tr("toggle.pace_projection")
+        description: root.tr("toggle.pace_projection_desc")
+        checked: root.paceProjection
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        enabled: !root.saving
+        onClicked: root.paceProjectionRequested(!root.paceProjection)
       }
       Toggle {
         width: parent.width
