@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+### Fixed
+
+- An exhausted quota row (100% used) in the tray popover no longer shows
+  `Estimating…` during the pace warm-up window when Always show pace is
+  enabled (#833).
+
 ## [1.63.0] — 2026-12-25
 
 ### Added
