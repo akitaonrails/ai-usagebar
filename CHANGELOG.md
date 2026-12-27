@@ -19,6 +19,12 @@
   `antigravity_sections` now enables pacing on active timed windows (matching
   Claude, Codex, Grok Bot, and other timed providers) while leaving unstarted
   windows without a reset unchanged (#828).
+- **macOS: a named Claude account pointing at `~/.claude/.credentials.json` reads the live default Keychain item.**
+  Hand-configured accounts using the default Claude config directory without a
+  `CLAUDE_CONFIG_DIR`-scoped Keychain item now route through the unhashed
+  default Keychain entry when active instead of getting stuck on a stale shadow
+  file, while explicit per-account identity markers still take precedence over
+  config order (#830).
 - **Custom providers: a metric with `resets_at` now shows when it resets.** The
   TUI, plain `ai-usagebar usage` and the Linux Mint tray printed only the
   amounts, such as `997 of 1000`. They now print

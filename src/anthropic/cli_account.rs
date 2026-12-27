@@ -25,7 +25,7 @@
 //! Everything except [`KeychainStore`] is platform-agnostic and unit-tested
 //! against a fake store, so the logic stays under CI's linter on Linux.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
@@ -123,7 +123,62 @@ fn identity_in(claude_json: &Path) -> Option<Identity> {
     Identity::of(&oauth_account_in(claude_json)?)
 }
 
+/// Resolve a path as far as the filesystem allows so symlinked roots (e.g.
+/// macOS `/var` -> `/private/var`), `..`, or trailing separators do not break
+/// equality checks when the leaf file does not exist yet.
+fn resolved_path(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| {
+        let mut rest = Vec::new();
+        let mut cursor = path;
+        loop {
+            match (std::fs::canonicalize(cursor), cursor.parent()) {
+                (Ok(base), _) => {
+                    let mut out = base;
+                    for part in rest.iter().rev() {
+                        out.push(part);
+                    }
+                    return out;
+                }
+                (Err(_), Some(parent)) => {
+                    if let Some(name) = cursor.file_name() {
+                        rest.push(name.to_os_string());
+                    }
+                    cursor = parent;
+                }
+                (Err(_), None) => return path.to_path_buf(),
+            }
+        }
+    })
+}
+
+/// Compare two credentials paths, tolerating symlinks and unnormalized parents.
+pub(crate) fn same_credentials_path(a: &Path, b: &Path) -> bool {
+    a == b || resolved_path(a) == resolved_path(b)
+}
+
+/// Match the live `~/.claude.json` identity strictly against each account's
+/// inner `.claude.json` marker.
+fn resolve_marked_active_label(
+    home_claude_json: &Path,
+    accounts: &[AnthropicAccount],
+) -> Option<String> {
+    let live = identity_in(home_claude_json)?;
+    accounts
+        .iter()
+        .find(|account| {
+            identity_in(&account.config_dir().join(CLAUDE_JSON))
+                .is_some_and(|identity| identity.is(&live))
+        })
+        .map(|account| account.label.clone())
+}
+
 /// Which managed label the live CLI login belongs to.
+///
+/// Explicit inner `.claude.json` markers are checked first so a live login for
+/// another managed account is never shadowed by config order. Only when no
+/// account's inner marker matches does a unique, unmarked account pointing at
+/// the default `~/.claude/.credentials.json` file match the plain `claude`
+/// login.
 ///
 /// `None` when the CLI is signed into something we do not manage — a plain
 /// `claude` login done by hand, say. Callers surface that as "unknown" rather
@@ -133,25 +188,25 @@ pub fn resolve_active_label(
     home_claude_json: &Path,
     accounts: &[AnthropicAccount],
 ) -> Option<String> {
-    let live = identity_in(home_claude_json)?;
-    // The account occupying the default config dir (`~/.claude`) is the plain
-    // `claude` login itself: its identity marker is `~/.claude.json`, the very
-    // file `live` was read from, not a `~/.claude/.claude.json` inside it.
-    // Hand-configured accounts (no `account add` adoption) never get that
-    // inner marker, so looking only inside the config dir left the live
-    // default-dir account unrecognized — and every caller then treated its
-    // dead shadow file as its own live slot (observed 2026-12-27).
-    let default_config_dir = home_claude_json.parent().map(|home| home.join(".claude"));
-    accounts
-        .iter()
-        .find(|account| {
-            if Some(account.config_dir()) == default_config_dir {
-                return true;
-            }
-            identity_in(&account.config_dir().join(CLAUDE_JSON))
-                .is_some_and(|identity| identity.is(&live))
-        })
-        .map(|account| account.label.clone())
+    if let Some(label) = resolve_marked_active_label(home_claude_json, accounts) {
+        return Some(label);
+    }
+    let _live = identity_in(home_claude_json)?;
+    // A hand-configured account pointing at `~/.claude/.credentials.json`
+    // (never adopted via `account add`) has no inner `~/.claude/.claude.json`
+    // marker — its identity marker is `~/.claude.json` itself. Only fall back
+    // to it when no other account matched and uniquely one unmarked entry
+    // occupies that default credentials file.
+    let default_creds = home_claude_json
+        .parent()?
+        .join(".claude")
+        .join(".credentials.json");
+    let mut matches = accounts.iter().filter(|account| {
+        same_credentials_path(&account.credentials_path, &default_creds)
+            && identity_in(&account.config_dir().join(CLAUDE_JSON)).is_none()
+    });
+    let first = matches.next()?;
+    matches.next().is_none().then(|| first.label.clone())
 }
 
 /// Set (or clear) the `oauthAccount` marker in a `.claude.json`, preserving
@@ -241,7 +296,10 @@ pub fn switch_cli_account(
             ))
         })?;
 
-    let active = resolve_active_label(home_claude_json, accounts);
+    // Switching mutates credentials and requires verified inner markers so an
+    // unmanaged default login is never silently captured into an unmarked
+    // default-dir slot without `--force`.
+    let active = resolve_marked_active_label(home_claude_json, accounts);
 
     // Read every piece needed for both the move and its rollback before the
     // first write. An empty default slot is safe to populate without --force;
@@ -701,6 +759,120 @@ mod tests {
         assert_eq!(
             resolve_active_label(&home, &[other, default_account]).as_deref(),
             Some("personal")
+        );
+    }
+
+    #[test]
+    fn a_default_dir_account_listed_first_never_shadows_another_active_account() {
+        let root = tempfile::TempDir::new().unwrap();
+        let home_dir = root.path().join("home");
+        let home = home_dir.join(CLAUDE_JSON);
+        // Plain `claude` is currently signed into `work`, not `personal`.
+        write(&home, &marker("uuid-work", "me@work.test"));
+        let default_account = AnthropicAccount {
+            label: "personal".into(),
+            credentials_path: home_dir.join(".claude").join(".credentials.json"),
+        };
+        let work = AnthropicAccount {
+            label: "work".into(),
+            credentials_path: root
+                .path()
+                .join("accounts")
+                .join("work")
+                .join(".credentials.json"),
+        };
+        write(
+            &work.config_dir().join(CLAUDE_JSON),
+            &marker("uuid-work", "me@work.test"),
+        );
+        // Even with `default_account` first and unmarked, `work`'s explicit
+        // marker must win so `personal` never reads `work`'s live credential.
+        assert_eq!(
+            resolve_active_label(&home, &[default_account, work]).as_deref(),
+            Some("work")
+        );
+    }
+
+    #[test]
+    fn a_marked_default_dir_account_that_disagrees_with_home_is_not_active() {
+        let root = tempfile::TempDir::new().unwrap();
+        let home_dir = root.path().join("home");
+        let home = home_dir.join(CLAUDE_JSON);
+        write(&home, &marker("uuid-unmanaged", "other@example.test"));
+        let default_account = AnthropicAccount {
+            label: "personal".into(),
+            credentials_path: home_dir.join(".claude").join(".credentials.json"),
+        };
+        write(
+            &default_account.config_dir().join(CLAUDE_JSON),
+            &marker("uuid-personal", "me@personal.test"),
+        );
+        assert_eq!(resolve_active_label(&home, &[default_account]), None);
+    }
+
+    #[test]
+    fn non_default_file_in_default_dir_and_duplicate_default_entries_do_not_match() {
+        let root = tempfile::TempDir::new().unwrap();
+        let home_dir = root.path().join("home");
+        let home = home_dir.join(CLAUDE_JSON);
+        write(&home, &marker("uuid-personal", "me@personal.test"));
+
+        let custom_file = AnthropicAccount {
+            label: "custom".into(),
+            credentials_path: home_dir.join(".claude").join("other.json"),
+        };
+        assert_eq!(resolve_active_label(&home, &[custom_file]), None);
+
+        let dup_a = AnthropicAccount {
+            label: "a".into(),
+            credentials_path: home_dir.join(".claude").join(".credentials.json"),
+        };
+        let dup_b = AnthropicAccount {
+            label: "b".into(),
+            credentials_path: home_dir.join(".claude").join(".credentials.json"),
+        };
+        assert_eq!(resolve_active_label(&home, &[dup_a, dup_b]), None);
+    }
+
+    #[test]
+    fn switch_refuses_without_force_when_unmarked_default_account_cannot_verify_live_login() {
+        let root = tempfile::TempDir::new().unwrap();
+        let home_dir = root.path().join("home");
+        let home = home_dir.join(CLAUDE_JSON);
+        write(&home, &marker("uuid-unmanaged", "third@example.test"));
+
+        let personal = AnthropicAccount {
+            label: "personal".into(),
+            credentials_path: home_dir.join(".claude").join(".credentials.json"),
+        };
+        let work = AnthropicAccount {
+            label: "work".into(),
+            credentials_path: root
+                .path()
+                .join("accounts")
+                .join("work")
+                .join(".credentials.json"),
+        };
+        write(
+            &work.config_dir().join(CLAUDE_JSON),
+            &marker("uuid-work", "me@work.test"),
+        );
+        let store = FakeStore::default();
+        store.write_default("unmanaged-default-token").unwrap();
+        store.write_named(&work.config_dir(), "work-token").unwrap();
+
+        let err = switch_cli_account(
+            &home,
+            &[personal, work],
+            "work",
+            CliSwitchOpts::default(),
+            &store,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("--force"), "{err}");
+        assert_eq!(
+            store.read_default().unwrap().as_deref(),
+            Some("unmanaged-default-token")
         );
     }
 

@@ -649,7 +649,10 @@ impl AnthropicConfig {
         let account = self.account(label)?;
         if cli_active == Some(label) {
             let default = (probes.default_path)()?;
-            if account.credentials_path == default {
+            if crate::anthropic::cli_account::same_credentials_path(
+                &account.credentials_path,
+                &default,
+            ) {
                 // The named slot IS the default slot: a plain `claude` login
                 // writes the unhashed Keychain item, not this file, so the
                 // file left behind can be a dead shadow whose refresh token
