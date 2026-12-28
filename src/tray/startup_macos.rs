@@ -411,11 +411,22 @@ esac"#
 
     #[test]
     fn the_helper_leads_its_own_process_group() {
-        let fixture = Fixture::new(r#"echo $(/bin/ps -o pgid= -p $$) > "$d/group""#, "true");
+        // Ask the kernel, not `ps`: it is setuid, so the Nix sandbox refuses it.
+        // The helper has to be alive for that, so `bootout` holds it.
+        let fixture = Fixture::new(
+            r#"i=0
+while [ ! -e "$d/release" ] && [ "$i" -lt 200 ]; do
+    /bin/sleep 0.05
+    i=$((i + 1))
+done"#,
+            "true",
+        );
         let helper = fixture.restart(true, 1).expect("no helper started");
-        let pid = helper.id();
+        let pid = rustix::process::Pid::from_child(&helper);
+        let group = rustix::process::getpgid(Some(pid));
+        fs::write(fixture.file("release"), "").unwrap();
         wait_for_helper(helper);
-        assert_eq!(fixture.read("group"), format!("{pid}\n"));
+        assert_eq!(group, Ok(pid));
     }
 
     #[test]
