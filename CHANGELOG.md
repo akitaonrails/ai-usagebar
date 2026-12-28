@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Fixed
+
+- **macOS: the tray comes back after updating itself.** After an update, a tray
+  started by "Start at Login" could disappear and stay gone until it was started
+  by hand. launchd could keep the job tied to the old binary's code signature
+  and refuse to start the new one. The tray now registers the job again after an
+  update, and starts the new binary directly if registering the job again fails.
+
 ## [1.64.0] — 2026-12-27
 
 ### Added
