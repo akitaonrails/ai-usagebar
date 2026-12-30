@@ -45,7 +45,7 @@ you make while the check is running.
 #                         # | synthetic | deeprelay | mistral | moonshot | grok | supergrok | grokbot
 #                         # | antigravity | cursor | minimax | kiro | nous | opencode-go | commandcode
 #                         # | orcarouter | modelstudio | lyceum | martllm | explabs | fireworks | devin
-#                         # | cline | muse-code | droid | venice | bf16 | openkodo
+#                         # | cline | muse-code | droid | venice | bf16 | nodecode | openkodo
 # Which vendors the Overview lists, in this order. The TUI tab bar leads with
 # the same list; enabled vendors left off it follow in the canonical order.
 # Omit for every enabled vendor. A repeated slug keeps its first occurrence;
@@ -220,6 +220,11 @@ api_key_env = "VENICE_API_KEY"
 [bf16]
 enabled = true              # disabled by default; enable after setting a key
 api_key_env = "BF16_API_KEY"
+# api_key = "..."           # inline fallback; chmod 600 the file if used
+
+[nodecode]
+enabled = true              # disabled by default; enable after setting a key
+api_key_env = "NODECODE_API_KEY"
 # api_key = "..."           # inline fallback; chmod 600 the file if used
 
 [openkodo]

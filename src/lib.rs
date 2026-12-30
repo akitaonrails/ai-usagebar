@@ -59,6 +59,7 @@ pub mod mistral;
 pub mod modelstudio;
 pub mod moonshot;
 pub mod muse;
+pub mod nodecode;
 pub mod notify;
 pub mod nous;
 pub mod novita;

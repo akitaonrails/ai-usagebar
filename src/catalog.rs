@@ -329,6 +329,7 @@ fn credential_present(
         | VendorId::Mistral
         | VendorId::Venice
         | VendorId::Bf16
+        | VendorId::Nodecode
         | VendorId::OpenKodo => false,
     }
 }

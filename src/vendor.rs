@@ -54,6 +54,7 @@ pub(crate) const VENDOR_SECRET_ENV_VARS: &[&str] = &[
     "MARTLLM_API_KEY",
     "VENICE_API_KEY",
     "BF16_API_KEY",
+    "NODECODE_API_KEY",
     "OPENKODO_API_KEY",
     "EXPLABS_API_KEY",
     "FIREWORKS_API_KEY",
@@ -241,6 +242,7 @@ pub enum VendorId {
     Venice,
     #[value(name = "bf16")]
     Bf16,
+    Nodecode,
     OpenKodo,
 }
 
@@ -303,6 +305,7 @@ impl VendorId {
             VendorId::MartLlm => "martllm",
             VendorId::Venice => "venice",
             VendorId::Bf16 => "bf16",
+            VendorId::Nodecode => "nodecode",
             VendorId::OpenKodo => "openkodo",
             VendorId::Fireworks => "fireworks",
             VendorId::Devin => "devin",
@@ -351,6 +354,7 @@ impl VendorId {
             VendorId::MartLlm => "MartLLM",
             VendorId::Venice => "Venice",
             VendorId::Bf16 => "BF16",
+            VendorId::Nodecode => "Nodecode",
             VendorId::OpenKodo => "OpenKodo",
             VendorId::Fireworks => "Fireworks",
             VendorId::Devin => "Devin",
@@ -406,6 +410,7 @@ impl VendorId {
             | VendorId::DeepRelay
             | VendorId::Venice
             | VendorId::Bf16
+            | VendorId::Nodecode
             | VendorId::OpenKodo => None,
         }
     }
@@ -449,6 +454,7 @@ impl VendorId {
             VendorId::MartLlm => VendorId::MartLlm.short_name(),
             VendorId::Venice => VendorId::Venice.short_name(),
             VendorId::Bf16 => VendorId::Bf16.short_name(),
+            VendorId::Nodecode => VendorId::Nodecode.short_name(),
             VendorId::OpenKodo => VendorId::OpenKodo.short_name(),
             VendorId::Fireworks => VendorId::Fireworks.short_name(),
             VendorId::Devin => VendorId::Devin.short_name(),
@@ -500,6 +506,7 @@ impl VendorId {
             VendorId::MartLlm => "ull",
             VendorId::Venice => "ven",
             VendorId::Bf16 => "bfa",
+            VendorId::Nodecode => "ncd",
             VendorId::OpenKodo => "okd",
             VendorId::Fireworks => "fwk",
             VendorId::Devin => "dvn",
@@ -552,6 +559,7 @@ impl VendorId {
             VendorId::MartLlm => "martllm",
             VendorId::Venice => "venice",
             VendorId::Bf16 => "bf16",
+            VendorId::Nodecode => "nodecode",
             VendorId::OpenKodo => "openkodo",
             VendorId::Fireworks => "fireworks",
             VendorId::Devin => "devin",
@@ -598,6 +606,7 @@ impl VendorId {
             | VendorId::Mistral
             | VendorId::Venice
             | VendorId::Bf16
+            | VendorId::Nodecode
             | VendorId::OpenKodo => AuthKind::ApiKey,
             // No credential of their own: another local product's session is
             // the login. Antigravity has no credential file at all (the binary
@@ -646,6 +655,7 @@ impl VendorId {
             VendorId::MartLlm => "MARTLLM_API_KEY",
             VendorId::Venice => "VENICE_API_KEY",
             VendorId::Bf16 => "BF16_API_KEY",
+            VendorId::Nodecode => "NODECODE_API_KEY",
             VendorId::OpenKodo => "OPENKODO_API_KEY",
             VendorId::Fireworks => "FIREWORKS_API_KEY",
             VendorId::DeepRelay => "DEEPRELAY_API_KEY",
@@ -732,6 +742,7 @@ impl VendorId {
             | VendorId::Mistral
             | VendorId::Venice
             | VendorId::Bf16
+            | VendorId::Nodecode
             | VendorId::OpenKodo => "Add an API key in Settings, then Refresh.",
         }
     }
@@ -779,13 +790,14 @@ impl VendorId {
             | VendorId::Mistral
             | VendorId::Venice
             | VendorId::Bf16
+            | VendorId::Nodecode
             | VendorId::OpenKodo => "",
         }
     }
 
     /// Whether first-run detection may enable this provider from local
     /// credentials. Devin, Muse Code, Droid, Mistral, Fireworks, Venice, BF16,
-    /// and OpenKodo stay opt-in even when a credential is findable.
+    /// Nodecode, and OpenKodo stay opt-in even when a credential is findable.
     pub const fn auto_detectable(self) -> bool {
         !matches!(
             self,
@@ -796,6 +808,7 @@ impl VendorId {
                 | VendorId::Fireworks
                 | VendorId::Venice
                 | VendorId::Bf16
+                | VendorId::Nodecode
                 | VendorId::OpenKodo
         )
     }
@@ -840,6 +853,7 @@ impl VendorId {
             VendorId::Mistral,
             VendorId::Venice,
             VendorId::Bf16,
+            VendorId::Nodecode,
             VendorId::OpenKodo,
         ]
     }

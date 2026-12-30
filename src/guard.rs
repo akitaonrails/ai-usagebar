@@ -373,6 +373,7 @@ mod tests {
             VendorId::MartLlm => MacosMirror::Slot("ull_balance"),
             VendorId::Venice => MacosMirror::Slot("ve_usd"),
             VendorId::Bf16 => MacosMirror::Slot("bf16_balance"),
+            VendorId::Nodecode => MacosMirror::Slot("nodecode_balance"),
             // 5-hour and weekly ride the generic slots; monthly has its own.
             VendorId::OpenKodo => MacosMirror::Slot("okd_monthly_pct"),
             VendorId::Fireworks => MacosMirror::Slot("fw_monthly_cost"),

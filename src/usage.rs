@@ -521,6 +521,7 @@ pub enum VendorSnapshot {
     MartLlm(MartLlmSnapshot),
     Venice(VeniceSnapshot),
     Bf16(Bf16Snapshot),
+    Nodecode(NodecodeSnapshot),
     OpenKodo(OpenKodoSnapshot),
     Fireworks(FireworksSnapshot),
     Devin(DevinSnapshot),
@@ -827,6 +828,22 @@ pub struct Bf16Snapshot {
 }
 
 impl Eq for Bf16Snapshot {}
+
+/// One currency of a Nodecode account's prepaid balance.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodecodeBalance {
+    /// Upper-case ISO code, as `format::money` takes it.
+    pub currency: String,
+    pub amount: f64,
+}
+
+/// Nodecode prepaid balance, one entry per currency the account holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodecodeSnapshot {
+    pub balances: Vec<NodecodeBalance>,
+}
+
+impl Eq for NodecodeSnapshot {}
 
 /// OpenKodo's plan shares. A window the API does not report is `None`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

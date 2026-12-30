@@ -465,6 +465,13 @@ pub fn compact_cells(snapshot: &VendorSnapshot) -> (String, Vec<(String, PaceSev
                 cells,
             )
         }
+        VendorSnapshot::Nodecode(s) => (
+            String::new(),
+            vec![(
+                crate::nodecode::vendor::balance_label(s),
+                crate::nodecode::vendor::severity(s),
+            )],
+        ),
         VendorSnapshot::OpenKodo(s) => {
             let cells = [
                 ("5h", s.session.as_ref()),
@@ -854,6 +861,7 @@ pub fn headline_pct(snapshot: &VendorSnapshot) -> Option<i32> {
         | VendorSnapshot::MartLlm(_)
         | VendorSnapshot::Venice(_)
         | VendorSnapshot::Bf16(_)
+        | VendorSnapshot::Nodecode(_)
         | VendorSnapshot::Fireworks(_)
         | VendorSnapshot::Moonshot(_)
         | VendorSnapshot::Grok(_) => None,
@@ -928,6 +936,7 @@ pub(crate) fn sections_with_metadata_for(
                 VendorSnapshot::MartLlm(s) => martllm_sections(s),
                 VendorSnapshot::Venice(s) => venice_sections(s),
                 VendorSnapshot::Bf16(s) => bf16_sections(s),
+                VendorSnapshot::Nodecode(s) => nodecode_sections(s),
                 VendorSnapshot::OpenKodo(s) => openkodo_sections(s, now, pace_tolerance),
                 VendorSnapshot::Fireworks(s) => fireworks_sections(s),
                 VendorSnapshot::Moonshot(s) => moonshot_sections(s, prefs),
@@ -2172,6 +2181,20 @@ fn bf16_sections(s: &crate::usage::Bf16Snapshot) -> SectionBuilder {
         });
     }
     sections
+}
+
+fn nodecode_sections(s: &crate::usage::NodecodeSnapshot) -> SectionBuilder {
+    SectionBuilder::new(vec![
+        Section::Title {
+            left: crate::vendor::VendorId::Nodecode.display_name().into(),
+            right: None,
+        },
+        Section::Spacer,
+        Section::Text {
+            label: "Balance".into(),
+            value: crate::nodecode::vendor::balance_label(s),
+        },
+    ])
 }
 
 fn openkodo_sections(
@@ -3552,6 +3575,31 @@ mod tests {
             compact_cells(&minimal),
             (String::new(), vec![("$4.50".into(), PaceSeverity::Low)])
         );
+    }
+
+    #[test]
+    fn nodecode_report_shows_the_balance_without_inventing_quota() {
+        let reading = VendorSnapshot::Nodecode(crate::usage::NodecodeSnapshot {
+            balances: vec![crate::usage::NodecodeBalance {
+                currency: "EUR".into(),
+                amount: 12.4,
+            }],
+        });
+        assert_eq!(headline_pct(&reading), None);
+        assert_eq!(
+            compact_cells(&reading),
+            (String::new(), vec![("€12.40".into(), PaceSeverity::Mid)])
+        );
+        let rows = sections_with_metadata_for(&ready(reading), now(), 5);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row.section, Section::Metric { .. }))
+        );
+        assert!(rows.iter().any(|row| matches!(
+            &row.section,
+            Section::Text { label, value } if label == "Balance" && value == "€12.40"
+        )));
     }
 
     #[test]

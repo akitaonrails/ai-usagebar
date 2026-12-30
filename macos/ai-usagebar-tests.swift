@@ -848,6 +848,7 @@ func testKimiMonthlyMirror() {
     assertEqual(tokens[75], "{bf16_balance}", "BF16 balance is appended to FORMAT")
     assertEqual(Array(tokens[76...77]), ["{oai_spend_pct}", "{oai_spend_reset}"],
                 "Codex spend limit fields are appended to FORMAT")
+    assertEqual(tokens[78], "{nodecode_balance}", "Nodecode balance is appended to FORMAT")
     let codexSpendOnly = snapshot(FORMAT, vendor: "openai", fields: fields(through: 77, set: [
         0: "ChatGPT Business", 16: "gpt", 76: "24", 77: "1h 00m"
     ]))
@@ -877,6 +878,11 @@ func testKimiMonthlyMirror() {
     ]))
     assertEqual(bf16?.creditBalance, "$42.50", "BF16 shows its available USD balance")
     assertEqual(bf16?.hasUsageWindows, false, "BF16 has no quota windows")
+    let nodecode = snapshot(FORMAT, vendor: "nodecode", fields: fields(through: 78, set: [
+        0: "Nodecode", 16: "ncd", 78: "€12.40"
+    ]))
+    assertEqual(nodecode?.creditBalance, "€12.40", "Nodecode shows its prepaid balance")
+    assertEqual(nodecode?.hasUsageWindows, false, "Nodecode has no quota windows")
     assertEqual(tokens[65], "{synthetic_pct}", "existing Synthetic percentage index is unchanged")
     assertEqual(tokens[66], "{synthetic_reset}", "existing Synthetic reset index is unchanged")
 

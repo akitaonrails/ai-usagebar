@@ -118,6 +118,7 @@ pub fn has_local_credentials(vendor: VendorId, config: &Config) -> bool {
         | VendorId::MartLlm
         | VendorId::Venice
         | VendorId::Bf16
+        | VendorId::Nodecode
         | VendorId::OpenKodo => key_present(config, vendor),
         VendorId::Fireworks => config
             .fireworks
@@ -638,6 +639,7 @@ mod tests {
             VendorId::Fireworks,
             VendorId::Venice,
             VendorId::Bf16,
+            VendorId::Nodecode,
             VendorId::OpenKodo,
             VendorId::Kiro,
         ];
@@ -653,11 +655,13 @@ mod tests {
             assert!(!probed_vendors.borrow().contains(&VendorId::Fireworks));
             assert!(!probed_vendors.borrow().contains(&VendorId::Venice));
             assert!(!probed_vendors.borrow().contains(&VendorId::Bf16));
+            assert!(!probed_vendors.borrow().contains(&VendorId::Nodecode));
             assert!(!probed_vendors.borrow().contains(&VendorId::OpenKodo));
             assert!(plan.known.contains(&VendorId::Devin));
             assert!(plan.known.contains(&VendorId::Fireworks));
             assert!(plan.known.contains(&VendorId::Venice));
             assert!(plan.known.contains(&VendorId::Bf16));
+            assert!(plan.known.contains(&VendorId::Nodecode));
             assert!(plan.known.contains(&VendorId::OpenKodo));
         }
         assert!(VendorId::all().iter().all(|vendor| vendor.auto_detectable()
@@ -670,6 +674,7 @@ mod tests {
                     | VendorId::Fireworks
                     | VendorId::Venice
                     | VendorId::Bf16
+                    | VendorId::Nodecode
                     | VendorId::OpenKodo
             )));
     }

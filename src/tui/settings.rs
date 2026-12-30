@@ -170,6 +170,14 @@ pub const KEY_VENDORS: &[KeyVendor] = &[
         note: "",
     },
     KeyVendor {
+        id: VendorId::Nodecode,
+        label: "Nodecode",
+        section: VendorId::Nodecode.config_section(),
+        config_key: "api_key",
+        secret_label: "API key",
+        note: "",
+    },
+    KeyVendor {
         id: VendorId::OpenKodo,
         label: "OpenKodo",
         section: VendorId::OpenKodo.config_section(),

@@ -88,6 +88,7 @@ pub struct Config {
     pub martllm: MartLlmConfig,
     pub venice: VeniceConfig,
     pub bf16: Bf16Config,
+    pub nodecode: NodecodeConfig,
     pub openkodo: OpenKodoConfig,
     pub fireworks: FireworksConfig,
     pub mistral: MistralConfig,
@@ -2341,6 +2342,25 @@ impl Default for Bf16Config {
     }
 }
 
+/// Nodecode prepaid balance (`GET /v1/usage`).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct NodecodeConfig {
+    pub enabled: bool,
+    pub api_key_env: String,
+    pub api_key: Option<String>,
+}
+
+impl Default for NodecodeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            api_key_env: VendorId::Nodecode.api_key_env().into(),
+            api_key: None,
+        }
+    }
+}
+
 /// OpenKodo's documented plan-usage endpoint.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
@@ -3461,6 +3481,7 @@ impl Config {
             self.martllm.api_key.as_deref(),
             self.venice.api_key.as_deref(),
             self.bf16.api_key.as_deref(),
+            self.nodecode.api_key.as_deref(),
             self.openkodo.api_key.as_deref(),
             self.fireworks.api_key.as_deref(),
             self.mistral.api_key.as_deref(),
@@ -3575,6 +3596,7 @@ impl Config {
             VendorId::MartLlm => self.martllm.enabled,
             VendorId::Venice => self.venice.enabled,
             VendorId::Bf16 => self.bf16.enabled,
+            VendorId::Nodecode => self.nodecode.enabled,
             VendorId::OpenKodo => self.openkodo.enabled,
             VendorId::Fireworks => self.fireworks.enabled,
             VendorId::Mistral => self.mistral.enabled,
@@ -3610,6 +3632,7 @@ impl Config {
             VendorId::MartLlm => &self.martllm.api_key_env,
             VendorId::Venice => &self.venice.api_key_env,
             VendorId::Bf16 => &self.bf16.api_key_env,
+            VendorId::Nodecode => &self.nodecode.api_key_env,
             VendorId::OpenKodo => &self.openkodo.api_key_env,
             VendorId::Fireworks => &self.fireworks.api_key_env,
             VendorId::Mistral => &self.mistral.api_key_env,
@@ -3659,6 +3682,7 @@ impl Config {
             VendorId::MartLlm => self.martllm.api_key.as_deref(),
             VendorId::Venice => self.venice.api_key.as_deref(),
             VendorId::Bf16 => self.bf16.api_key.as_deref(),
+            VendorId::Nodecode => self.nodecode.api_key.as_deref(),
             VendorId::OpenKodo => self.openkodo.api_key.as_deref(),
             VendorId::Fireworks => self.fireworks.api_key.as_deref(),
             VendorId::Mistral => self.mistral.api_key.as_deref(),
@@ -3703,7 +3727,7 @@ impl Config {
     /// [`Config::resolve_account_api_key_for`] — the shared chain the
     /// `[keychain]` table serves both the account-array vendors and the
     /// single-key vendors the widget and TUI route the same way.
-    pub const KEYCHAIN_VENDORS: [VendorId; 21] = [
+    pub const KEYCHAIN_VENDORS: [VendorId; 22] = [
         VendorId::AnthropicApi,
         VendorId::Zai,
         VendorId::Openrouter,
@@ -3722,6 +3746,7 @@ impl Config {
         VendorId::MartLlm,
         VendorId::Venice,
         VendorId::Bf16,
+        VendorId::Nodecode,
         VendorId::OpenKodo,
         VendorId::Fireworks,
         VendorId::Mistral,
@@ -5392,6 +5417,28 @@ enabled = false
         let config: Config =
             toml::from_str("[bf16]\nenabled = true\napi_key_env = \"\"\napi_key = \"example-key\"")
                 .unwrap();
+        assert!(config.is_enabled(vendor));
+        assert_eq!(
+            config.resolve_account_api_key_for(vendor, None).unwrap(),
+            "example-key"
+        );
+        #[cfg(unix)]
+        assert!(config.has_inline_secrets());
+    }
+
+    #[test]
+    fn nodecode_is_opt_in_and_resolves_its_inline_key() {
+        let vendor = VendorId::Nodecode;
+        assert!(!Config::default().is_enabled(vendor));
+        assert!(!vendor.auto_detectable());
+        assert_eq!(
+            Config::default().api_key_env_for(vendor),
+            "NODECODE_API_KEY"
+        );
+        let config: Config = toml::from_str(
+            "[nodecode]\nenabled = true\napi_key_env = \"\"\napi_key = \"example-key\"",
+        )
+        .unwrap();
         assert!(config.is_enabled(vendor));
         assert_eq!(
             config.resolve_account_api_key_for(vendor, None).unwrap(),

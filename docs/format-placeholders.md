@@ -660,6 +660,12 @@ tier, `{bf16_concurrency}` is live in-flight concurrency (`in_use/limit`), and
 are empty when absent. The bar defaults to `{bf16_balance}`; the short name is
 `bfa`. No percentage or reset is reported.
 
+## Nodecode
+
+`{nodecode_balance}` is the prepaid balance, `€12.40` or `€12.40 + $5.00` when
+the account holds both currencies. The bar defaults to `{nodecode_balance}`;
+the short name is `ncd`. No percentage or reset is reported.
+
 ## OpenKodo
 
 `{okd_5h_pct}`, `{okd_7d_pct}`, and `{okd_monthly_pct}` are the used shares of

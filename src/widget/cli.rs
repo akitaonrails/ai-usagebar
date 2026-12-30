@@ -460,6 +460,7 @@ pub enum Vendor {
     Venice,
     #[value(name = "bf16")]
     Bf16,
+    Nodecode,
     #[value(name = "openkodo")]
     OpenKodo,
     Fireworks,
@@ -507,6 +508,7 @@ impl Vendor {
             Vendor::MartLlm => crate::vendor::VendorId::MartLlm,
             Vendor::Venice => crate::vendor::VendorId::Venice,
             Vendor::Bf16 => crate::vendor::VendorId::Bf16,
+            Vendor::Nodecode => crate::vendor::VendorId::Nodecode,
             Vendor::OpenKodo => crate::vendor::VendorId::OpenKodo,
             Vendor::Fireworks => crate::vendor::VendorId::Fireworks,
             Vendor::Devin => crate::vendor::VendorId::Devin,
@@ -618,6 +620,7 @@ fn id_to_vendor(id: crate::vendor::VendorId) -> Vendor {
         crate::vendor::VendorId::MartLlm => Vendor::MartLlm,
         crate::vendor::VendorId::Venice => Vendor::Venice,
         crate::vendor::VendorId::Bf16 => Vendor::Bf16,
+        crate::vendor::VendorId::Nodecode => Vendor::Nodecode,
         crate::vendor::VendorId::OpenKodo => Vendor::OpenKodo,
         crate::vendor::VendorId::Fireworks => Vendor::Fireworks,
         crate::vendor::VendorId::Devin => Vendor::Devin,

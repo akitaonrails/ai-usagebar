@@ -16,7 +16,7 @@
 # missing, locked or denied, the error names the Keychain item.
 # Served sections: anthropic_api, zai, openrouter, deepseek, deepinfra, kilo,
 # novita, moonshot, grok, minimax, orcarouter, lyceum, synthetic, deeprelay,
-# explabs, martllm, fireworks, mistral, venice, bf16, openkodo. Other sections are invalid here.
+# explabs, martllm, fireworks, mistral, venice, bf16, nodecode, openkodo. Other sections are invalid here.
 # macOS only. On other platforms an entry is validated but never read, and
 # it does not mark the vendor as configured.
 [keychain]
@@ -30,7 +30,7 @@
 #        | deepinfra | kimi | kilo | novita | synthetic | deeprelay | mistral
 #        | moonshot | grok | supergrok | grokbot | antigravity | cursor | minimax
 #        | kiro | nous | opencode-go | commandcode | ollama | orcarouter
-#        | modelstudio | lyceum | explabs | martllm | venice | bf16 | openkodo
+#        | modelstudio | lyceum | explabs | martllm | venice | bf16 | nodecode | openkodo
 #        | fireworks | devin | cline | muse-code | droid
 # When unset, the TUI opens on the Overview (all vendors at once); set this to
 # open directly on a vendor's tab instead.
@@ -844,6 +844,12 @@ api_key_env = "VENICE_API_KEY"
 # Prepaid USD balance, tier, and live concurrency from https://api.bf16.ai/v1/me.
 enabled = false
 api_key_env = "BF16_API_KEY"
+# api_key = "..."             # inline fallback; chmod 600 the file if used
+
+[nodecode]
+# Prepaid balance, one amount per currency, from https://api.nodecode.ai/v1/usage.
+enabled = false
+api_key_env = "NODECODE_API_KEY"
 # api_key = "..."             # inline fallback; chmod 600 the file if used
 
 [openkodo]
