@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Windows (`windows-gnu` builds): emit PE OS/subsystem version `6.0` across all Windows binaries.**
+  `build.rs` now passes `--major-os-version=6`, `--minor-os-version=0`,
+  `--major-subsystem-version=6`, and `--minor-subsystem-version=0` to the
+  linker when targeting `windows` with `target_env = "gnu"`, matching
+  official MSVC builds (`6.0`/`6.0`) instead of GNU `ld`'s legacy `4.0`/`5.2`
+  default that added an outer dark non-client rim and inflated `outer_size()`
+  frame insets on the Windows tray popover (#837).
+
 ## [1.64.0] — 2026-12-27
 
 ### Added

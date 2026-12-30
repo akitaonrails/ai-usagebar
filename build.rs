@@ -5,11 +5,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let linux_tray = std::env::var_os("CARGO_FEATURE_LINUX_TRAY").is_some();
     if !(os == "windows" || os == "macos" || (os == "linux" && linux_tray)) {
-        println!("cargo:rerun-if-changed=build.rs");
         return;
+    }
+
+    if os == "windows" && env == "gnu" {
+        emit_windows_gnu_pe_subsystem_flags();
     }
 
     // Cargo may reuse this compiled script from another checkout.
@@ -73,6 +78,22 @@ fn main() {
 }
 
 const DIST_FILES: [&str; 3] = ["index.html", "popover.js", "popover.css"];
+
+/// Match MSVC's PE OS and subsystem version (6.0 / 6.0) on Windows GNU
+/// targets (`x86_64-pc-windows-gnu`, etc.). GNU `ld` defaults to 4.0 / 5.2
+/// (Windows XP x64), which makes Vista+ DWM add legacy non-client frame
+/// insets around the undecorated tray popover (an unpainted dark rim and
+/// inflated `outer_size()` metrics) and marks all Windows binaries as 5.2.
+fn emit_windows_gnu_pe_subsystem_flags() {
+    for flag in [
+        "-Wl,--major-os-version,6",
+        "-Wl,--minor-os-version,0",
+        "-Wl,--major-subsystem-version,6",
+        "-Wl,--minor-subsystem-version,0",
+    ] {
+        println!("cargo:rustc-link-arg-bins={flag}");
+    }
+}
 
 fn npm_available() -> bool {
     npm_command()
