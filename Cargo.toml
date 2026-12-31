@@ -192,7 +192,7 @@ windows-sys = { version = "0.101.0", features = [
 ] }
 # Quota toasts are a WinRT API, which windows-sys does not cover. Same 0.62
 # line tao/wry already lock, so no second copy in the graph.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Data_Xml_Dom",
     "UI_Notifications",
 ] }
