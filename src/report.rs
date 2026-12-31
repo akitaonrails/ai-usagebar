@@ -3755,6 +3755,8 @@ mod tests {
             expires_at_ms: 0,
             subscription_type: "max".into(),
             rate_limit_tier: "default_claude_max_20x".into(),
+            account_uuid: None,
+            organization_uuid: None,
             scopes: None,
         };
         let response: crate::anthropic::types::UsageResponse = serde_json::from_str(

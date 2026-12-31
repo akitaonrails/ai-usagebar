@@ -30,11 +30,13 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use super::creds::OauthCreds;
 use crate::config::AnthropicAccount;
 use crate::error::{AppError, Result};
 
 /// The `claude` CLI's per-config-dir state file. Holds a plaintext
-/// `oauthAccount` identity marker (uuid, email, org) — never a token.
+/// `oauthAccount` record, the login's identity marker (uuid, email, org) and
+/// profile (the plan's name) — never a token.
 const CLAUDE_JSON: &str = ".claude.json";
 
 /// Read/write access to the credential slots. Abstracted so the switch logic
@@ -121,6 +123,24 @@ impl Identity {
 
 fn identity_in(claude_json: &Path) -> Option<Identity> {
     Identity::of(&oauth_account_in(claude_json)?)
+}
+
+/// The plan's name ("Ultra") in the profile a `.claude.json` records, when
+/// that profile is of the login `oauth` holds. Credentials that name no
+/// account cannot contradict it: for those the caller vouches for the path.
+pub(crate) fn profile_plan(claude_json: &Path, oauth: &OauthCreds) -> Option<String> {
+    let profile = oauth_account_in(claude_json)?;
+    if let Some(account) = &oauth.account_uuid {
+        let login = Identity {
+            account: account.clone(),
+            organization: oauth.organization_uuid.clone(),
+        };
+        if !Identity::of(&profile)?.is(&login) {
+            return None;
+        }
+    }
+    let plan = profile.get("planDisplayName")?.as_str()?.trim();
+    (!plan.is_empty()).then(|| plan.to_string())
 }
 
 /// Resolve a path as far as the filesystem allows so symlinked roots (e.g.
