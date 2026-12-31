@@ -228,6 +228,66 @@ async fn verified_ultra_renders_no_five_hour_window() {
     assert_eq!(format!("{:?}", out.class), "Low");
 }
 
+/// The same account when it moved up from Max 5x: the ids stored with its
+/// tokens still say Max 5x, and the profile Claude Code keeps in `.claude.json`
+/// says Ultra. Reading the plan from the stored ids named it Max and, with it,
+/// drew the five-hour window the account does not have at 0%.
+#[tokio::test]
+async fn a_plan_change_after_sign_in_reads_as_ultra_with_no_five_hour_window() {
+    let mut server = mockito::Server::new_async().await;
+    server
+        .mock("GET", "/api/oauth/usage")
+        .with_status(200)
+        .with_body(read_fixture("anthropic_usage_ultra_verified.json"))
+        .create_async()
+        .await;
+
+    // Claude Code's default layout, under a throwaway home.
+    let home = TempDir::new().unwrap();
+    let creds = home.path().join(".claude").join(".credentials.json");
+    std::fs::create_dir_all(creds.parent().unwrap()).unwrap();
+    let expires_ms = Utc::now().timestamp_millis() + 3_600_000;
+    std::fs::write(
+        &creds,
+        format!(
+            r#"{{"claudeAiOauth":{{
+                "accessToken":"AT","refreshToken":"RT","expiresAt":{expires_ms},
+                "subscriptionType":"max","rateLimitTier":"default_claude_max_5x",
+                "accountUuid":"account-1","organizationUuid":"org-1"
+            }}}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        home.path().join(".claude.json"),
+        r#"{"numStartups":7,"oauthAccount":{
+            "accountUuid":"account-1","organizationUuid":"org-1",
+            "organizationType":"claude_max",
+            "organizationRateLimitTier":"default_claude_max_20x",
+            "planDisplayName":"Ultra"
+        }}"#,
+    )
+    .unwrap();
+
+    let td = TempDir::new().unwrap();
+    let cache = cache_in(&td);
+    let client = reqwest::Client::new();
+    let endpoints = Endpoints {
+        usage: format!("{}/api/oauth/usage", server.url()),
+        token: format!("{}/v1/oauth/token", server.url()),
+    };
+    let target = anthropic::creds::CredsTarget::Explicit(creds);
+    // From the network, then from the cache that fetch left behind.
+    for ttl in [Duration::from_secs(0), Duration::from_secs(600)] {
+        let outcome = anthropic::fetch_snapshot(&client, &target, &cache, &endpoints, ttl)
+            .await
+            .unwrap();
+        assert_eq!(outcome.snapshot.plan, "Ultra", "ttl {ttl:?}");
+        assert_eq!(outcome.snapshot.session, None, "ttl {ttl:?}");
+        assert_eq!(outcome.snapshot.weekly.utilization_pct, 41);
+    }
+}
+
 #[tokio::test]
 async fn http_429_falls_back_to_stale_cache_with_pause_indicator() {
     let mut server = mockito::Server::new_async().await;
