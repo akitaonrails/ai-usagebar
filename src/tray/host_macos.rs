@@ -375,7 +375,7 @@ fn run_loop(lock: SingleInstance) -> Result<(), String> {
                         super::device_login::stop_all();
                         drop(lock.take());
                     }
-                    relaunch(exe, startup::restart_job)
+                    relaunch(exe, || startup::restart_job(exe))
                         .map(|_| ())
                         .map_err(|error| error.to_string())
                 });
@@ -861,14 +861,16 @@ fn set_updates(state: &mut TrayState, mode_text: &str) {
 }
 
 /// Start the freshly swapped binary. A tray that "Start at Login" started is a
-/// launchd job and has to stay one, so launchd restarts it: a copy outside the
-/// job survives a WindowServer crash without its icon but with the lock, and
-/// the tray launchd starts at the next login finds the lock taken and quits.
+/// launchd job and has to stay one, so a helper attempts to register the job
+/// again: a copy outside the job survives a WindowServer crash without its icon
+/// but with the lock, and the tray launchd starts at the next login finds the
+/// lock taken and quits.
 ///
 /// Any other tray starts its own copy, which waits for our lock
-/// (`RELAUNCH_ENV`). Its own process group is what lets it outlive us when
-/// launchd refused: when a job's process exits, launchd kills the rest of the
-/// job's process group. Returns that copy, or `None` when launchd took over.
+/// (`RELAUNCH_ENV`). Its own process group is what lets it outlive us when we
+/// are the job but could not register it again: when a job's process exits,
+/// launchd kills the rest of the job's process group. Returns that copy, or
+/// `None` when the restart helper owns the restart.
 fn relaunch(
     exe: &std::path::Path,
     restart_job: impl FnOnce() -> bool,
