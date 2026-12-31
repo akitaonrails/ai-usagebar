@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [1.64.1] — 2026-12-31
+
 ### Fixed
 
 - **macOS: the tray comes back after updating itself.** After an update, a tray
@@ -6483,7 +6485,8 @@ vendors. Highlights:
 - Live API smoke test suite (`make smoke`) that exercises the real
   undocumented endpoints to detect schema drift before users do.
 
-[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.64.0...HEAD
+[Unreleased]: https://github.com/akitaonrails/ai-usagebar/compare/v1.64.1...HEAD
+[1.64.1]: https://github.com/akitaonrails/ai-usagebar/compare/v1.64.0...v1.64.1
 [1.64.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.63.0...v1.64.0
 [1.63.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.62.0...v1.63.0
 [1.62.0]: https://github.com/akitaonrails/ai-usagebar/compare/v1.61.0...v1.62.0
