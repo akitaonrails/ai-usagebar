@@ -130,6 +130,8 @@ A verified Ultra account has no five-hour limit, so it has no session window:
 every `{session_*}` placeholder above expands to an empty string, and without
 `--format` the bar shows `{weekly_pct}% · {weekly_reset}` instead. An
 unverified Ultra account still has a temporary five-hour limit and fills them.
+`{plan}` follows a plan change without a new sign-in; see
+[Plan name](claude-accounts.md#plan-name).
 
 `{resets_available}` is the number of banked limit resets Claude is offering —
 the ones the app shows under "Resets", which you redeem by hand rather than
