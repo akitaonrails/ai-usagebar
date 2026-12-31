@@ -6,7 +6,15 @@
   started by "Start at Login" could disappear and stay gone until it was started
   by hand. launchd could keep the job tied to the old binary's code signature
   and refuse to start the new one. The tray now registers the job again after an
-  update, and starts the new binary directly if registering the job again fails.
+  update, and starts the new binary directly if registering the job again fails
+  (#835).
+- **Windows (`windows-gnu` builds): emit PE OS/subsystem version `6.0` across all Windows binaries.**
+  `build.rs` now passes `--major-os-version=6`, `--minor-os-version=0`,
+  `--major-subsystem-version=6`, and `--minor-subsystem-version=0` to the
+  linker when targeting `windows` with `target_env = "gnu"`, matching
+  official MSVC builds (`6.0`/`6.0`) instead of GNU `ld`'s legacy `4.0`/`5.2`
+  default that added an outer dark non-client rim and inflated `outer_size()`
+  frame insets on the Windows tray popover (#837, #838).
 
 ## [1.64.0] — 2026-12-27
 
