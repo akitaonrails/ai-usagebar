@@ -415,8 +415,9 @@ where
 impl UsageResponse {
     /// Lift the wire response into our canonical [`AnthropicSnapshot`].
     ///
-    /// `plan_label` is the rendered plan name ("Max", "Ultra" etc.), derived
-    /// from the credentials file (since the usage endpoint doesn't include it).
+    /// `plan_label` is the rendered plan name ("Max", "Ultra" etc.), from
+    /// [`CredsTarget::current_plan_label`](super::creds::CredsTarget::current_plan_label)
+    /// (since the usage endpoint doesn't include it).
     ///
     /// The plan also decides what a missing `five_hour` means. Verified Ultra
     /// accounts have no five-hour limit, and the endpoint reports that as

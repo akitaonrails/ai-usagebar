@@ -83,7 +83,7 @@ pub async fn fetch_snapshot(
     // the creds actually came from (file vs macOS Keychain) so the refresh
     // write-back follows the same source instead of forking a stale copy.
     let (mut creds, creds_source) = creds::resolve(creds_target)?;
-    let plan_label = creds.claude_ai_oauth.plan_label();
+    let plan_label = creds_target.current_plan_label(&creds.claude_ai_oauth);
 
     // A corrupt reading can be fetched again once the cooldown has expired.
     if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, |bytes| {

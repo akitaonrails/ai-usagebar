@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::cache::atomic_write;
 use crate::error::{AppError, Result};
 
+use super::cli_account;
 #[cfg(target_os = "macos")]
 use super::keychain;
 
@@ -46,6 +47,21 @@ pub struct OauthCreds {
         skip_serializing_if = "String::is_empty"
     )]
     pub rate_limit_tier: String,
+    /// The login the tokens were issued to. Older logins record neither id.
+    /// Only compared, to tell whether a profile is of this login (see
+    /// [`CredsTarget::current_plan_label`]).
+    #[serde(
+        rename = "accountUuid",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_uuid: Option<String>,
+    #[serde(
+        rename = "organizationUuid",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub organization_uuid: Option<String>,
     /// Optional `scopes` array — preserved through round-trips so we don't
     /// drop information when we write back after a refresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,7 +94,9 @@ where
 pub const ULTRA: &str = "Ultra";
 
 impl OauthCreds {
-    /// Plan label under Anthropic's current names: "Pro", "Max", "Ultra".
+    /// Plan label under Anthropic's current names: "Pro", "Max", "Ultra", from
+    /// the ids stored with the tokens. Those can be of an earlier plan;
+    /// [`CredsTarget::current_plan_label`] is the one to show.
     ///
     /// Anthropic renamed both Max tiers in October 2026: Max 20x is now Ultra
     /// and Max 5x is just Max. The credentials still carry the old ids
@@ -186,6 +204,44 @@ impl CredsTarget {
             CredsTarget::Desktop(_) => return None,
         };
         (!dir.as_os_str().is_empty()).then_some(dir)
+    }
+
+    /// The current plan of the login read from here (`oauth`), by the name
+    /// Claude gives it.
+    ///
+    /// The plan's ids stored with the tokens can outlive the plan. Claude Code
+    /// carries them over when it refreshes a token, so an account that went
+    /// from Max 5x to Ultra keeps `default_claude_max_5x`, sometimes even
+    /// after a new sign-in (anthropics/claude-code#107432). It names the plan
+    /// from the profile it keeps in `.claude.json` and fetches again as it
+    /// runs, with the stored ids as the fallback, and this does the same.
+    pub fn current_plan_label(&self, oauth: &OauthCreds) -> String {
+        self.claude_json(oauth)
+            .and_then(|path| cli_account::profile_plan(&path, oauth))
+            .unwrap_or_else(|| oauth.plan_label())
+    }
+
+    /// The `.claude.json` Claude Code keeps for the login stored here: inside
+    /// a `CLAUDE_CONFIG_DIR`, but beside the default `~/.claude`.
+    fn claude_json(&self, oauth: &OauthCreds) -> Option<PathBuf> {
+        let dir = match self {
+            CredsTarget::Default(path) => path.parent()?.parent()?,
+            CredsTarget::Named { config_dir, .. } => config_dir,
+            CredsTarget::Explicit(path) => {
+                // This file can sit anywhere, next to anyone's `.claude.json`,
+                // so that one counts only if the credentials name an account
+                // to check it against.
+                oauth.account_uuid.as_ref()?;
+                let dir = path.parent()?;
+                if dir.ends_with(".claude") {
+                    dir.parent()?
+                } else {
+                    dir
+                }
+            }
+            CredsTarget::Desktop(_) => return None,
+        };
+        Some(cli_account::marker_path(dir))
     }
 }
 
@@ -507,6 +563,141 @@ mod tests {
         assert_eq!(creds.claude_ai_oauth.plan_label(), "Unknown");
     }
 
+    /// Credentials with the ids stored at sign-in and, when `login` is given,
+    /// the account and organization they were issued to.
+    fn stored(subscription: &str, tier: &str, login: Option<(&str, &str)>) -> OauthCreds {
+        OauthCreds {
+            access_token: "A".into(),
+            refresh_token: "R".into(),
+            expires_at_ms: 0,
+            subscription_type: subscription.into(),
+            rate_limit_tier: tier.into(),
+            account_uuid: login.map(|(account, _)| account.into()),
+            organization_uuid: login.map(|(_, organization)| organization.into()),
+            scopes: None,
+        }
+    }
+
+    /// Write `.claude.json` into `dir`, with `profile` as its `oauthAccount`.
+    fn record_profile(dir: &Path, profile: serde_json::Value) {
+        let document = serde_json::json!({"numStartups": 7, "oauthAccount": profile});
+        std::fs::write(dir.join(".claude.json"), document.to_string()).unwrap();
+    }
+
+    const LOGIN: Option<(&str, &str)> = Some(("account-1", "org-1"));
+
+    fn profile_of_login(plan: &str) -> serde_json::Value {
+        serde_json::json!({
+            "accountUuid": "account-1", "organizationUuid": "org-1", "planDisplayName": plan
+        })
+    }
+
+    /// The default layout under a throwaway home, whose `.claude.json` sits
+    /// beside `.claude` and not in it.
+    fn home_with_profile(profile: serde_json::Value) -> (TempDir, CredsTarget) {
+        let home = TempDir::new().unwrap();
+        record_profile(home.path(), profile);
+        let target = CredsTarget::Default(home.path().join(".claude").join(".credentials.json"));
+        (home, target)
+    }
+
+    /// The profile wins in both directions: an upgrade must not read as the old
+    /// plan, nor a downgrade keep Ultra and with it the missing five-hour
+    /// window.
+    #[test]
+    fn the_profile_names_the_plan_after_it_changed() {
+        for (subscription, tier, current) in [
+            ("max", "default_claude_max_5x", "Ultra"),
+            ("max", "default_claude_max_20x", "Max"),
+            ("pro", "", "Max"),
+        ] {
+            let (_home, target) = home_with_profile(profile_of_login(current));
+            let oauth = stored(subscription, tier, LOGIN);
+            assert_ne!(oauth.plan_label(), current);
+            assert_eq!(target.current_plan_label(&oauth), current);
+        }
+    }
+
+    #[test]
+    fn every_claude_code_layout_finds_its_profile() {
+        let root = TempDir::new().unwrap();
+        let config_dir = root.path().join("claude-work");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        record_profile(&config_dir, profile_of_login("Ultra"));
+        record_profile(root.path(), profile_of_login("Ultra"));
+
+        let in_config_dir = config_dir.join(".credentials.json");
+        let in_default_dir = root.path().join(".claude").join(".credentials.json");
+        for target in [
+            CredsTarget::Named {
+                path: in_config_dir.clone(),
+                config_dir,
+            },
+            CredsTarget::Explicit(in_config_dir),
+            CredsTarget::Default(in_default_dir.clone()),
+            CredsTarget::Explicit(in_default_dir),
+        ] {
+            let oauth = stored("max", "default_claude_max_5x", LOGIN);
+            assert_eq!(target.current_plan_label(&oauth), "Ultra", "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_profile_of_another_login_does_not_name_the_plan() {
+        for (account, organization) in [("account-2", "org-1"), ("account-1", "org-2")] {
+            let (_home, target) = home_with_profile(serde_json::json!({
+                "accountUuid": account, "organizationUuid": organization,
+                "planDisplayName": "Ultra"
+            }));
+            let oauth = stored("max", "default_claude_max_5x", LOGIN);
+            assert_eq!(
+                target.current_plan_label(&oauth),
+                "Max",
+                "{account} {organization}"
+            );
+        }
+    }
+
+    /// Older logins do not say whose they are. Claude Code writes its own
+    /// slots together with the profile, so there the place is enough; a file
+    /// the user points at proves nothing about its neighbours.
+    #[test]
+    fn credentials_without_an_account_trust_only_claude_codes_own_slots() {
+        let (home, target) = home_with_profile(profile_of_login("Ultra"));
+        let oauth = stored("max", "default_claude_max_5x", None);
+        assert_eq!(target.current_plan_label(&oauth), "Ultra");
+
+        let explicit = CredsTarget::Explicit(target.path().to_path_buf());
+        assert_eq!(explicit.current_plan_label(&oauth), "Max");
+
+        // Next to a file of any other name, too.
+        let loose = CredsTarget::Explicit(home.path().join("work.credentials.json"));
+        assert_eq!(loose.current_plan_label(&oauth), "Max");
+    }
+
+    #[test]
+    fn without_a_plan_in_the_profile_the_stored_ids_name_it() {
+        let oauth = stored("max", "default_claude_max_20x", LOGIN);
+        for plan in [
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!("  "),
+            serde_json::json!(20),
+        ] {
+            let mut profile = profile_of_login("");
+            profile["planDisplayName"] = plan;
+            let (_home, target) = home_with_profile(profile);
+            assert_eq!(target.current_plan_label(&oauth), "Ultra");
+        }
+
+        let (home, target) = home_with_profile(serde_json::Value::Null);
+        assert_eq!(target.current_plan_label(&oauth), "Ultra");
+        std::fs::write(home.path().join(".claude.json"), "{ half a docum").unwrap();
+        assert_eq!(target.current_plan_label(&oauth), "Ultra");
+        std::fs::remove_file(home.path().join(".claude.json")).unwrap();
+        assert_eq!(target.current_plan_label(&oauth), "Ultra");
+    }
+
     #[test]
     fn malformed_file_returns_credentials_error() {
         let f = write_creds("not json");
@@ -767,6 +958,8 @@ mod tests {
             expires_at_ms: 99,
             subscription_type: "max".into(),
             rate_limit_tier: "".into(),
+            account_uuid: None,
+            organization_uuid: None,
             scopes: None,
         };
         let doc = merge_oauth(Some(existing), &new_oauth).unwrap();
@@ -810,6 +1003,8 @@ mod tests {
             expires_at_ms: 0,
             subscription_type: "pro".into(),
             rate_limit_tier: "".into(),
+            account_uuid: None,
+            organization_uuid: None,
             scopes: None,
         };
         // None → fresh object.
@@ -837,6 +1032,8 @@ mod tests {
             expires_at_ms: 1234,
             subscription_type: "pro".into(),
             rate_limit_tier: "".into(),
+            account_uuid: None,
+            organization_uuid: None,
             scopes: creds.claude_ai_oauth.scopes.clone(),
         };
         write_back(&path, &new_oauth).unwrap();

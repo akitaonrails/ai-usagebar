@@ -153,6 +153,22 @@ Keep these rules in mind:
 On macOS, prefer `accounts_dir`; scoped Keychain items avoid copied credential
 files entirely.
 
+## Plan name
+
+The plan shown for an account ("Claude Ultra", "Claude Max") is the one in the
+profile Claude Code keeps in `.claude.json`. Claude Code fetches that profile
+again as it runs, so the name follows an upgrade or a downgrade without a new
+sign-in. The plan also decides what a missing five-hour window means: a
+verified Ultra account has no five-hour limit, so it gets no Session row, while
+on any other plan the window is idle at 0%.
+
+The credentials carry a plan too, but it can stay at the previous one after a
+change. ai-usagebar uses it only when there is no such profile for the same
+login. That is always the case for a Claude Desktop account, and for a
+`--creds-path` or `credentials_path` file that does not record its account.
+Signing in again can update the plan of those, but
+[not always](https://github.com/anthropics/claude-code/issues/107432).
+
 ## Switch the active account on macOS
 
 Usage reporting and the active login are separate. macOS has two independent
@@ -214,7 +230,8 @@ credential under its account, then moves the target credential into the
 default slot and empties the target's own slot. ai-usagebar reads an active
 account from that default slot while its own slot is empty, which is exactly
 what the switch leaves behind, so a rotating refresh token is never live in
-two places.
+two places. The outgoing account also takes the latest profile Claude Code
+fetched for it, so its [plan name](#plan-name) stays right while it is parked.
 
 The active login is matched by its account and its organization. One person
 signed into two organizations, such as a personal plan and a team seat, has

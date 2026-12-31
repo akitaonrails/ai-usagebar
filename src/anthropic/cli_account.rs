@@ -30,11 +30,13 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use super::creds::OauthCreds;
 use crate::config::AnthropicAccount;
 use crate::error::{AppError, Result};
 
 /// The `claude` CLI's per-config-dir state file. Holds a plaintext
-/// `oauthAccount` identity marker (uuid, email, org) — never a token.
+/// `oauthAccount` record, the login's identity marker (uuid, email, org) and
+/// profile (the plan's name) — never a token.
 const CLAUDE_JSON: &str = ".claude.json";
 
 /// Read/write access to the credential slots. Abstracted so the switch logic
@@ -121,6 +123,24 @@ impl Identity {
 
 fn identity_in(claude_json: &Path) -> Option<Identity> {
     Identity::of(&oauth_account_in(claude_json)?)
+}
+
+/// The plan's name ("Ultra") in the profile a `.claude.json` records, when
+/// that profile is of the login `oauth` holds. Credentials that name no
+/// account cannot contradict it: for those the caller vouches for the path.
+pub(crate) fn profile_plan(claude_json: &Path, oauth: &OauthCreds) -> Option<String> {
+    let profile = oauth_account_in(claude_json)?;
+    if let Some(account) = &oauth.account_uuid {
+        let login = Identity {
+            account: account.clone(),
+            organization: oauth.organization_uuid.clone(),
+        };
+        if !Identity::of(&profile)?.is(&login) {
+            return None;
+        }
+    }
+    let plan = profile.get("planDisplayName")?.as_str()?.trim();
+    (!plan.is_empty()).then(|| plan.to_string())
 }
 
 /// Resolve a path as far as the filesystem allows so symlinked roots (e.g.
@@ -371,6 +391,9 @@ pub fn switch_cli_account(
     {
         return Err(with_rollback(error, rollback_switch(store, &rollback)));
     }
+    if let Some(account) = outgoing_account {
+        park_profile(home_claude_json, &account.config_dir());
+    }
     if let Err(error) = store.write_default(&target_blob) {
         return Err(with_rollback(error, rollback_switch(store, &rollback)));
     }
@@ -443,9 +466,39 @@ pub fn adopt_current(
             "the default `claude` credential slot is empty; run `claude` to sign in first".into(),
         ));
     }
-    let marker = marker_path(&account.config_dir());
+    write_marker(&account.config_dir(), &live)
+}
+
+/// Hand the outgoing account the newer profile of its login, before the home
+/// marker names another one. While an account is live Claude Code refreshes
+/// its profile in `~/.claude.json` alone, so the marker in the account's own
+/// directory can still name an earlier plan.
+///
+/// Only the same login is ever written, and only when fetched later: a
+/// `CLAUDE_CONFIG_DIR` that is also used directly can hold the newer one. The
+/// marker names the same login with or without this, so a failed write only
+/// leaves the earlier plan name behind and is not worth undoing the switch for.
+fn park_profile(home_claude_json: &Path, config_dir: &Path) {
+    let (Some(live), Some(parked)) = (
+        oauth_account_in(home_claude_json),
+        oauth_account_in(&marker_path(config_dir)),
+    ) else {
+        return;
+    };
+    let same_login = Identity::of(&live)
+        .zip(Identity::of(&parked))
+        .is_some_and(|(live, parked)| live.is(&parked));
+    let fetched_at = |profile: &Value| profile.get("profileFetchedAt").and_then(Value::as_i64);
+    if same_login && fetched_at(&live) > fetched_at(&parked) {
+        let _ = write_marker(config_dir, &live);
+    }
+}
+
+/// Record `oauth_account` as the login of an account's own `CLAUDE_CONFIG_DIR`.
+fn write_marker(config_dir: &Path, oauth_account: &Value) -> Result<()> {
+    let marker = marker_path(config_dir);
     let existing = read_optional(&marker)?;
-    let merged = merge_oauth_account(existing.as_deref().unwrap_or_default(), Some(&live))?;
+    let merged = merge_oauth_account(existing.as_deref().unwrap_or_default(), Some(oauth_account))?;
     crate::cache::atomic_write(&marker, &merged)
 }
 
@@ -1063,6 +1116,64 @@ mod tests {
             resolve_active_label(&f.home, &f.accounts).as_deref(),
             Some("work")
         );
+    }
+
+    /// The plan shown for a parked account comes from its own marker, so the
+    /// switch takes back the profile Claude Code refreshed while it was live,
+    /// but never an older one.
+    #[test]
+    fn switching_parks_the_newer_profile_with_the_outgoing_credential() {
+        let document = |plan: &str, fetched_at: Option<i64>| {
+            let mut account =
+                serde_json::json!({"accountUuid": "uuid-personal", "planDisplayName": plan});
+            if let Some(at) = fetched_at {
+                account["profileFetchedAt"] = at.into();
+            }
+            serde_json::json!({"theme": "dark", "oauthAccount": account}).to_string()
+        };
+        for (live_at, parked_at, expected) in [
+            (Some(2_000), Some(1_000), "Ultra"),
+            (Some(2_000), None, "Ultra"),
+            (Some(1_000), Some(2_000), "Max"),
+            (None, None, "Max"),
+        ] {
+            let f = fixture();
+            let parked = f.accounts[1].config_dir().join(CLAUDE_JSON);
+            write(&f.home, &document("Ultra", live_at));
+            write(&parked, &document("Max", parked_at));
+
+            switch_cli_account(
+                &f.home,
+                &f.accounts,
+                "work",
+                CliSwitchOpts::default(),
+                &f.store,
+            )
+            .unwrap();
+
+            let left: Value = serde_json::from_slice(&std::fs::read(&parked).unwrap()).unwrap();
+            assert_eq!(
+                left["oauthAccount"]["planDisplayName"], expected,
+                "live {live_at:?}, parked {parked_at:?}"
+            );
+            assert_eq!(left["theme"], "dark");
+            assert_eq!(account_uuid_in(&f.home).as_deref(), Some("uuid-work"));
+        }
+    }
+
+    /// A login that changes in `~/.claude.json` halfway through a switch must
+    /// not rename the account being parked.
+    #[test]
+    fn a_profile_of_another_login_is_never_parked() {
+        let f = fixture();
+        let parked = f.accounts[1].config_dir();
+        let before = std::fs::read(parked.join(CLAUDE_JSON)).unwrap();
+        write(
+            &f.home,
+            r#"{"oauthAccount":{"accountUuid":"uuid-stranger","profileFetchedAt":2000}}"#,
+        );
+        park_profile(&f.home, &parked);
+        assert_eq!(std::fs::read(parked.join(CLAUDE_JSON)).unwrap(), before);
     }
 
     #[test]

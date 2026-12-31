@@ -344,6 +344,8 @@ fn entry_to_oauth(entry: &Value, allow_refresh: bool) -> Result<OauthCreds> {
         expires_at_ms: entry.get("expiresAt").and_then(Value::as_i64).unwrap_or(0),
         subscription_type: get_str("subscriptionType"),
         rate_limit_tier: get_str("rateLimitTier"),
+        account_uuid: None,
+        organization_uuid: None,
         scopes: None,
     })
 }
