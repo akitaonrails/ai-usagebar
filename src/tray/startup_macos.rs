@@ -76,10 +76,13 @@ fn comes_from_job(service_name: Option<&OsStr>) -> bool {
 }
 
 /// Takes the job out of launchd and puts it back, then starts the binary
-/// itself if launchd never takes it, restoring `.old` only when that binary
-/// cannot be executed or is killed at launch (status 126 and up). It starts with
-/// `set +e` because an exported `SHELLOPTS` can turn errexit on, which would end
-/// it at the first failed command.
+/// itself if launchd never takes it, restoring `.old` (plus sibling CLI/TUI
+/// `.old` backups) only when that binary fails to execute or is killed during
+/// its initial startup window (status 126 and up within 2 seconds). Once the
+/// fallback tray stays alive past that window, the helper exits so no stale
+/// `/bin/sh` lingers to roll back a later signal or future update. It starts
+/// with `set +e` because an exported `SHELLOPTS` can turn errexit on, which
+/// would end it at the first failed command.
 const RESTART_SCRIPT: &str = r#"# $1 launchctl  $2 gui/UID  $3 label  $4 plist  $5 exe  $6 attempts
 set +e
 "$1" bootout "$2/$3"
@@ -89,8 +92,30 @@ while [ "$attempt" -lt "$6" ]; do
   attempt=$((attempt + 1))
   /bin/sleep 0.25
 done
-"$5"
-[ "$?" -ge 126 ] && [ -e "$5.old" ] && /bin/mv -f "$5.old" "$5" && exec "$5"
+(
+  trap 'kill "$s" 2>/dev/null; exit 0' TERM
+  /bin/sleep 2 &
+  s=$!
+  wait "$s" && kill -ALRM $$ 2>/dev/null
+) &
+watchdog=$!
+trap 'exit 0' ALRM
+"$5" &
+pid=$!
+wait "$pid"
+status=$?
+trap - ALRM
+kill "$watchdog" 2>/dev/null
+if [ "$status" -ge 126 ] && [ -e "$5.old" ]; then
+  dir=${5%/*}
+  /bin/mv -f -- "$5.old" "$5" || exit 1
+  if [ "$dir" != "$5" ]; then
+    for bin in ai-usagebar ai-usagebar-tui; do
+      [ -e "$dir/$bin.old" ] && /bin/mv -f -- "$dir/$bin.old" "$dir/$bin"
+    done
+  fi
+  exec "$5"
+fi
 "#;
 
 fn helper_command(launchctl: &Path, uid: u32, plist: &Path, exe: &Path, attempts: u32) -> Command {
@@ -104,6 +129,12 @@ fn helper_command(launchctl: &Path, uid: u32, plist: &Path, exe: &Path, attempts
         .arg(exe)
         .arg(attempts.to_string())
         .env(RELAUNCH_ENV, "1")
+        .env_remove("SHELLOPTS")
+        .env_remove("BASHOPTS")
+        .env_remove("ENV")
+        .env_remove("BASH_ENV")
+        .env_remove("IFS")
+        .env_remove("CDPATH")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -447,6 +478,63 @@ done
         fs::write(fixture.file("release"), "").unwrap();
         wait_for_helper(helper);
         assert!(fixture.file("finished").exists());
+    }
+
+    #[test]
+    fn the_helper_exits_after_startup_so_a_later_kill_cannot_roll_back() {
+        let fixture = Fixture::new("true", "false");
+        write_script(&fixture.file("tray.old"), r#"echo old > "${0%/*}/ran""#);
+        write_script(
+            &fixture.exe,
+            r#"d=${0%/*}
+printf '%s' "$$" > "$d/pid"
+/bin/sleep 30"#,
+        );
+        let helper = fixture.restart(true, 1).expect("no helper started");
+        // The helper must finish after the startup window while the fallback
+        // copy is still running.
+        wait_for_helper(helper);
+        let pid: i32 = fixture
+            .read("pid")
+            .trim()
+            .parse()
+            .expect("tray pid written");
+        let child = rustix::process::Pid::from_raw(pid).expect("nonzero pid");
+        assert!(
+            rustix::process::test_kill_process(child).is_ok(),
+            "fallback tray should still be running when helper exits"
+        );
+        // Killing the tray later must NOT trigger a rollback even if `.old` is present.
+        let _ = rustix::process::kill_process(child, rustix::process::Signal::KILL);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !fixture.file("ran").exists(),
+            "stale helper rolled back a later kill"
+        );
+        assert!(
+            fixture.file("tray.old").exists(),
+            "tray.old should be untouched"
+        );
+    }
+
+    #[test]
+    fn a_fallback_rollback_also_restores_sibling_cli_and_tui_binaries() {
+        let fixture = Fixture::new("true", "false");
+        write_script(&fixture.file("tray.old"), r#"echo old > "${0%/*}/ran""#);
+        fs::write(fixture.file("ai-usagebar"), b"cli-v2").unwrap();
+        fs::write(fixture.file("ai-usagebar.old"), b"cli-v1").unwrap();
+        fs::write(fixture.file("ai-usagebar-tui"), b"tui-v2").unwrap();
+        fs::write(fixture.file("ai-usagebar-tui.old"), b"tui-v1").unwrap();
+        write_script(&fixture.exe, "kill -9 $$");
+        fixture.restart_and_wait(1);
+        assert_eq!(fixture.read("ran"), "old\n");
+        assert_eq!(fs::read(fixture.file("ai-usagebar")).unwrap(), b"cli-v1");
+        assert_eq!(
+            fs::read(fixture.file("ai-usagebar-tui")).unwrap(),
+            b"tui-v1"
+        );
+        assert!(!fixture.file("ai-usagebar.old").exists());
+        assert!(!fixture.file("ai-usagebar-tui.old").exists());
     }
 
     #[test]
