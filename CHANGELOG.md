@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Claude: the plan name follows an upgrade or a downgrade.** An account that
+  moved from Max 5x to Ultra still read "Claude Max", and with it a verified
+  Ultra account got back the five-hour window it does not have: `Session (5h)`
+  at 0% in the tray popover and its Customize list, the TUI and `usage --json`,
+  and `0% · —` on the bar. The plan came from the ids stored with the OAuth
+  tokens, which can stay at the previous plan. It now comes from the profile
+  Claude Code keeps in `.claude.json`, as in Claude Code itself, when that
+  profile is of the same login, and from the stored ids otherwise. Switching
+  with `account switch` also hands the outgoing account its latest profile, so
+  the name stays right while that account is parked (#849).
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed
