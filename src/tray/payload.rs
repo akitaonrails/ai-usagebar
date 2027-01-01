@@ -3,10 +3,13 @@
 //! Pure JSON in, JSON out — no HWND, no `$HOME`, no clock. The host supplies
 //! `now_ms` so tests pin the countdown.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use super::icon::Severity;
-use crate::display::sanitize_untrusted_field;
+use crate::display::{sanitize_untrusted_field, sanitize_untrusted_line};
 
 /// Default poll interval when `[tray] refresh_minutes` is unset. The provider
 /// cache TTL stays 60 s; the tray just asks less often. The live value is
@@ -306,6 +309,24 @@ pub fn wrap_report(
     now_ms: i64,
     host_error: Option<&str>,
 ) -> Value {
+    let empty = BTreeMap::new();
+    wrap_report_with_emails(report_json, facts, &empty, now_ms, host_error)
+}
+
+/// Build the popover payload while attaching optional host-only login emails
+/// (`entry_id -> email`) strictly to ready entries. `usage --json` never calls
+/// this helper.
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+pub(crate) fn wrap_report_with_emails(
+    report_json: &str,
+    facts: &HostFacts,
+    account_emails: &BTreeMap<String, String>,
+    now_ms: i64,
+    host_error: Option<&str>,
+) -> Value {
     let poll_ms = i64::try_from(facts.refresh_secs)
         .unwrap_or(i64::MAX / 1_000)
         .saturating_mul(1_000);
@@ -409,7 +430,10 @@ pub fn wrap_report(
                     obj.insert("primary".into(), primary.clone());
                 }
                 if let Some(entries) = map.get("entries") {
-                    obj.insert("entries".into(), with_sign_in_hints(entries));
+                    obj.insert(
+                        "entries".into(),
+                        with_entry_details(entries, account_emails),
+                    );
                 }
             }
             payload
@@ -433,14 +457,16 @@ pub(super) fn stamp_appearance(payload: &mut Value, facts: &HostFacts) {
     payload["omarchy"] = json!(facts.omarchy);
 }
 
-/// Attach each entry's sign-in sentence from [`VendorId::sign_in_hint`].
+/// Attach each entry's sign-in sentence from [`VendorId::sign_in_hint`] and,
+/// when present in tray host memory, its sanitized login email (ready entries
+/// only).
 ///
 /// The popover needs a "how do I fix this?" line on an error card. It must not
 /// keep its own table for that: a JS object literal silently omits a provider
 /// nobody remembered, while the Rust match cannot compile without one. The
 /// entry id is `vendor` or `vendor@account`, so the slug is the part before
 /// `@`; an id that matches no vendor is left without a hint rather than guessed.
-fn with_sign_in_hints(entries: &Value) -> Value {
+fn with_entry_details(entries: &Value, account_emails: &BTreeMap<String, String>) -> Value {
     let Some(list) = entries.as_array() else {
         return entries.clone();
     };
@@ -458,13 +484,182 @@ fn with_sign_in_hints(entries: &Value) -> Value {
                         .find(|v| v.slug() == slug)
                         .map(|v| v.sign_in_hint())
                 });
-                if let (Some(hint), Some(obj)) = (hint, entry.as_object_mut()) {
-                    obj.insert("sign_in".into(), json!(hint));
+                let email = entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|id| account_emails.get(id))
+                    .filter(|_| entry["status"] == "ready")
+                    .map(|email| sanitize_untrusted_line(email).trim().to_string())
+                    .filter(|email| !email.is_empty());
+                if let Some(obj) = entry.as_object_mut() {
+                    if let Some(hint) = hint {
+                        obj.insert("sign_in".into(), json!(hint));
+                    }
+                    if let Some(email) = email {
+                        obj.insert("email".into(), json!(email));
+                    }
                 }
                 entry
             })
             .collect(),
     )
+}
+
+/// Resolve each configured Claude, Codex, and `email_path`-configured custom
+/// account's login email for the desktop popover. Runs only in tray hosts;
+/// `usage --json` never calls this.
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray")),
+    allow(dead_code)
+)]
+pub(crate) fn account_emails_for_runtime_config(
+    runtime: &crate::config::RuntimeConfig,
+) -> BTreeMap<String, String> {
+    account_emails_for_runtime_config_with(
+        runtime,
+        || crate::anthropic::cli_account::home_claude_json().ok(),
+        |id| {
+            let cache = crate::cache::Cache::for_vendor_account("custom", id).ok()?;
+            crate::custom::read_cached_email(&cache)
+        },
+    )
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+fn account_emails_for_runtime_config_with(
+    runtime: &crate::config::RuntimeConfig,
+    default_claude_json: impl FnOnce() -> Option<std::path::PathBuf>,
+    read_custom_email: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, String> {
+    let mut emails = BTreeMap::new();
+    collect_anthropic_emails(runtime, default_claude_json, &mut emails);
+    collect_openai_emails(runtime, &mut emails);
+    collect_custom_emails(runtime, &read_custom_email, &mut emails);
+    emails
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+fn insert_clean_email(emails: &mut BTreeMap<String, String>, id: String, raw: &str) {
+    let clean = sanitize_untrusted_line(raw).trim().to_string();
+    if !clean.is_empty() {
+        emails.insert(id, clean);
+    }
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+fn collect_anthropic_emails(
+    config: &crate::config::Config,
+    default_claude_json: impl FnOnce() -> Option<std::path::PathBuf>,
+    emails: &mut BTreeMap<String, String>,
+) {
+    if !config.anthropic.enabled {
+        return;
+    }
+    if let Some(email) = default_claude_json()
+        .as_deref()
+        .and_then(crate::anthropic::cli_account::account_email_in)
+    {
+        insert_clean_email(emails, "anthropic".into(), &email);
+    }
+    for account in &config.anthropic.accounts {
+        let email = account.credentials_path.parent().and_then(|parent| {
+            let sibling = parent.join(".claude.json");
+            if sibling.is_file() {
+                crate::anthropic::cli_account::account_email_in(&sibling)
+            } else {
+                None
+            }
+        });
+        if let Some(email) = email {
+            insert_clean_email(emails, format!("anthropic@{}", account.label), &email);
+        }
+    }
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+fn collect_openai_emails(config: &crate::config::Config, emails: &mut BTreeMap<String, String>) {
+    if !config.openai.enabled {
+        return;
+    }
+    if let Ok(path) = config.openai.fetch_auth_path(None)
+        && let Some(email) = openai_email_at(&path)
+    {
+        insert_clean_email(emails, "openai".into(), &email);
+    }
+    for account in &config.openai.accounts {
+        if let Ok(path) = config.openai.fetch_auth_path(Some(&account.label))
+            && let Some(email) = openai_email_at(&path)
+        {
+            insert_clean_email(emails, format!("openai@{}", account.label), &email);
+        }
+    }
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+fn openai_email_at(path: &Path) -> Option<String> {
+    let auth = crate::openai::creds::read_from(path).ok()?;
+    jwt_email(&auth.tokens.id_token).or_else(|| {
+        crate::jwt::claims(&auth.tokens.access_token)?
+            .get("https://api.openai.com/profile")?
+            .get("email")?
+            .as_str()
+            .map(str::trim)
+            .filter(|email| !email.is_empty())
+            .map(str::to_string)
+    })
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+fn jwt_email(token: &str) -> Option<String> {
+    crate::jwt::claims(token)?
+        .get("email")?
+        .as_str()
+        .map(str::trim)
+        .filter(|email| !email.is_empty())
+        .map(str::to_string)
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+fn collect_custom_emails(
+    runtime: &crate::config::RuntimeConfig,
+    read_custom_email: &impl Fn(&str) -> Option<String>,
+    emails: &mut BTreeMap<String, String>,
+) {
+    for provider in &runtime.custom {
+        if !provider.enabled
+            || runtime
+                .preferences
+                .custom_email_paths
+                .for_provider(&provider.id)
+                .is_none()
+        {
+            continue;
+        }
+        if let Some(email) = read_custom_email(&provider.id) {
+            insert_clean_email(emails, provider.report_id(), &email);
+        }
+    }
 }
 
 pub fn host_payload(value: &Value) -> String {
@@ -1064,5 +1259,134 @@ mod tests {
     fn key_check_is_null_before_the_first_send() {
         let payload = wrap_report(&sample_report(), &facts("1.44.0", false), 0, None);
         assert!(payload["key_check"].is_null());
+    }
+
+    #[test]
+    fn account_emails_attach_sanitized_email_to_ready_entries_only() {
+        let report = r#"{"entries":[
+            {"id":"anthropic@work","status":"ready"},
+            {"id":"openai@backup","status":"ready"},
+            {"id":"custom:agy@main","status":"ready"},
+            {"id":"deepseek","status":"ready"},
+            {"id":"openai@failed","status":"error"}
+        ]}"#;
+        let mut emails = BTreeMap::new();
+        emails.insert(
+            "anthropic@work".into(),
+            "work@example.test\n\u{1b}[0m".into(),
+        );
+        emails.insert("openai@backup".into(), "backup@example.test".into());
+        emails.insert("custom:agy@main".into(), "custom@example.test".into());
+        emails.insert("openai@failed".into(), "old@example.test".into());
+
+        let payload = wrap_report_with_emails(report, &facts("1.64.1", false), &emails, 0, None);
+        let entries = payload["entries"].as_array().unwrap();
+        let email0 = entries[0]["email"].as_str().unwrap();
+        assert!(email0.starts_with("work@example.test"), "{email0:?}");
+        assert!(
+            !email0.contains('\n') && !email0.contains('\u{1b}'),
+            "{email0:?}"
+        );
+        assert_eq!(entries[1]["email"], "backup@example.test");
+        assert_eq!(entries[2]["email"], "custom@example.test");
+        assert!(entries[3].get("email").is_none());
+        assert!(entries[4].get("email").is_none());
+    }
+
+    #[test]
+    fn account_emails_for_runtime_config_reads_claude_codex_and_custom_sources() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().unwrap();
+
+        let claude_dir = dir.path().join("claude-work");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(
+            claude_dir.join(".claude.json"),
+            r#"{"oauthAccount":{"accountUuid":"u1","emailAddress":"claude@example.test"}}"#,
+        )
+        .unwrap();
+
+        let codex_auth = dir.path().join("codex-auth.json");
+        let id_claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"email":"codex@example.test"}"#);
+        std::fs::write(
+            &codex_auth,
+            format!(
+                r#"{{"tokens":{{"access_token":"a","refresh_token":"r","id_token":"h.{id_claims}.s"}}}}"#
+            ),
+        )
+        .unwrap();
+
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            format!(
+                r#"[anthropic]
+[[anthropic.accounts]]
+label = "work"
+credentials_path = {claude_creds:?}
+
+[openai]
+codex_auth_path = {default_codex:?}
+[[openai.accounts]]
+label = "backup"
+codex_auth_path = {codex_auth:?}
+
+[[custom]]
+id = "agy-main"
+group = "agy"
+account = "main"
+name = "Agy"
+short_name = "agm"
+enabled = true
+url = "https://example.test/usage"
+token = "tok"
+email_path = "/email"
+[[custom.metrics]]
+label = "Quota"
+percent = "/pct"
+
+[[custom]]
+id = "no-email"
+name = "NoEmail"
+short_name = "noe"
+enabled = true
+url = "https://example.test/other"
+token = "tok"
+[[custom.metrics]]
+label = "Quota"
+percent = "/pct"
+"#,
+                claude_creds = claude_dir.join(".credentials.json").to_string_lossy(),
+                default_codex = dir.path().join("missing.json").to_string_lossy(),
+                codex_auth = codex_auth.to_string_lossy(),
+            ),
+        )
+        .unwrap();
+
+        let runtime = crate::config::RuntimeConfig::load_from(&config_path).unwrap();
+        let emails = account_emails_for_runtime_config_with(
+            &runtime,
+            || None,
+            |id| match id {
+                "agy-main" => Some("agy@example.test".into()),
+                "no-email" => Some("should-not-leak@example.test".into()),
+                _ => None,
+            },
+        );
+
+        assert_eq!(
+            emails.get("anthropic@work").map(String::as_str),
+            Some("claude@example.test")
+        );
+        assert_eq!(
+            emails.get("openai@backup").map(String::as_str),
+            Some("codex@example.test")
+        );
+        assert_eq!(
+            emails.get("custom:agy@main").map(String::as_str),
+            Some("agy@example.test")
+        );
+        assert!(!emails.contains_key("custom:no-email"));
     }
 }

@@ -162,6 +162,7 @@ export interface Card {
   icon: string;
   /** The brand's `#rrggbb` for its mark, or "" for a black-or-white brand. */
   brandColor: string;
+  email?: string;
   id: string;
   plan: string;
   resetCredits: ResetCredits | null;
@@ -204,6 +205,7 @@ export type Section = BlockSection | MetricSection | TextSection;
 export interface Entry {
   brand: string;
   displayName: string;
+  email?: string;
   fetchedAt: number;
   error: string;
   id: string;

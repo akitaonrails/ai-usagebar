@@ -173,12 +173,22 @@ export function NativeDashboard({
               const name = nameOf(group);
               const preview = providerPreview(card, layout);
               const incident = group.cards.map((item) => item.incident).find(Boolean) || null;
-              const hintText = incident ? `${name} — ${incident.title}` : name;
+              const accountEmail = group.cards.length === 1 ? (card.email?.trim() || "") : "";
+              const baseHint = incident ? `${name} — ${incident.title}` : name;
               const shortcutDigit = tabShortcutDigit(index, payload.os);
+              const labelText = shortcutDigit ? `${baseHint} (⌘${shortcutDigit})` : baseHint;
+              const hintText = accountEmail
+                ? (
+                  <>
+                    <span className="block">{labelText}</span>
+                    <span className="block">{accountEmail}</span>
+                  </>
+                )
+                : labelText;
               const tabLabel = preview ? `${name} ${preview}` : name;
               // Logo and value only, to fit more tabs: the name is in the hint, the label and the card below.
               return (
-                <Hint key={group.id} content={shortcutDigit ? `${hintText} (⌘${shortcutDigit})` : hintText}>
+                <Hint key={group.id} content={hintText}>
                   <button
                     type="button"
                     aria-label={incident ? `${tabLabel}, ${m.incident_active({ title: incident.title })}` : tabLabel}
@@ -211,7 +221,7 @@ export function NativeDashboard({
             <ProviderSection
               account={selectedAccount}
               card={selectedCard}
-              group={{ name: nameOf(selected), cards: selected.cards.map((item) => ({ id: item.id, title: item.title })), activeId: selectedCard.id, onSelect: (cardId) => {
+              group={{ name: nameOf(selected), cards: selected.cards.map((item) => ({ id: item.id, title: item.title, email: item.email })), activeId: selectedCard.id, onSelect: (cardId) => {
                   onSelectAccount(selected.id, cardId);
                   // The tab switched is the selected provider's card: keep the menu-bar chip on the
                   // new account with the same command the provider's click sends, so the layout,

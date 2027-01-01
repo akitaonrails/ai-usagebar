@@ -1,9 +1,12 @@
 import { useRef, type KeyboardEvent, type Ref } from "react";
+import { Hint } from "@/components/Hint";
 import { cn } from "@/lib/utils";
 
 export interface SegmentedTab {
   id: string;
   label: string;
+  /** Optional hover tooltip text for the tab. */
+  hint?: string;
   /** DOM id of the tab, for a panel's `aria-labelledby`. */
   tabId?: string;
   /** DOM id of the panel the tab shows. */
@@ -60,7 +63,7 @@ export function SegmentedTabs({ tabs, selected, onSelect, label, className, tabC
     <div ref={stripRef} className={cn("native-tabs", className)} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
       {tabs.map((tab) => {
         const isSelected = tab.id === active;
-        return (
+        const button = (
           <button
             key={tab.id}
             ref={(node) => {
@@ -79,6 +82,9 @@ export function SegmentedTabs({ tabs, selected, onSelect, label, className, tabC
             <span className="native-tab-label" data-text={tab.label}>{tab.label}</span>
           </button>
         );
+        return tab.hint ? (
+          <Hint key={tab.id} content={tab.hint}>{button}</Hint>
+        ) : button;
       })}
     </div>
   );

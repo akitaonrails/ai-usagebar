@@ -131,7 +131,7 @@ export function Dashboard({
         return (
           <ProviderSection
             card={card}
-            group={{ name: nameOf(group), cards: group.cards.map((item) => ({ id: item.id, title: item.title })), activeId: card.id, onSelect: () => {} }}
+            group={{ name: nameOf(group), cards: group.cards.map((item) => ({ id: item.id, title: item.title, email: item.email })), activeId: card.id, onSelect: () => {} }}
             layout={layout}
             lifted
             nowMs={nowMs}
@@ -149,7 +149,7 @@ export function Dashboard({
                 <ProviderSection
                   account={accountSwitchFor(card.id, payload.accounts)}
                   card={card}
-                  group={{ name, cards: group.cards.map((item) => ({ id: item.id, title: item.title })), activeId: card.id, onSelect: (cardId) => onSelectAccount(group.id, cardId) }}
+                  group={{ name, cards: group.cards.map((item) => ({ id: item.id, title: item.title, email: item.email })), activeId: card.id, onSelect: (cardId) => onSelectAccount(group.id, cardId) }}
                   handle={{ attributes, listeners }}
                   layout={layout}
                   nowMs={nowMs}

@@ -82,7 +82,7 @@ interface ProviderSectionProps {
    * between the header and the card. */
   group?: {
     name: string;
-    cards: Array<{ id: string; title: string }>;
+    cards: Array<{ id: string; title: string; email?: string }>;
     activeId: string;
     onSelect: (id: string) => void;
   };
@@ -295,6 +295,24 @@ export function ProviderSectionHeader({
   const age = card.stale && card.fetchedAt && nowMs > card.fetchedAt ? ` · ${formatAgo(nowMs - card.fetchedAt, language)}` : "";
   const incident = card.incident || null;
   const tone = incidentTone(incident);
+  const email = card.email?.trim() || "";
+  const nameHint = email && incident?.title
+    ? (
+      <>
+        <span className="block">{email}</span>
+        <span className="block">{incident.title}</span>
+      </>
+    )
+    : email || incident?.title;
+  const icon = (
+    <ProviderIcon
+      className={cn("text-label-2", tone)}
+      size="var(--sz-icon)"
+      slug={card.icon}
+      tint={tone ? "" : card.brandColor}
+      title={name}
+    />
+  );
   return (
     <header
       className="group/header flex items-center gap-[var(--gap-inline)] py-[var(--space-2xs)]"
@@ -303,22 +321,36 @@ export function ProviderSectionHeader({
       {...handle?.listeners}
     >
       {/* An incident's tone is status, so it outranks the brand color. */}
-      <ProviderIcon
-        className={cn("text-label-2", tone)}
-        size="var(--sz-icon)"
-        slug={card.icon}
-        tint={tone ? "" : card.brandColor}
-        title={name}
-      />
+      {email ? (
+        <Hint align="start" content={email}>
+          <span className="inline-flex shrink-0">{icon}</span>
+        </Hint>
+      ) : icon}
       <div className="flex min-w-0 items-baseline gap-[var(--gap-inline)]">
         <TruncatedText
           className={cn("min-w-0 text-[length:var(--sz-header)] font-semibold", tone)}
-          hint={incident?.title}
+          hint={nameHint}
         >
           {name}
         </TruncatedText>
-        {plan ? <span className="shrink-0 text-[length:var(--sz-badge)] text-label-2">{plan}</span> : null}
-        {card.stale ? <span className="text-[length:var(--sz-badge)] text-label-3">{m.stale()}{age}</span> : null}
+        {plan ? (
+          email ? (
+            <Hint align="start" content={email}>
+              <span className="shrink-0 text-[length:var(--sz-badge)] text-label-2">{plan}</span>
+            </Hint>
+          ) : (
+            <span className="shrink-0 text-[length:var(--sz-badge)] text-label-2">{plan}</span>
+          )
+        ) : null}
+        {card.stale ? (
+          email ? (
+            <Hint align="start" content={email}>
+              <span className="text-[length:var(--sz-badge)] text-label-3">{m.stale()}{age}</span>
+            </Hint>
+          ) : (
+            <span className="text-[length:var(--sz-badge)] text-label-3">{m.stale()}{age}</span>
+          )
+        ) : null}
       </div>
       {incident ? (
         <Hint content={incident.title}>
