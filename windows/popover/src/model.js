@@ -1236,6 +1236,26 @@ export function emptyLayout() {
   };
 }
 
+/**
+ * Reset dashboard customization while preserving global display preferences
+ * (language, theme, style, reading mode, reset times, pace, usage goal, time format).
+ * @param {Layout} layout
+ * @returns {Layout}
+ */
+export function resetCustomizationLayout(layout) {
+  return {
+    ...emptyLayout(),
+    language: layout.language,
+    alwaysShowPace: layout.alwaysShowPace,
+    popoverStyle: layout.popoverStyle,
+    resetTimes: layout.resetTimes,
+    showAs: layout.showAs,
+    theme: layout.theme,
+    timeFormat: layout.timeFormat,
+    usageGoal: layout.usageGoal,
+  };
+}
+
 /** @returns {TimeFormat} */
 function normalizeTimeFormat(value) {
   return value === "12" || value === "24" ? value : "auto";

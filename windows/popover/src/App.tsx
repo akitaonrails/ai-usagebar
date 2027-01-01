@@ -22,7 +22,6 @@ import {
   absorbPayload,
   applyCardLayout,
   applyTheme,
-  emptyLayout,
   hintPending,
   emptyPayload,
   escapeAction,
@@ -37,6 +36,7 @@ import {
   projectCards,
   providerGroups,
   providerIconId,
+  resetCustomizationLayout,
   resolvedTheme,
   themeCommand,
   rowKey,
@@ -437,15 +437,7 @@ export default function App() {
     setResetArmed(false);
     commit(
       absorbPayload(
-        {
-          ...emptyLayout(),
-          language: layout.language,
-          alwaysShowPace: layout.alwaysShowPace,
-          resetTimes: layout.resetTimes,
-          showAs: layout.showAs,
-          theme: layout.theme,
-          timeFormat: layout.timeFormat,
-        },
+        resetCustomizationLayout(layout),
         payload.entries,
       ),
     );
