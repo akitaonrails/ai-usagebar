@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Fixed
+
+- **The Native popover draws a custom provider's brand on its tab.** A
+  `[[custom]]` provider that declares a `brand` showed the first two letters
+  of its name on its Native provider tab, while its card header, Classic and
+  Settings → Providers drew that brand's mark. The tab now takes the icon of
+  the card below it. Built-in providers, and custom ones without a `brand`,
+  keep the icon they had.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

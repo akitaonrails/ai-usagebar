@@ -11,12 +11,13 @@ try {
   const { NativeDashboard } = await server.ssrLoadModule('/src/screens/NativeDashboard.tsx');
   const { Dashboard } = await server.ssrLoadModule('/src/screens/Dashboard.tsx');
   const { ProviderSection } = await server.ssrLoadModule('/src/components/ProviderSection.tsx');
+  const { ProviderIcon } = await server.ssrLoadModule('/src/components/ProviderIcon.tsx');
   const { Settings } = await server.ssrLoadModule('/src/screens/Settings.tsx');
   const { About } = await server.ssrLoadModule('/src/screens/About.tsx');
   const { Footer, TopBar } = await server.ssrLoadModule('/src/components/Chrome.tsx');
   const { TooltipProvider } = await server.ssrLoadModule('/src/components/ui/tooltip.tsx');
   const { LanguageProvider, translateUsage } = await server.ssrLoadModule('/src/lib/i18n.tsx');
-  const { emptyLayout, emptyPayload } = await server.ssrLoadModule('/src/model.js');
+  const { emptyLayout, emptyPayload, parseHostPayload, projectCards } = await server.ssrLoadModule('/src/model.js');
   // Usage strings from the report reach the page in English and are translated for display.
   assert.equal(translateUsage('es', '54% left · 46% used · Limit reached'), '54% restante · 46% usado · Límite alcanzado');
   // The pt-BR "$X of $Y used" rewrite was dead: its leading `\b` could never
@@ -394,6 +395,42 @@ try {
       }
     }
   }
+
+  // A `[[custom]]` provider that declares a `brand` draws that brand's mark on its Native tab,
+  // as its card header below does, instead of the initials of its name. A built-in tab, and a
+  // custom one without a brand, keep the icon their provider id gave them.
+  const sessionSection = { type: 'metric', label: 'Session (5h)', headline: 'percent', percent: 40, value: '40%', severity: 'low', reset_at: null };
+  const brandedPayload = parseHostPayload(JSON.stringify({
+    generated_at: nowMs, primary: 'anthropic', entries: [
+      { id: 'anthropic', brand: 'anthropic', display_name: 'Claude', sections: [sessionSection] },
+      { id: 'supergrok', brand: 'supergrok', display_name: 'SuperGrok', sections: [sessionSection] },
+      { id: 'custom:agy@main', brand: 'antigravity', display_name: 'Antigravity · main', sections: [sessionSection] },
+      { id: 'custom:agy@alt-1', brand: 'antigravity', display_name: 'Antigravity · alt-1', sections: [sessionSection] },
+      { id: 'custom:plain', display_name: 'Plain', sections: [sessionSection] },
+    ],
+  }));
+  const branded = renderToStaticMarkup(React.createElement(TooltipProvider, {},
+    React.createElement(LanguageProvider, { language: 'en' },
+      React.createElement(NativeDashboard, {
+        cards: projectCards(brandedPayload, nowMs, 'en'), hint: false,
+        layout: { ...emptyLayout(), popoverStyle: 'native' }, nowMs, payload: brandedPayload,
+        onCustomizeProvider() {}, onDismissHint() {}, onOpenCustomize() {}, onOpenSettings() {},
+        onRowAction() {}, onRowMenuOpenChange() {}, onSelectAccount() {},
+        onSwitchAccount() {}, onToggleCollapse() {}, onToggleShowAs() {},
+      }))));
+  // The icon a tab draws: what its button holds before the value.
+  const nativeTabIcon = (markup, name) => {
+    const tab = markup.match(new RegExp(`<button[^>]*aria-label="${name} 60%"[^>]*class="native-tab"[^>]*>([\\s\\S]*?)<span class="native-tab-value"`));
+    assert.ok(tab, `expected a Native tab named "${name}"`);
+    return tab[1];
+  };
+  const tabMark = (slug, title) => renderToStaticMarkup(React.createElement(ProviderIcon, { className: 'text-label-2', size: 17, slug, title }));
+  assert.equal((branded.match(/class="native-tab"/g) || []).length, 4);
+  assert.notEqual(tabMark('antigravity', 'Antigravity'), tabMark('custom:agy', 'Antigravity'), 'the mark is not the initials');
+  assert.equal(nativeTabIcon(branded, 'Antigravity'), tabMark('antigravity', 'Antigravity'));
+  assert.equal(nativeTabIcon(branded, 'Claude'), tabMark('anthropic', 'Claude'));
+  assert.equal(nativeTabIcon(branded, 'SuperGrok'), tabMark('supergrok', 'SuperGrok'));
+  assert.equal(nativeTabIcon(branded, 'Plain'), tabMark('custom:plain', 'Plain'));
   const settingsPayload = { ...emptyPayload(''), os: 'macos' };
   const settingsProps = {
     cards: [card], layout: { ...emptyLayout(), popoverStyle: 'native' }, nowMs, payload: settingsPayload,
