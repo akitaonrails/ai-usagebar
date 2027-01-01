@@ -83,6 +83,8 @@
 # auth_scheme = "Bearer"         # sent as "<scheme> <key>"; "" sends the bare key
 # plan = "Pro"                   # literal plan label...
 # plan_path = "/plan/name"       # ...or a pointer to one (wins over `plan`)
+# fetched_at_path = "/updated_at" # optional RFC 3339 or Unix epoch timestamp of the reading
+# stale_after_secs = 900         # optional max age (>= 10; requires fetched_at_path) before marking stale
 # cache_ttl_secs = 60            # 10..=3600
 # [custom.headers]               # extra non-secret headers
 # X-Org = "org_123"

@@ -2925,6 +2925,69 @@ impl CustomRowScales {
     }
 }
 
+/// Optional `fetched_at_path` and `stale_after_secs` rules for `[[custom]]`
+/// providers, loaded from `config.toml` alongside the public config without
+/// modifying `CustomProviderConfig` struct literals or trait impls.
+#[derive(Clone, Default)]
+pub(crate) struct CustomFreshness {
+    by_provider: BTreeMap<String, CustomProviderFreshness>,
+}
+
+/// One custom provider's reported-freshness rule. Empty when neither key is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct CustomProviderFreshness {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) fetched_at_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) stale_after_secs: Option<u64>,
+}
+
+static NO_FRESHNESS: CustomProviderFreshness = CustomProviderFreshness {
+    fetched_at_path: None,
+    stale_after_secs: None,
+};
+
+impl CustomFreshness {
+    fn from_fields(custom: &[CustomRuntimeFields]) -> Result<Self> {
+        let mut by_provider = BTreeMap::new();
+        for provider in custom {
+            let section = format!("[[custom]] id = {:?}", provider.id);
+            let bad = |msg: String| AppError::Other(format!("config.toml: {section}: {msg}"));
+            if let Some(pointer) = &provider.fetched_at_path {
+                validate_pointer(&section, "fetched_at_path", pointer)?;
+            }
+            if let Some(secs) = provider.stale_after_secs {
+                if provider.fetched_at_path.is_none() {
+                    return Err(bad("stale_after_secs requires fetched_at_path".to_string()));
+                }
+                if secs < 10 {
+                    return Err(bad(format!(
+                        "stale_after_secs must be at least 10, got {secs}"
+                    )));
+                }
+            }
+            let rule = CustomProviderFreshness {
+                fetched_at_path: provider.fetched_at_path.clone(),
+                stale_after_secs: provider.stale_after_secs,
+            };
+            if !rule.is_empty() {
+                by_provider.insert(provider.id.clone(), rule);
+            }
+        }
+        Ok(Self { by_provider })
+    }
+
+    pub(crate) fn for_provider(&self, id: &str) -> &CustomProviderFreshness {
+        self.by_provider.get(id).unwrap_or(&NO_FRESHNESS)
+    }
+}
+
+impl CustomProviderFreshness {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.fetched_at_path.is_none() && self.stale_after_secs.is_none()
+    }
+}
+
 impl CustomProviderConfig {
     /// The TOML locator for error messages: `[[custom]] id = "mytool"`.
     pub fn section_label(&self) -> String {
@@ -3278,6 +3341,7 @@ pub struct RuntimeConfig {
 pub(crate) struct RuntimePreferences {
     pub(crate) deepseek_currency: Option<crate::deepseek::types::CurrencyPreference>,
     pub(crate) custom_scales: CustomScales,
+    pub(crate) custom_freshness: CustomFreshness,
 }
 
 impl std::ops::Deref for RuntimeConfig {
@@ -3305,6 +3369,8 @@ struct DeepseekRuntimeFields {
 #[serde(default)]
 struct CustomRuntimeFields {
     id: String,
+    fetched_at_path: Option<String>,
+    stale_after_secs: Option<u64>,
     metrics: Vec<CustomRuntimeRow>,
     texts: Vec<CustomRuntimeRow>,
 }
@@ -3352,6 +3418,7 @@ impl RuntimeConfig {
                 // silently pointed at a directory named `~`.
                 config.expand_paths();
                 config.validate()?;
+                let custom_freshness = CustomFreshness::from_fields(&fields.custom)?;
                 let custom_scales = CustomScales::from_fields(fields.custom)?;
                 #[cfg(unix)]
                 config.protect_inline_secrets(path)?;
@@ -3365,6 +3432,7 @@ impl RuntimeConfig {
                     preferences: RuntimePreferences {
                         deepseek_currency,
                         custom_scales,
+                        custom_freshness,
                     },
                 })
             }
@@ -8151,6 +8219,43 @@ url = "https://example.test/u"
         );
         let msg = custom_error(&toml);
         assert!(msg.starts_with("config.toml: line "), "{msg}");
+    }
+
+    #[test]
+    fn custom_freshness_loads_via_runtime_preferences_without_changing_public_types() {
+        let config = RuntimeConfig::load_from(write_toml(CUSTOM_BLOCK).path()).unwrap();
+        assert!(config.preferences.custom_freshness.by_provider.is_empty());
+
+        let toml = custom_with(
+            r#"plan = "Pro""#,
+            "plan = \"Pro\"\nfetched_at_path = \"/updated_at\"\nstale_after_secs = 900",
+        );
+        let loaded = RuntimeConfig::load_from(write_toml(&toml).path()).unwrap();
+        let rule = loaded.preferences.custom_freshness.for_provider("mytool");
+        assert_eq!(rule.fetched_at_path.as_deref(), Some("/updated_at"));
+        assert_eq!(rule.stale_after_secs, Some(900));
+    }
+
+    #[test]
+    fn custom_freshness_validates_pointer_and_stale_after_secs() {
+        let load_err = |toml: &str| match RuntimeConfig::load_from(write_toml(toml).path()) {
+            Ok(_) => panic!("expected config rejection"),
+            Err(err) => err.to_string(),
+        };
+        let bad_ptr = custom_with(r#"plan = "Pro""#, r#"fetched_at_path = "updated_at""#);
+        assert!(
+            load_err(&bad_ptr)
+                .contains("fetched_at_path \"updated_at\" must be an RFC 6901 JSON Pointer")
+        );
+        let ctrl_ptr = custom_with(r#"plan = "Pro""#, "fetched_at_path = \"/up\\u001bdated\"");
+        assert!(load_err(&ctrl_ptr).contains("fetched_at_path"));
+        let orphan_stale = custom_with(r#"plan = "Pro""#, "stale_after_secs = 60");
+        assert!(load_err(&orphan_stale).contains("stale_after_secs requires fetched_at_path"));
+        let too_small = custom_with(
+            r#"plan = "Pro""#,
+            "fetched_at_path = \"/updated_at\"\nstale_after_secs = 5",
+        );
+        assert!(load_err(&too_small).contains("stale_after_secs must be at least 10, got 5"));
     }
 
     #[test]

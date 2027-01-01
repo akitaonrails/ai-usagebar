@@ -538,6 +538,8 @@ api_key_env = "MYTOOL_API_KEY"   # env var first, inline api_key second
 # auth_header = "Authorization"  # default; auth_scheme = "Bearer" (empty sends the raw key)
 # headers = { "X-Org" = "acme" } # extra non-secret headers
 # plan = "Pro"                   # literal, or plan_path = "/subscription/tier"
+# fetched_at_path = "/updated_at" # optional RFC 3339 or Unix epoch timestamp of the reading
+# stale_after_secs = 900         # optional max age (>= 10; requires fetched_at_path) before marking stale
 # cache_ttl_secs = 60
 
 [[custom.metrics]]
