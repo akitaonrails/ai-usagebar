@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Fixed
+
+- **The tray build's npm error names the Node.js versions Vite supports.**
+  When an npm command failed while building the tray popover, `build.rs`
+  said "Install Node.js 20+". It now says 20.19+ or 22.12+, matching the
+  locked Vite 8.4.4 `engines.node` requirement (`^20.19.0 || >=22.12.0`).
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

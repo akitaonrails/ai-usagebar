@@ -177,7 +177,7 @@ fn npm(dir: &Path, args: &[&str]) {
         .unwrap_or_else(|error| panic!("npm {} failed to start: {error}", args.join(" ")));
     if !status.success() {
         panic!(
-            "npm {} failed in {} (status {status}). Install Node.js 20+, then retry.",
+            "npm {} failed in {} (status {status}). Install Node.js 20.19+ or 22.12+, then retry.",
             args.join(" "),
             dir.display()
         );
