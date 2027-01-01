@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI Usage Popover Workbench (Offline Dev Tool)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111317;
+      --panel: #191c22;
+      --panel-2: #20242c;
+      --border: #2c313c;
+      --text: #e6e8ed;
+      --muted: #98a0ae;
+      --accent: #4c8dff;
+      --accent-hover: #649dff;
+      --ok: #34c759;
+      --warn: #ff9f0a;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 13px;
+    }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 12px;
+      padding: 10px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .brand {
+      font-weight: 600;
+      font-size: 13px;
+      margin-right: 4px;
+      white-space: nowrap;
+    }
+
+    .field {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    select, input[type="number"], textarea {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font: inherit;
+      font-size: 12px;
+    }
+
+    select:focus, input:focus, textarea:focus {
+      outline: 1px solid var(--accent);
+      border-color: var(--accent);
+    }
+
+    .width-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .width-group input[type="range"] {
+      width: 110px;
+      accent-color: var(--accent);
+    }
+
+    .width-val {
+      font-family: var(--mono);
+      font-size: 12px;
+      width: 42px;
+      color: var(--text);
+    }
+
+    .chip-btn {
+      background: var(--panel-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 2px 6px;
+      font-size: 11px;
+      font-family: var(--mono);
+      cursor: pointer;
+    }
+
+    .chip-btn:hover, .chip-btn.active {
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    .zoom-warn {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: rgba(255, 159, 10, 0.14);
+      border: 1px solid rgba(255, 159, 10, 0.4);
+      color: #ffd089;
+      font-size: 11px;
+    }
+
+    .zoom-warn.show { display: inline-flex; }
+
+    .spacer { flex: 1; }
+
+    .status {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .status.ok { color: var(--ok); }
+
+    .btn {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .btn:hover { background: #292e38; }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 500;
+    }
+
+    .btn-primary:hover { background: var(--accent-hover); }
+
+    .main {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .sidebar {
+      width: 300px;
+      flex-shrink: 0;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .group {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      background: rgba(255, 255, 255, 0.015);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .group h3 {
+      margin: 0;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    .row label {
+      color: var(--text);
+      flex: 1;
+      min-width: 0;
+    }
+
+    .row input[type="number"] {
+      width: 78px;
+      text-align: right;
+      font-family: var(--mono);
+    }
+
+    .token-hint {
+      display: block;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--muted);
+    }
+
+    .css-box {
+      width: 100%;
+      min-height: 110px;
+      resize: vertical;
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.4;
+    }
+
+    .diff-box {
+      margin: 0;
+      padding: 8px;
+      border-radius: 6px;
+      background: #0d0f13;
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 11px;
+      line-height: 1.4;
+      color: #c8d0dc;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    .canvas {
+      flex: 1;
+      overflow: auto;
+      padding: 20px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      gap: 24px;
+      background:
+        radial-gradient(circle at 1px 1px, rgba(255, 255, 255, 0.04) 1px, transparent 0) 0 0 / 16px 16px,
+        var(--bg);
+    }
+
+    .canvas.single .before-wrap { display: none; }
+
+    .preview-col {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .preview-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .badge {
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--text);
+    }
+
+    .badge.after {
+      border-color: rgba(76, 141, 255, 0.5);
+      color: #9ec0ff;
+    }
+
+    .frame-shell {
+      transform-origin: top left;
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      background: transparent;
+    }
+
+    iframe {
+      display: block;
+      border: 0;
+      box-sizing: content-box;
+      background: transparent;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">Popover Workbench</span>
+
+    <div class="field">
+      <label for="style">Style</label>
+      <select id="style">
+        <option value="classic" selected>Classic</option>
+        <option value="native">Native</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="theme">Theme</label>
+      <select id="theme">
+        <option value="dark" selected>Dark</option>
+        <option value="light">Light</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="language">Language</label>
+      <select id="language">
+        <option value="en" selected>en</option>
+        <option value="pt-BR">pt-BR</option>
+        <option value="es">es</option>
+        <option value="ko">ko</option>
+      </select>
+    </div>
+
+    <div class="field">
+      <label for="showAs">Reading</label>
+      <select id="showAs">
+        <option value="left" selected>Left</option>
+        <option value="used">Used</option>
+      </select>
+    </div>
+
+    <div class="width-group">
+      <label for="trayWidth">Width:</label>
+      <input id="trayWidth" type="range" min="300" max="640" step="10" value="300" />
+      <span id="trayWidthVal" class="width-val">300px</span>
+      <button type="button" class="chip-btn active" data-w="300">300</button>
+      <button type="button" class="chip-btn" data-w="390">390</button>
+      <button type="button" class="chip-btn" data-w="440">440</button>
+      <button type="button" class="chip-btn" data-w="480">480</button>
+      <button type="button" class="chip-btn" data-w="620">620</button>
+    </div>
+
+    <div id="zoomWarn" class="zoom-warn">
+      <span id="zoomWarnText"></span>
+      <label><input id="compensateZoom" type="checkbox" /> Compensate zoom (1:1)</label>
+    </div>
+
+    <div class="field">
+      <label for="compare">Compare</label>
+      <select id="compare">
+        <option value="side" selected>Before vs After</option>
+        <option value="after">After only</option>
+      </select>
+    </div>
+
+    <div class="spacer"></div>
+    <span id="status" class="status">No overrides</span>
+    <button type="button" class="btn" id="resetBtn">Reset</button>
+    <button type="button" class="btn" id="copyBtn">Copy CSS</button>
+    <button type="button" class="btn btn-primary" id="downloadBtn">Download CSS</button>
+  </header>
+
+  <main class="main">
+    <aside class="sidebar">
+      <section class="group">
+        <h3>Box paddings &amp; spacing (px)</h3>
+        <div class="row">
+          <label for="panelPad">Panel &amp; footer inset<span class="token-hint">--panel-pad</span></label>
+          <input id="panelPad" type="number" min="0" max="32" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="sectionGap">Between providers<span class="token-hint">--section-gap</span></label>
+          <input id="sectionGap" type="number" min="0" max="32" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="cardPad">Card horizontal inset<span class="token-hint">--card-pad</span></label>
+          <input id="cardPad" type="number" min="0" max="32" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="cardGutter">Card vertical gutter<span class="token-hint">--card-gutter</span></label>
+          <input id="cardGutter" type="number" min="0" max="24" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="padBarRow">Metric row padding<span class="token-hint">--pad-bar-row</span></label>
+          <input id="padBarRow" type="number" min="0" max="24" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="padTextRow">Text / error row padding<span class="token-hint">--pad-text-row</span></label>
+          <input id="padTextRow" type="number" min="0" max="24" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="headerCardGap">Header to card gap<span class="token-hint">--header-card-gap</span></label>
+          <input id="headerCardGap" type="number" min="0" max="24" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="cardRadius">Card corner radius<span class="token-hint">--card-radius</span></label>
+          <input id="cardRadius" type="number" min="0" max="24" step="1" placeholder="auto" />
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>Typography &amp; icons (px)</h3>
+        <div class="row">
+          <label for="szHeader">Provider title<span class="token-hint">--sz-header</span></label>
+          <input id="szHeader" type="number" min="8" max="24" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="szLabel">Metric label<span class="token-hint">--sz-label</span></label>
+          <input id="szLabel" type="number" min="8" max="22" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="szSupport">Secondary text<span class="token-hint">--sz-support</span></label>
+          <input id="szSupport" type="number" min="8" max="20" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="szBadge">Plan / stale badge<span class="token-hint">--sz-badge</span></label>
+          <input id="szBadge" type="number" min="7" max="18" step="1" placeholder="auto" />
+        </div>
+        <div class="row">
+          <label for="szIcon">Provider icon<span class="token-hint">--sz-icon</span></label>
+          <input id="szIcon" type="number" min="10" max="24" step="1" placeholder="auto" />
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>Custom CSS (live override)</h3>
+        <textarea id="customCss" class="css-box" placeholder="/* e.g. .card-surface { border: 1px solid var(--separator); } */"></textarea>
+      </section>
+
+      <section class="group">
+        <h3>Generated CSS</h3>
+        <pre id="diffBox" class="diff-box">(no overrides applied)</pre>
+      </section>
+    </aside>
+
+    <section class="canvas" id="canvas">
+      <div class="preview-col before-wrap">
+        <div class="preview-label">
+          <span>Before (built dist)</span>
+          <span class="badge" id="beforeMeta">300px</span>
+        </div>
+        <div class="frame-shell" id="beforeShell">
+          <iframe id="beforeFrame" title="Before (built dist)" width="300" height="520"></iframe>
+        </div>
+      </div>
+      <div class="preview-col after-wrap">
+        <div class="preview-label">
+          <span>After (live overrides)</span>
+          <span class="badge after" id="afterMeta">300px · live</span>
+        </div>
+        <div class="frame-shell" id="afterShell">
+          <iframe id="afterFrame" title="After (live overrides)" width="300" height="520"></iframe>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const DATA = /*__WORKBENCH_DATA__*/null;
+    const LAYOUT_KEY = "aiub.tray.layout.v1";
+
+    const TOKEN_MAP = {
+      panelPad: "--panel-pad",
+      sectionGap: "--section-gap",
+      cardPad: "--card-pad",
+      cardGutter: "--card-gutter",
+      padBarRow: "--pad-bar-row",
+      padTextRow: "--pad-text-row",
+      headerCardGap: "--header-card-gap",
+      cardRadius: "--card-radius",
+      szHeader: "--sz-header",
+      szLabel: "--sz-label",
+      szSupport: "--sz-support",
+      szBadge: "--sz-badge",
+      szIcon: "--sz-icon",
+    };
+
+    const CTRL_IDS = [
+      "panelPad",
+      "sectionGap",
+      "cardPad",
+      "cardGutter",
+      "padBarRow",
+      "padTextRow",
+      "headerCardGap",
+      "cardRadius",
+      "szHeader",
+      "szLabel",
+      "szSupport",
+      "szBadge",
+      "szIcon",
+      "customCss",
+    ];
+
+    const frameInnerWidth = { before: 300, after: 300 };
+    const $ = (id) => document.getElementById(id);
+
+    function escapeScriptClose(code) {
+      return String(code).replace(/<\/script/gi, "<\\/script");
+    }
+
+    function escapeStyleClose(code) {
+      return String(code).replace(/<\/style/gi, "<\\/style");
+    }
+
+    function currentContext() {
+      return {
+        popoverStyle: $("style").value,
+        theme: $("theme").value,
+        language: $("language").value,
+        showAs: $("showAs").value,
+        trayWidth: Number($("trayWidth").value) || 300,
+      };
+    }
+
+    function resolveFixture(rawFixture) {
+      const nowMs = Date.now();
+      const entries = (rawFixture.entries || []).map((entry) => {
+        const out = { ...entry };
+        if (typeof out.fetched_at_offset_secs === "number") {
+          out.fetched_at = new Date(nowMs + out.fetched_at_offset_secs * 1000).toISOString();
+          delete out.fetched_at_offset_secs;
+        }
+        if (out.reset_credits && Array.isArray(out.reset_credits.credits)) {
+          out.reset_credits = {
+            ...out.reset_credits,
+            credits: out.reset_credits.credits.map((credit) => {
+              const c = { ...credit };
+              if (typeof c.expires_offset_secs === "number") {
+                c.expires_at = new Date(nowMs + c.expires_offset_secs * 1000).toISOString();
+                delete c.expires_offset_secs;
+              }
+              return c;
+            }),
+          };
+        }
+        out.sections = (out.sections || []).map((sec) => {
+          const s = { ...sec };
+          if (typeof s.reset_offset_secs === "number") {
+            s.reset_at = new Date(nowMs + s.reset_offset_secs * 1000).toISOString();
+            delete s.reset_offset_secs;
+          }
+          return s;
+        });
+        return out;
+      });
+      return {
+        ...rawFixture,
+        generated_at: new Date(nowMs).toISOString(),
+        entries,
+      };
+    }
+
+    function buildSeedLayout(ctx) {
+      return {
+        accountTab: {},
+        alwaysShowPace: false,
+        usageGoal: false,
+        cardOrder: [],
+        collapsed: {},
+        hideExtras: false,
+        hintDismissed: true,
+        language: ctx.language,
+        popoverStyle: ctx.popoverStyle,
+        resetTimes: "countdown",
+        rows: {},
+        seeded: true,
+        showAs: ctx.showAs,
+        stars: {},
+        stripStyle: "bars",
+        theme: ctx.theme,
+        timeFormat: "auto",
+      };
+    }
+
+    function buildSrcdoc(pane, ctx) {
+      const seedJson = escapeScriptClose(JSON.stringify({ [LAYOUT_KEY]: JSON.stringify(buildSeedLayout(ctx)) }));
+      const css = escapeStyleClose(DATA.css || "");
+      const js = escapeScriptClose(DATA.js || "");
+      const paneJson = escapeScriptClose(JSON.stringify(pane));
+      const bootstrap = [
+        "(function () {",
+        `  var pane = ${paneJson};`,
+        `  var store = new Map(Object.entries(${seedJson}));`,
+        "  var memoryStorage = {",
+        "    get length() { return store.size; },",
+        "    clear: function () { store.clear(); },",
+        "    getItem: function (k) { return store.has(String(k)) ? store.get(String(k)) : null; },",
+        "    key: function (i) { return Array.from(store.keys())[i] || null; },",
+        "    removeItem: function (k) { store.delete(String(k)); },",
+        "    setItem: function (k, v) { store.set(String(k), String(v)); }",
+        "  };",
+        '  try { Object.defineProperty(window, "localStorage", { configurable: true, value: memoryStorage }); } catch (e) {}',
+        "  window.ipc = {",
+        "    postMessage: function (msg) {",
+        '      window.parent.postMessage({ __wbIpc: true, pane: pane, msg: msg }, "*");',
+        "    }",
+        "  };",
+        "  function sendMeasure() {",
+        '    window.parent.postMessage({ __wbMeta: true, pane: pane, innerWidth: window.innerWidth }, "*");',
+        "  }",
+        '  window.addEventListener("message", function (event) {',
+        "    var data = event.data;",
+        "    if (!data || !data.__wbHost) return;",
+        '    if (data.type === "apply") {',
+        "      if (typeof window.__AIUB_APPLY__ === \"function\") window.__AIUB_APPLY__(data.payload);",
+        "      sendMeasure();",
+        '    } else if (data.type === "set-css") {',
+        '      var el = document.getElementById("workbench-overrides");',
+        "      if (el) el.textContent = String(data.css || \"\");",
+        "      sendMeasure();",
+        '    } else if (data.type === "measure") {',
+        "      sendMeasure();",
+        "    }",
+        "  });",
+        '  window.addEventListener("resize", sendMeasure);',
+        "})();",
+      ].join("\n");
+
+      return (
+        "<!doctype html>" +
+        '<html lang="' + ctx.language + '">' +
+        "<head>" +
+        '<meta charset="utf-8" />' +
+        '<meta name="color-scheme" content="light dark" />' +
+        '<meta name="viewport" content="width=device-width, initial-scale=1" />' +
+        '<link rel="icon" href="data:," />' +
+        "<style>" + css + "</" + "style>" +
+        '<style id="workbench-overrides"></' + "style>" +
+        "<script>" + bootstrap + "</" + "script>" +
+        "</head>" +
+        "<body>" +
+        '<div id="root"></div>' +
+        '<script type="module">' + js + "</" + "script>" +
+        "</body>" +
+        "</html>"
+      );
+    }
+
+    function readControls() {
+      const values = {};
+      for (const id of CTRL_IDS) values[id] = $(id).value.trim();
+      return values;
+    }
+
+    function buildOverrideCss(ctx, v) {
+      const lines = [];
+      const tokenDecls = [];
+      for (const [id, token] of Object.entries(TOKEN_MAP)) {
+        if (v[id] !== "") {
+          const n = Number(v[id]);
+          if (Number.isFinite(n)) tokenDecls.push(`  ${token}: ${n}px !important;`);
+        }
+      }
+      if (tokenDecls.length) {
+        lines.push(`/* ${ctx.popoverStyle} · ${ctx.theme} · ${ctx.trayWidth}px */`);
+        lines.push(":root, .native-panel {\n" + tokenDecls.join("\n") + "\n}");
+      }
+      if (v.customCss) {
+        lines.push("/* Custom CSS */\n" + v.customCss);
+      }
+      return lines.join("\n\n");
+    }
+
+    function setStatus(text, cls = "") {
+      const el = $("status");
+      el.textContent = text;
+      el.className = cls ? `status ${cls}` : "status";
+    }
+
+    function updateViewportBadges() {
+      const w = currentContext().trayWidth;
+      const dpr = window.devicePixelRatio || 1;
+      const dprPct = Math.round(dpr * 100);
+      $("trayWidthVal").textContent = `${w}px`;
+      $("beforeMeta").textContent = `${w}px (viewport: ${frameInnerWidth.before}px · ${dprPct}%)`;
+      $("afterMeta").textContent = `${w}px (viewport: ${frameInnerWidth.after}px · ${dprPct}%) · live`;
+      const warn = $("zoomWarn");
+      if (Math.abs(dpr - 1) > 0.01) {
+        $("zoomWarnText").textContent = `Browser zoom: ${dprPct}% (tray is 96 DPI / 100%) — press Ctrl+0`;
+        warn.classList.add("show");
+      } else {
+        warn.classList.remove("show");
+      }
+      document.querySelectorAll(".chip-btn[data-w]").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.dataset.w) === w);
+      });
+    }
+
+    function applyFrameDimensions(w) {
+      const dpr = window.devicePixelRatio || 1;
+      const compensate = $("compensateZoom").checked && Math.abs(dpr - 1) > 0.01;
+      const scale = compensate ? 1 / dpr : 1;
+      for (const id of ["beforeFrame", "afterFrame"]) {
+        const frame = $(id);
+        frame.width = String(w);
+        frame.style.width = `${w}px`;
+        frame.style.minWidth = `${w}px`;
+        frame.style.maxWidth = `${w}px`;
+        frame.contentWindow?.postMessage({ __wbHost: true, type: "measure" }, "*");
+      }
+      for (const id of ["beforeShell", "afterShell"]) {
+        $(id).style.transform = scale === 1 ? "" : `scale(${scale})`;
+      }
+      updateViewportBadges();
+    }
+
+    function pushOverrides() {
+      const ctx = currentContext();
+      const v = readControls();
+      const css = buildOverrideCss(ctx, v);
+      $("diffBox").textContent = css || "(no overrides applied)";
+      $("afterFrame").contentWindow?.postMessage({ __wbHost: true, type: "set-css", css }, "*");
+      updateViewportBadges();
+    }
+
+    function reloadFrames() {
+      if (!DATA) return;
+      const ctx = currentContext();
+      applyFrameDimensions(ctx.trayWidth);
+      $("beforeFrame").srcdoc = buildSrcdoc("before", ctx);
+      $("afterFrame").srcdoc = buildSrcdoc("after", ctx);
+    }
+
+    function handleMessage(event) {
+      const data = event.data;
+      if (!data) return;
+      if (data.__wbMeta && (data.pane === "before" || data.pane === "after")) {
+        if (Number.isFinite(data.innerWidth) && data.innerWidth > 0) {
+          frameInnerWidth[data.pane] = Math.round(data.innerWidth);
+          updateViewportBadges();
+        }
+        return;
+      }
+      if (!data.__wbIpc || typeof data.msg !== "string") return;
+      const isAfter = data.pane === "after";
+      const frame = isAfter ? $("afterFrame") : $("beforeFrame");
+      if (!frame || event.source !== frame.contentWindow) return;
+      try {
+        const msg = JSON.parse(data.msg);
+        if (msg.cmd === "ready" && DATA) {
+          const payload = JSON.stringify(resolveFixture(DATA.fixture));
+          frame.contentWindow.postMessage({ __wbHost: true, type: "apply", payload }, "*");
+          if (isAfter) pushOverrides();
+        } else if (msg.cmd === "resize" && typeof msg.height === "number" && msg.height > 0) {
+          frame.height = String(Math.min(Math.max(Math.ceil(msg.height), 360), 2600));
+        }
+      } catch {}
+    }
+
+    function resetControls() {
+      for (const id of CTRL_IDS) $(id).value = "";
+      pushOverrides();
+      setStatus("Reset");
+    }
+
+    async function copyCss() {
+      const css = buildOverrideCss(currentContext(), readControls());
+      if (!css) {
+        setStatus("Nothing to copy");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(css);
+        setStatus("CSS copied", "ok");
+      } catch {
+        setStatus("Select text in Generated CSS to copy");
+      }
+    }
+
+    function downloadCss() {
+      const ctx = currentContext();
+      const css = buildOverrideCss(ctx, readControls());
+      if (!css) {
+        setStatus("Nothing to download");
+        return;
+      }
+      const blob = new Blob([css + "\n"], { type: "text/css;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `popover-overrides-${ctx.popoverStyle}-${ctx.theme}.css`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setStatus("Downloaded", "ok");
+    }
+
+    function boot() {
+      window.addEventListener("message", handleMessage);
+      window.addEventListener("resize", updateViewportBadges);
+
+      for (const id of ["style", "theme", "language", "showAs"]) {
+        $(id).addEventListener("change", () => {
+          if (id === "style") {
+            const w = $("style").value === "native" ? 390 : 300;
+            $("trayWidth").value = String(w);
+          }
+          reloadFrames();
+        });
+      }
+
+      $("trayWidth").addEventListener("input", () => {
+        applyFrameDimensions(currentContext().trayWidth);
+        pushOverrides();
+      });
+
+      $("compensateZoom").addEventListener("change", () => {
+        applyFrameDimensions(currentContext().trayWidth);
+      });
+
+      document.querySelectorAll(".chip-btn[data-w]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          $("trayWidth").value = btn.dataset.w;
+          $("trayWidth").dispatchEvent(new Event("input"));
+        });
+      });
+
+      $("compare").addEventListener("change", () => {
+        $("canvas").classList.toggle("single", $("compare").value === "after");
+      });
+
+      for (const id of CTRL_IDS) {
+        $(id).addEventListener("input", () => {
+          pushOverrides();
+          setStatus("Modified");
+        });
+      }
+
+      $("resetBtn").addEventListener("click", resetControls);
+      $("copyBtn").addEventListener("click", copyCss);
+      $("downloadBtn").addEventListener("click", downloadCss);
+
+      reloadFrames();
+    }
+
+    boot();
+  </script>
+</body>
+</html>

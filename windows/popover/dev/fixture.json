@@ -1,0 +1,112 @@
+{
+  "os": "windows",
+  "version": "1.64.1",
+  "primary": "anthropic@work",
+  "next_refresh_secs": 240,
+  "repository": "akitaonrails/ai-usagebar",
+  "popover_width_defaults": [300, 390],
+  "providers": [
+    { "id": "anthropic", "name": "Claude", "enabled": true, "configured": true, "kind": "builtin" },
+    { "id": "openai", "name": "Codex", "enabled": true, "configured": true, "kind": "builtin" },
+    { "id": "deepseek", "name": "DeepSeek", "enabled": true, "configured": true, "kind": "builtin" },
+    { "id": "copilot", "name": "GitHub Copilot", "enabled": true, "configured": true, "kind": "builtin" },
+    { "id": "cursor", "name": "Cursor", "enabled": true, "configured": true, "kind": "builtin" }
+  ],
+  "entries": [
+    {
+      "id": "anthropic@work",
+      "brand": "anthropic",
+      "display_name": "Claude · Work",
+      "plan": "Claude Max",
+      "stale": false,
+      "fetched_at_offset_secs": -120,
+      "sections": [
+        { "type": "metric", "label": "Session (5h)", "headline": "percent", "percent": 72, "value": "72%", "severity": "high", "reset_offset_secs": 7200, "window_secs": 18000 },
+        { "type": "metric", "label": "Weekly (7d)", "headline": "percent", "percent": 37, "value": "37%", "severity": "low", "reset_offset_secs": 345600, "window_secs": 604800 },
+        { "type": "metric", "label": "Sonnet (7d)", "headline": "percent", "percent": 14, "value": "14%", "severity": "low", "reset_offset_secs": 518400, "window_secs": 604800 }
+      ]
+    },
+    {
+      "id": "anthropic@personal",
+      "brand": "anthropic",
+      "display_name": "Claude · Personal",
+      "plan": "Claude Pro",
+      "stale": false,
+      "fetched_at_offset_secs": -120,
+      "sections": [
+        { "type": "metric", "label": "Session (5h)", "headline": "percent", "percent": 12, "value": "12%", "severity": "low", "reset_offset_secs": 14400, "window_secs": 18000 },
+        { "type": "metric", "label": "Weekly (7d)", "headline": "percent", "percent": 85, "value": "85%", "severity": "mid", "reset_offset_secs": 172800, "window_secs": 604800 }
+      ]
+    },
+    {
+      "id": "openai@primary",
+      "brand": "openai",
+      "display_name": "Codex · Primary",
+      "plan": "ChatGPT Plus",
+      "stale": false,
+      "fetched_at_offset_secs": -90,
+      "reset_credits": {
+        "available": 1,
+        "credits": [
+          { "title": "Weekly reset credit", "expires_offset_secs": 172800 }
+        ]
+      },
+      "sections": [
+        { "type": "metric", "label": "Session", "headline": "percent", "percent": 18, "value": "18%", "severity": "low", "reset_offset_secs": 10800, "window_secs": 18000 },
+        { "type": "metric", "label": "Weekly", "headline": "percent", "percent": 45, "value": "45%", "severity": "mid", "reset_offset_secs": 518400, "window_secs": 604800 },
+        { "type": "block", "label": "Credits", "body": ["$12.50"] }
+      ]
+    },
+    {
+      "id": "openai@backup",
+      "brand": "openai",
+      "display_name": "Codex · Backup",
+      "plan": "ChatGPT Free",
+      "stale": true,
+      "fetched_at_offset_secs": -259200,
+      "error": "HTTP 401: authentication rejected — credentials may be missing, expired, or revoked",
+      "sections": [
+        { "type": "metric", "label": "Session", "headline": "percent", "percent": 0, "value": "0%", "severity": "low", "reset_offset_secs": 2221200, "window_secs": 2592000 },
+        { "type": "text", "label": "Codex weekly", "value": "Not reported" }
+      ]
+    },
+    {
+      "id": "deepseek",
+      "brand": "deepseek",
+      "display_name": "DeepSeek",
+      "stale": false,
+      "fetched_at_offset_secs": -120,
+      "sections": [
+        { "type": "text", "label": "Balance", "value": "-$0.34" }
+      ]
+    },
+    {
+      "id": "copilot",
+      "brand": "copilot",
+      "display_name": "GitHub Copilot",
+      "plan": "Pro",
+      "stale": false,
+      "fetched_at_offset_secs": -120,
+      "incident": {
+        "title": "Elevated API latency",
+        "severity": "degraded_performance",
+        "url": "https://www.githubstatus.com"
+      },
+      "sections": [
+        { "type": "metric", "label": "Chat", "headline": "percent", "percent": 22, "value": "22%", "severity": "low", "reset_offset_secs": 864000, "window_secs": 2592000 },
+        { "type": "metric", "label": "Completions", "headline": "percent", "percent": 5, "value": "5%", "severity": "low", "reset_offset_secs": 864000, "window_secs": 2592000 }
+      ]
+    },
+    {
+      "id": "cursor",
+      "brand": "cursor",
+      "display_name": "Cursor",
+      "plan": "Pro",
+      "stale": false,
+      "fetched_at_offset_secs": -180,
+      "sections": [
+        { "type": "metric", "label": "Monthly", "headline": "percent", "percent": 42, "value": "42%", "severity": "low", "reset_offset_secs": 1296000, "window_secs": 2592000 }
+      ]
+    }
+  ]
+}
