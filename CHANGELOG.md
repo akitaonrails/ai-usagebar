@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+### Fixed
+
+- **A crowded card header no longer cuts the provider's name first.** With a
+  plan, the "stale" note, an incident and the warning mark, the name was the
+  only part of the header that could shrink, and the note wrapped onto a
+  second line: in the 300 px Classic window in Portuguese, "Claude" and
+  "Codex" could lose letters while the plan stayed intact. The header now stays
+  on one line and gives way in order: the stale note first (down to `4em` when
+  it carries an age, clipped with its full text in the tooltip; an ageless
+  stale note keeps its own width with `shrink-0`), then the plan, then the
+  name.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

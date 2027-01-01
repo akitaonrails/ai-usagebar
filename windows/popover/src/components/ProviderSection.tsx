@@ -317,8 +317,18 @@ export function ProviderSectionHeader({
         >
           {name}
         </TruncatedText>
-        {plan ? <span className="shrink-0 text-[length:var(--sz-badge)] text-label-2">{plan}</span> : null}
-        {card.stale ? <span className="text-[length:var(--sz-badge)] text-label-3">{m.stale()}{age}</span> : null}
+        {/* Short of room, the header gives way in order, each part clipped on its one line: the
+            stale note down to 4em (its full text stays in the hint), then the plan, then the name.
+            flex-shrink is weighted by width: while one part gives way the next shrinks by at most
+            its width over the ratio of their factors, so they sit 10^4 and more apart. */}
+        {plan ? <span className="min-w-0 shrink-[1e5] truncate text-[length:var(--sz-badge)] text-label-2">{plan}</span> : null}
+        {card.stale ? (
+          <TruncatedText
+            className={`${age ? "min-w-[4em] shrink-[1e9]" : "shrink-0"} text-[length:var(--sz-badge)] text-label-3`}
+          >
+            {`${m.stale()}${age}`}
+          </TruncatedText>
+        ) : null}
       </div>
       {incident ? (
         <Hint content={incident.title}>
