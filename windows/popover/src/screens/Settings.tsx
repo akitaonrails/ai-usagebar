@@ -14,7 +14,6 @@ import { Switch } from "@/components/ui/switch";
 import type { Card, Language, Layout, Payload, UpdateMode } from "@/lib/types";
 import { m } from "@/paraglide/messages.js";
 import { useI18n } from "@/lib/i18n";
-import { wheelScrollRef } from "@/lib/wheelScroll";
 import { Hint } from "@/components/Hint";
 import { TruncatedText } from "@/components/TruncatedText";
 import { sendCommand, updateModeLabel, updateStatusLabel } from "../model.js";
@@ -102,7 +101,7 @@ export function Settings({
     <div className="flex flex-col gap-[var(--section-gap)] native-settings">
       {native ? (
         <SegmentedTabs
-          stripRef={wheelScrollRef}
+          scrollArrows
           className="settings-tabs"
           tabClassName="settings-tab"
           label={m.settings()}

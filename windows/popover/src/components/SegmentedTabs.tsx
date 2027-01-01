@@ -1,4 +1,5 @@
 import { useRef, type KeyboardEvent, type Ref } from "react";
+import { ScrollStrip } from "@/components/ScrollStrip";
 import { cn } from "@/lib/utils";
 
 export interface SegmentedTab {
@@ -22,6 +23,8 @@ interface SegmentedTabsProps {
   /** Extra class on every tab. */
   tabClassName?: string;
   stripRef?: Ref<HTMLDivElement>;
+  /** Show left/right pointer arrows when the strip overflows horizontally. */
+  scrollArrows?: boolean;
 }
 
 /**
@@ -31,7 +34,7 @@ interface SegmentedTabsProps {
  * tab row in the popover follows one look per host instead of carrying its own. Arrow keys and
  * Home/End move the selection, with the selected tab as the only tab stop.
  */
-export function SegmentedTabs({ tabs, selected, onSelect, label, className, tabClassName, stripRef }: SegmentedTabsProps) {
+export function SegmentedTabs({ tabs, selected, onSelect, label, className, tabClassName, stripRef, scrollArrows = false }: SegmentedTabsProps) {
   const refs = useRef(new Map<string, HTMLButtonElement>());
   const ids = tabs.map((tab) => tab.id);
   const active = ids.includes(selected) ? selected : ids[0];
@@ -56,30 +59,40 @@ export function SegmentedTabs({ tabs, selected, onSelect, label, className, tabC
     select(ids[next]);
   }
 
+  const items = tabs.map((tab) => {
+    const isSelected = tab.id === active;
+    return (
+      <button
+        key={tab.id}
+        ref={(node) => {
+          if (node) refs.current.set(tab.id, node);
+          else refs.current.delete(tab.id);
+        }}
+        type="button"
+        id={tab.tabId}
+        className={cn("native-tab", tabClassName)}
+        role="tab"
+        aria-controls={tab.panelId}
+        aria-selected={isSelected}
+        tabIndex={isSelected ? 0 : -1}
+        onClick={() => select(tab.id)}
+      >
+        <span className="native-tab-label" data-text={tab.label}>{tab.label}</span>
+      </button>
+    );
+  });
+
+  if (scrollArrows) {
+    return (
+      <ScrollStrip className={cn("native-tabs", className)} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+        {items}
+      </ScrollStrip>
+    );
+  }
+
   return (
     <div ref={stripRef} className={cn("native-tabs", className)} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
-      {tabs.map((tab) => {
-        const isSelected = tab.id === active;
-        return (
-          <button
-            key={tab.id}
-            ref={(node) => {
-              if (node) refs.current.set(tab.id, node);
-              else refs.current.delete(tab.id);
-            }}
-            type="button"
-            id={tab.tabId}
-            className={cn("native-tab", tabClassName)}
-            role="tab"
-            aria-controls={tab.panelId}
-            aria-selected={isSelected}
-            tabIndex={isSelected ? 0 : -1}
-            onClick={() => select(tab.id)}
-          >
-            <span className="native-tab-label" data-text={tab.label}>{tab.label}</span>
-          </button>
-        );
-      })}
+      {items}
     </div>
   );
 }

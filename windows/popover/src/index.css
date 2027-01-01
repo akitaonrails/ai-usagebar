@@ -413,6 +413,72 @@ body:has(.native-panel) [data-slot="switch"][data-state="unchecked"] {
   display: none;
 }
 
+/* A strip whose tabs do not fit (ScrollStrip): the wrapper lays out one small arrow beside each
+   end, never over a tab, and an end that still hides tabs fades out next to its arrow. */
+.native-panel .native-strip {
+  --strip-arrow: 18px;
+  --strip-fade: 24px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.native-panel .native-strip > .native-tabs {
+  flex: 1 1 0;
+  min-width: 0;
+  /* A tab focused from the keyboard is scrolled clear of the fades (revealKeyboardFocus). */
+  scroll-padding-inline: var(--strip-fade);
+}
+
+.native-panel .native-strip[data-more-start] > .native-tabs {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade));
+  mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade));
+}
+
+.native-panel .native-strip[data-more-end] > .native-tabs {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 var(--strip-fade));
+  mask-image: linear-gradient(to left, transparent, #000 var(--strip-fade));
+}
+
+.native-panel .native-strip[data-more-start][data-more-end] > .native-tabs {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade), #000 calc(100% - var(--strip-fade)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--strip-fade), #000 calc(100% - var(--strip-fade)), transparent);
+}
+
+.native-panel .native-strip-arrow {
+  display: grid;
+  flex: 0 0 var(--strip-arrow);
+  place-items: center;
+  width: var(--strip-arrow);
+  height: var(--strip-arrow);
+  border: 0;
+  border-radius: var(--radius-full);
+  padding: 0;
+  background: transparent;
+  color: var(--label-2);
+  cursor: pointer;
+}
+
+.native-panel .native-strip-arrow:not([data-disabled]):hover {
+  background: var(--control-fill-hover);
+  color: var(--label-1);
+}
+
+/* An end with nothing more keeps its arrow, dimmed: the strip does not move under the pointer, and
+   a second click there lands on the arrow, not on a tab. Opacity rather than a fainter label colour,
+   as the width control's disabled buttons do: a theme such as Omarchy's gives --label-3 nearly the
+   strength of --label-2. */
+.native-panel .native-strip-arrow[data-disabled] {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.native-panel .native-strip-arrow svg {
+  width: var(--icon-row);
+  height: var(--icon-row);
+}
+
 /* Settings tabs take their label's width plus a real inset and share whatever width is left. */
 .native-panel .settings-tabs .native-tab {
   flex: 1 0 auto;

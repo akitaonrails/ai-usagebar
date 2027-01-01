@@ -73,6 +73,7 @@ visible.
 | Right-click a row | Hide row · Star for menu bar (macOS glyph) · Always show / Show on demand · Customize provider |
 | Drag a provider header | Reorder provider sections |
 | Caret inside the card | Show or hide On Demand rows |
+| Arrow beside a Native tab row | Shown while the row does not fit: click to scroll the row that way (the mouse wheel scrolls it too). Dimmed at an end with nothing more |
 | Global shortcut | Toggle the popover from anywhere (set in Settings → Global Shortcut) |
 | Escape / Back | Back one screen |
 | Escape (dashboard) | Close the popover |
