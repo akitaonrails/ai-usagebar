@@ -225,6 +225,12 @@ fn parse_numeric_string(s: &str) -> Option<f64> {
     s.parse::<f64>().ok().filter(|f| f.is_finite())
 }
 
+/// Read an optional `fetched_at_path` timestamp (RFC 3339 or Unix epoch
+/// seconds/milliseconds) using the same strict parser as metric `resets_at`.
+pub(crate) fn read_fetched_at(body: &Value, id: &str, pointer: &str) -> Result<DateTime<Utc>> {
+    read_timestamp(body, id, pointer)
+}
+
 fn read_timestamp(body: &Value, id: &str, pointer: &str) -> Result<DateTime<Utc>> {
     let parsed = match lookup(body, id, pointer)? {
         Value::String(s) => match DateTime::parse_from_rfc3339(s.trim()) {
@@ -731,5 +737,29 @@ mod tests {
         let bytes = serde_json::to_vec(&snap).unwrap();
         let back: CustomSnapshot = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(back, snap);
+    }
+
+    #[test]
+    fn read_fetched_at_parses_rfc3339_epoch_secs_and_epoch_millis() {
+        let expected = DateTime::parse_from_rfc3339("2026-12-30T16:25:21Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let body = json!({
+            "rfc3339": "2026-12-30T16:25:21+00:00",
+            "secs": expected.timestamp(),
+            "millis": expected.timestamp_millis(),
+            "bad": "not-a-date",
+        });
+        assert_eq!(
+            read_fetched_at(&body, "mytool", "/rfc3339").unwrap(),
+            expected
+        );
+        assert_eq!(read_fetched_at(&body, "mytool", "/secs").unwrap(), expected);
+        assert_eq!(
+            read_fetched_at(&body, "mytool", "/millis").unwrap(),
+            expected
+        );
+        let err = read_fetched_at(&body, "mytool", "/bad").unwrap_err();
+        assert!(err.to_string().contains("/bad"), "{err}");
     }
 }

@@ -22,11 +22,12 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use reqwest::header::{HeaderName, HeaderValue};
 use sha2::{Digest, Sha256};
 
 use crate::cache::{Cache, acquire_lock_async};
-use crate::config::{CustomProviderConfig, CustomRowScales};
+use crate::config::{CustomProviderConfig, CustomProviderFreshness, CustomRowScales};
 use crate::display::sanitize_untrusted_line;
 use crate::error::{AppError, Result};
 
@@ -48,15 +49,18 @@ pub async fn fetch_snapshot(
     cache_ttl: Duration,
 ) -> Result<FetchOutcome> {
     let scales = CustomRowScales::default();
-    fetch_snapshot_scaled(client, spec, &scales, api_key, cache, cache_ttl).await
+    let freshness = CustomProviderFreshness::default();
+    fetch_snapshot_scaled(client, spec, &scales, &freshness, api_key, cache, cache_ttl).await
 }
 
 /// Fetches and projects `spec`, converting its rows by `scales` (the
-/// provider's entry in [`crate::config::CustomScales`]).
+/// provider's entry in [`crate::config::CustomScales`]) and applying optional
+/// reported-timestamp freshness rules from [`crate::config::CustomFreshness`].
 pub(crate) async fn fetch_snapshot_scaled(
     client: &reqwest::Client,
     spec: &CustomProviderConfig,
     scales: &CustomRowScales,
+    freshness: &CustomProviderFreshness,
     api_key: &str,
     cache: &Cache,
     cache_ttl: Duration,
@@ -64,32 +68,92 @@ pub(crate) async fn fetch_snapshot_scaled(
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let key = projection_key(spec, scales)?;
+    let key = projection_key(spec, scales, freshness)?;
     let parse = |bytes: &[u8]| parse_cache(bytes, &key);
+    let now = Utc::now();
     if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, parse)? {
-        return Ok(outcome);
+        return Ok(unpack_outcome(outcome, freshness, now, true));
     }
     // Refetch an unreadable projection or one made with different settings
     // once any active 429 cooldown ends.
 
-    match fetch_live(client, spec, scales, api_key).await {
-        Ok(snap) => {
-            let bytes = serialize_cache(&snap, &key)?;
+    match fetch_live(client, spec, scales, freshness, api_key).await {
+        Ok((snap, fetched_at)) => {
+            let bytes = serialize_cache(&snap, fetched_at, &key)?;
             cache.write_payload(&bytes)?;
-            Ok(crate::outcome::Outcome::fresh(snap))
+            let outcome = crate::outcome::Outcome::fresh(snap);
+            Ok(apply_reported_freshness(
+                outcome,
+                fetched_at,
+                freshness,
+                Utc::now(),
+                false,
+            ))
         }
-        Err(e) if e.is_transient() => crate::outcome::fallback(cache, None, e, parse),
+        Err(e) if e.is_transient() => {
+            let outcome = crate::outcome::fallback(cache, None, e, parse)?;
+            Ok(unpack_outcome(outcome, freshness, Utc::now(), true))
+        }
         Err(AppError::Http { status, body }) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(status, &body));
-            crate::outcome::fallback(cache, last_error, AppError::Http { status, body }, parse)
+            let outcome = crate::outcome::fallback(
+                cache,
+                last_error,
+                AppError::Http { status, body },
+                parse,
+            )?;
+            Ok(unpack_outcome(outcome, freshness, Utc::now(), true))
         }
         Err(e) => {
             cache.mark_stale();
             let last_error = Some(cache.write_last_error(0, &e.to_string()));
-            crate::outcome::fallback(cache, last_error, e, parse)
+            let outcome = crate::outcome::fallback(cache, last_error, e, parse)?;
+            Ok(unpack_outcome(outcome, freshness, Utc::now(), true))
         }
     }
+}
+
+fn unpack_outcome(
+    outcome: crate::outcome::Outcome<(CustomSnapshot, Option<DateTime<Utc>>)>,
+    freshness: &CustomProviderFreshness,
+    now: DateTime<Utc>,
+    from_cache: bool,
+) -> FetchOutcome {
+    let (snapshot, fetched_at) = outcome.snapshot;
+    let out = crate::outcome::Outcome {
+        snapshot,
+        stale: outcome.stale,
+        last_error: outcome.last_error,
+        cache_age: outcome.cache_age,
+    };
+    apply_reported_freshness(out, fetched_at, freshness, now, from_cache)
+}
+
+fn apply_reported_freshness(
+    mut outcome: FetchOutcome,
+    reported_fetched_at: Option<DateTime<Utc>>,
+    freshness: &CustomProviderFreshness,
+    now: DateTime<Utc>,
+    from_cache: bool,
+) -> FetchOutcome {
+    if let Some(ts) = reported_fetched_at {
+        let elapsed = now.signed_duration_since(ts);
+        if let Some(limit) = freshness.stale_after_secs
+            && elapsed.num_seconds() > limit as i64
+        {
+            outcome.stale = true;
+        }
+        let age = elapsed.to_std().unwrap_or(Duration::ZERO);
+        // Cached/fallback readings must never look off_the_wire(), even if a
+        // clock skew puts the reported timestamp slightly ahead of `now`.
+        outcome.cache_age = Some(if from_cache {
+            age.max(Duration::from_nanos(1))
+        } else {
+            age
+        });
+    }
+    outcome
 }
 
 /// The snapshot nested under the digest of the settings that produced it. The
@@ -98,10 +162,12 @@ pub(crate) async fn fetch_snapshot_scaled(
 struct Projection<S> {
     projection_key: [u8; 32],
     snapshot: S,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fetched_at: Option<DateTime<Utc>>,
 }
 
-/// Everything in `spec` and `scales` that decides the projected figures, and
-/// nothing that names the credential.
+/// Everything in `spec`, `scales`, and `freshness` that decides the projected
+/// figures or their freshness, and nothing that names the credential.
 #[derive(serde::Serialize)]
 struct ProjectionSettings<'a> {
     url: &'a str,
@@ -111,9 +177,15 @@ struct ProjectionSettings<'a> {
     metrics: &'a [crate::config::CustomMetricSpec],
     texts: &'a [crate::config::CustomTextSpec],
     scales: &'a CustomRowScales,
+    #[serde(skip_serializing_if = "CustomProviderFreshness::is_empty")]
+    freshness: &'a CustomProviderFreshness,
 }
 
-fn projection_key(spec: &CustomProviderConfig, scales: &CustomRowScales) -> Result<[u8; 32]> {
+fn projection_key(
+    spec: &CustomProviderConfig,
+    scales: &CustomRowScales,
+    freshness: &CustomProviderFreshness,
+) -> Result<[u8; 32]> {
     let settings = ProjectionSettings {
         url: &spec.url,
         headers: &spec.headers,
@@ -122,6 +194,7 @@ fn projection_key(spec: &CustomProviderConfig, scales: &CustomRowScales) -> Resu
         metrics: &spec.metrics,
         texts: &spec.texts,
         scales,
+        freshness,
     };
     // Fields serialize in declaration order and the maps are sorted, so the
     // digest is stable. Hashing keeps the URL (which may carry a query token)
@@ -129,29 +202,35 @@ fn projection_key(spec: &CustomProviderConfig, scales: &CustomRowScales) -> Resu
     Ok(Sha256::digest(serde_json::to_vec(&settings)?).into())
 }
 
-fn serialize_cache(snapshot: &CustomSnapshot, key: &[u8; 32]) -> Result<Vec<u8>> {
+fn serialize_cache(
+    snapshot: &CustomSnapshot,
+    fetched_at: Option<DateTime<Utc>>,
+    key: &[u8; 32],
+) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&Projection {
         projection_key: *key,
         snapshot,
+        fetched_at,
     })?)
 }
 
-fn parse_cache(bytes: &[u8], key: &[u8; 32]) -> Result<CustomSnapshot> {
+fn parse_cache(bytes: &[u8], key: &[u8; 32]) -> Result<(CustomSnapshot, Option<DateTime<Utc>>)> {
     let cached: Projection<CustomSnapshot> = serde_json::from_slice(bytes)?;
     if cached.projection_key != *key {
         return Err(AppError::Schema(
             "cached custom projection was made with different settings".to_string(),
         ));
     }
-    Ok(cached.snapshot)
+    Ok((cached.snapshot, cached.fetched_at))
 }
 
 async fn fetch_live(
     client: &reqwest::Client,
     spec: &CustomProviderConfig,
     scales: &CustomRowScales,
+    freshness: &CustomProviderFreshness,
     api_key: &str,
-) -> Result<CustomSnapshot> {
+) -> Result<(CustomSnapshot, Option<DateTime<Utc>>)> {
     let id = spec.id.as_str();
     let mut request = client
         .get(spec.url.as_str())
@@ -194,7 +273,12 @@ async fn fetch_live(
     // serde_json's message carries a line/column, never the text it failed on.
     let body: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|e| AppError::Schema(format!("custom {id}: response is not JSON: {e}")))?;
-    super::mapping::project_scaled(&body, spec, scales)
+    let snapshot = super::mapping::project_scaled(&body, spec, scales)?;
+    let fetched_at = match freshness.fetched_at_path.as_deref() {
+        Some(pointer) => Some(super::mapping::read_fetched_at(&body, id, pointer)?),
+        None => None,
+    };
+    Ok((snapshot, fetched_at))
 }
 
 fn auth_value(scheme: &str, api_key: &str) -> String {
@@ -280,9 +364,14 @@ mod tests {
 
     /// Cache `warm_snapshot` as if `spec` (unscaled) had produced it.
     fn warm(cache: &Cache, spec: &CustomProviderConfig) {
-        let key = projection_key(spec, &CustomRowScales::default()).unwrap();
+        let key = projection_key(
+            spec,
+            &CustomRowScales::default(),
+            &CustomProviderFreshness::default(),
+        )
+        .unwrap();
         cache
-            .write_payload(&serialize_cache(&warm_snapshot(), &key).unwrap())
+            .write_payload(&serialize_cache(&warm_snapshot(), None, &key).unwrap())
             .unwrap();
     }
 
@@ -390,7 +479,17 @@ mod tests {
         cache: &Cache,
         ttl: Duration,
     ) -> Result<FetchOutcome> {
-        fetch_snapshot_scaled(&reqwest::Client::new(), spec, scales, KEY, cache, ttl).await
+        let freshness = CustomProviderFreshness::default();
+        fetch_snapshot_scaled(
+            &reqwest::Client::new(),
+            spec,
+            scales,
+            &freshness,
+            KEY,
+            cache,
+            ttl,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -553,19 +652,29 @@ mod tests {
 
     #[test]
     fn an_older_build_cannot_reuse_a_keyed_projection() {
-        let key = projection_key(&spec_at("https://x.test/u".into()), &scales(0.01)).unwrap();
-        let wrapped = serialize_cache(&warm_snapshot(), &key).unwrap();
+        let key = projection_key(
+            &spec_at("https://x.test/u".into()),
+            &scales(0.01),
+            &CustomProviderFreshness::default(),
+        )
+        .unwrap();
+        let wrapped = serialize_cache(&warm_snapshot(), None, &key).unwrap();
         // Builds before `scale` deserialized CustomSnapshot directly. Losing
         // the setting on downgrade should refetch, not display scaled units.
         assert!(serde_json::from_slice::<CustomSnapshot>(&wrapped).is_err());
-        assert_eq!(parse_cache(&wrapped, &key).unwrap(), warm_snapshot());
+        assert_eq!(
+            parse_cache(&wrapped, &key).unwrap(),
+            (warm_snapshot(), None)
+        );
     }
 
     #[test]
     fn the_projection_key_follows_every_setting_but_the_credential() {
         let base = spec_at("https://x.test/u".into());
         let none = CustomRowScales::default();
-        let key = |spec: &CustomProviderConfig| projection_key(spec, &none).unwrap();
+        let key = |spec: &CustomProviderConfig| {
+            projection_key(spec, &none, &CustomProviderFreshness::default()).unwrap()
+        };
         let edits: [fn(&mut CustomProviderConfig); 9] = [
             |s| s.url = "https://x.test/other".into(),
             |s| {
@@ -596,7 +705,26 @@ mod tests {
             edit(&mut changed);
             assert_ne!(key(&changed), key(&base), "edit {i}");
         }
-        assert_ne!(projection_key(&base, &scales(0.01)).unwrap(), key(&base));
+        assert_ne!(
+            projection_key(&base, &scales(0.01), &CustomProviderFreshness::default()).unwrap(),
+            key(&base)
+        );
+        let with_fetched_at = CustomProviderFreshness {
+            fetched_at_path: Some("/updated_at".into()),
+            stale_after_secs: None,
+        };
+        let with_stale_limit = CustomProviderFreshness {
+            fetched_at_path: Some("/updated_at".into()),
+            stale_after_secs: Some(900),
+        };
+        assert_ne!(
+            projection_key(&base, &none, &with_fetched_at).unwrap(),
+            key(&base)
+        );
+        assert_ne!(
+            projection_key(&base, &none, &with_stale_limit).unwrap(),
+            projection_key(&base, &none, &with_fetched_at).unwrap()
+        );
 
         let mut rotated = base.clone();
         rotated.api_key = Some("sk-rotated".into());
@@ -837,5 +965,152 @@ mod tests {
             shown.contains("Connection refused") || shown.contains("refused"),
             "the OS cause must survive without the URL: {shown:?}"
         );
+    }
+
+    #[test]
+    fn reported_freshness_updates_stale_and_prevents_off_the_wire_on_cache_reads() {
+        let now = Utc::now();
+        let rule = CustomProviderFreshness {
+            fetched_at_path: Some("/updated_at".into()),
+            stale_after_secs: Some(900),
+        };
+        let old = now - chrono::Duration::seconds(1200);
+        let stale_out = apply_reported_freshness(
+            crate::outcome::Outcome::fresh(warm_snapshot()),
+            Some(old),
+            &rule,
+            now,
+            false,
+        );
+        assert!(stale_out.stale);
+        assert!(stale_out.cache_age.unwrap().as_secs() >= 1199);
+
+        let fresh = now - chrono::Duration::seconds(60);
+        let fresh_out = apply_reported_freshness(
+            crate::outcome::Outcome::fresh(warm_snapshot()),
+            Some(fresh),
+            &rule,
+            now,
+            false,
+        );
+        assert!(!fresh_out.stale);
+        assert!(fresh_out.cache_age.unwrap().as_secs() >= 59);
+
+        // Clock skew slightly ahead of `now` must still not look off_the_wire() when cached.
+        let future = now + chrono::Duration::seconds(30);
+        let cached_out = apply_reported_freshness(
+            crate::outcome::Outcome::fresh(warm_snapshot()),
+            Some(future),
+            &rule,
+            now,
+            true,
+        );
+        assert!(!cached_out.off_the_wire());
+        assert_eq!(cached_out.cache_age, Some(Duration::from_nanos(1)));
+    }
+
+    #[tokio::test]
+    async fn freshness_rule_marks_old_reading_stale_and_invalidates_fresh_and_stale_cache() {
+        let old_ts = (Utc::now() - chrono::Duration::seconds(1800)).to_rfc3339();
+        let mut server = mockito::Server::new_async().await;
+        let ok = server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(format!(
+                r#"{{"plan":"Pro","updated_at":"{old_ts}","requests":{{"used":25,"limit":100}}}}"#
+            ))
+            .expect(1)
+            .create_async()
+            .await;
+        let (_td, cache) = cache_fixture();
+        let spec = spec_for(&server);
+        let none = CustomRowScales::default();
+        let rule = CustomProviderFreshness {
+            fetched_at_path: Some("/updated_at".into()),
+            stale_after_secs: Some(900),
+        };
+        let ttl = Duration::from_secs(3600);
+
+        // Live HTTP 200 with an old reported timestamp is marked stale with reported age.
+        let live = fetch_snapshot_scaled(
+            &reqwest::Client::new(),
+            &spec,
+            &none,
+            &rule,
+            KEY,
+            &cache,
+            ttl,
+        )
+        .await
+        .unwrap();
+        assert!(live.stale);
+        assert!(live.cache_age.unwrap().as_secs() >= 1790);
+
+        // Warm cache reuse keeps the reported stale flag and age without refetching.
+        let warm = fetch_snapshot_scaled(
+            &reqwest::Client::new(),
+            &spec,
+            &none,
+            &rule,
+            KEY,
+            &cache,
+            ttl,
+        )
+        .await
+        .unwrap();
+        assert!(warm.stale);
+        assert!(!warm.off_the_wire());
+        assert!(warm.cache_age.unwrap().as_secs() >= 1790);
+        ok.assert_async().await;
+
+        // Changing `stale_after_secs` invalidates fresh cache reuse AND stale fallback.
+        ok.remove_async().await;
+        server
+            .mock("GET", "/v1/usage")
+            .with_status(500)
+            .with_body("boom")
+            .expect(1)
+            .create_async()
+            .await;
+        let stricter = CustomProviderFreshness {
+            fetched_at_path: Some("/updated_at".into()),
+            stale_after_secs: Some(300),
+        };
+        let err = fetch_snapshot_scaled(
+            &reqwest::Client::new(),
+            &spec,
+            &none,
+            &stricter,
+            KEY,
+            &cache,
+            ttl,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, AppError::Http { status: 500, .. }), "{err:?}");
+
+        // Under an active 429 backoff, a changed freshness rule waits out the cooldown.
+        cache.write_last_error(429, "rate limited");
+        let deadline = std::fs::read(cache.retry_after_path()).unwrap();
+        let looser = CustomProviderFreshness {
+            fetched_at_path: Some("/updated_at".into()),
+            stale_after_secs: Some(1200),
+        };
+        let backoff_err = fetch_snapshot_scaled(
+            &reqwest::Client::new(),
+            &spec,
+            &none,
+            &looser,
+            KEY,
+            &cache,
+            ttl,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(backoff_err, AppError::Http { status: 429, .. }),
+            "{backoff_err:?}"
+        );
+        assert_eq!(std::fs::read(cache.retry_after_path()).unwrap(), deadline);
     }
 }

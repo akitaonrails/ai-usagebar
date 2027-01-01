@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Added
+
+- **Custom providers: `fetched_at_path` and `stale_after_secs`.**
+  `[[custom]]` entries can now point to a reading timestamp in the JSON
+  payload (RFC 3339 string or Unix epoch seconds/milliseconds) via
+  `fetched_at_path`, and mark readings older than `stale_after_secs` (>= 10,
+  requires `fetched_at_path`) as stale — even when the endpoint returns HTTP
+  200. Both settings are loaded alongside the public config without changing
+  existing Rust struct shapes, participate in the custom cache projection key,
+  and flow through `usage --json`, the TUI, and the tray headers.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed
