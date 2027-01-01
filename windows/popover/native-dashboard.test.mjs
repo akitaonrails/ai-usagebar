@@ -909,6 +909,56 @@ try {
   assert.match(incidentNative, /class="native-tab" data-active="true" data-incident="partial_outage"/);
   // The tab strip shows the incident as a colour; its accessible name has to say it too.
   assert.match(incidentNative, /aria-label="Claude[^"]*, Active incident: Claude API outage"[^>]*class="native-tab"/);
+
+  // Short of room, a crowded card header keeps the provider name intact by giving way in order:
+  // stale note (down to 4em, full text in tooltip), then plan, then name. An ageless stale note
+  // keeps its own width and does not shrink.
+  const staleCard = {
+    id: 'openai',
+    title: 'Codex',
+    icon: 'openai',
+    plan: 'ChatGPT Pro',
+    stale: true,
+    fetchedAt: nowMs - 3 * 3600_000,
+    errorTitle: '',
+    errorDetail: '',
+    warning: null,
+    incident: null,
+    rows: [],
+  };
+  const fullHeader = renderToStaticMarkup(React.createElement(TooltipProvider, {},
+    React.createElement(LanguageProvider, { language: 'pt-BR' },
+      React.createElement(ProviderSection, {
+        account: null, card: staleCard, layout: emptyLayout(), nowMs,
+      }))));
+  const spanTagOf = (markup, text) => {
+    const found = markup.match(new RegExp(`(<span[^>]*>)${escaped(text)}</span>`));
+    assert.ok(found, `expected a span reading "${text}"`);
+    return found[1];
+  };
+  const classesOf = (tag) => tag.match(/class="([^"]*)"/)[1].split(' ');
+  const shrinkOf = (tag) => {
+    const shrink = classesOf(tag).find((name) => /^shrink(-|$)/.test(name));
+    if (!shrink) return 1;
+    return Number(shrink.replace(/^shrink-\[?/, '').replace(/\]$/, ''));
+  };
+  const nameTag = spanTagOf(fullHeader, 'Codex');
+  const planTag = spanTagOf(fullHeader, 'ChatGPT Pro');
+  const staleTag = spanTagOf(fullHeader, 'desatualizado · há 3 h');
+  for (const tag of [nameTag, planTag, staleTag]) assert.ok(classesOf(tag).includes('truncate'), tag);
+  assert.ok(classesOf(planTag).includes('min-w-0'), planTag);
+  assert.ok(classesOf(staleTag).includes('min-w-[4em]'), staleTag);
+  assert.ok(shrinkOf(staleTag) >= 10_000 * shrinkOf(planTag), `${staleTag} gives way before ${planTag}`);
+  assert.ok(shrinkOf(planTag) >= 10_000 * shrinkOf(nameTag), `${planTag} gives way before ${nameTag}`);
+  assert.match(staleTag, /data-slot="tooltip-trigger"/);
+  const agelessHeader = renderToStaticMarkup(React.createElement(TooltipProvider, {},
+    React.createElement(LanguageProvider, { language: 'pt-BR' },
+      React.createElement(ProviderSection, {
+        account: null, card: { ...staleCard, fetchedAt: 0 }, layout: emptyLayout(), nowMs,
+      }))));
+  const agelessTag = spanTagOf(agelessHeader, 'desatualizado');
+  assert.ok(!classesOf(agelessTag).includes('min-w-[4em]'), agelessTag);
+  assert.equal(shrinkOf(agelessTag), 0, agelessTag);
   console.log('native dashboard: ok');
 } finally {
   await server.close();
