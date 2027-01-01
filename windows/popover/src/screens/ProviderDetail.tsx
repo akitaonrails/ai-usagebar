@@ -3,18 +3,16 @@ import {
   DndContext,
   DragOverlay,
   type DragEndEvent,
-  type DragOverEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { DragHandle } from "@/components/DragHandle";
 import { AccountTabs } from "@/components/AccountTabs";
 import { IconButton } from "@/components/IconButton";
 import { TruncatedText } from "@/components/TruncatedText";
 import {
   handleRowDragEnd,
-  handleRowDragOver,
   LIST_ALWAYS,
   LIST_DEMAND,
   SortableColumn,
@@ -52,35 +50,21 @@ export function ProviderDetail({ card, cards, providerName, layout, starError, o
   const { metricLabel } = useI18n();
   const sensors = useTraySensors();
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [draft, setDraft] = useState<RowLists | null>(null);
-  const listsRef = useRef<RowLists>({ always: [], demand: [] });
   if (!card) return null;
   const multi = cards && cards.length > 1;
   const name = providerName || card.title;
   const prefs = prefsForCard(card, layout);
   const byKey = new Map<string, Row>((card.rows || []).map((row: Row) => [rowKey(row), row]));
-  const lists: RowLists = draft || { always: prefs.always, demand: prefs.demand };
-  listsRef.current = lists;
+  const lists: RowLists = { always: prefs.always, demand: prefs.demand };
 
   function onDragStart(event: DragStartEvent) {
-    const initial = { always: prefs.always.slice(), demand: prefs.demand.slice() };
-    listsRef.current = initial;
     setActiveId(String(event.active.id));
-    setDraft(initial);
-  }
-
-  function onDragOver(event: DragOverEvent) {
-    const next = handleRowDragOver(event, listsRef.current);
-    if (!next) return;
-    listsRef.current = next;
-    setDraft(next);
   }
 
   function onDragEnd(event: DragEndEvent) {
-    const next = handleRowDragEnd(event, listsRef.current);
+    const next = handleRowDragEnd(event, lists);
     setActiveId(null);
-    setDraft(null);
-    onReorderRows(next);
+    if (next !== lists) onReorderRows(next);
   }
 
   const overlayRow = activeId ? byKey.get(activeId) : undefined;
@@ -91,12 +75,8 @@ export function ProviderDetail({ card, cards, providerName, layout, starError, o
       collisionDetection={closestCorners}
       modifiers={[restrictToVerticalAxis]}
       onDragStart={onDragStart}
-      onDragOver={onDragOver}
       onDragEnd={onDragEnd}
-      onDragCancel={() => {
-        setActiveId(null);
-        setDraft(null);
-      }}
+      onDragCancel={() => setActiveId(null)}
     >
       <div className="flex flex-col gap-[var(--section-gap)]">
         {multi && cards ? (

@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Tray popover: stop mutating row lists during `onDragOver` in ProviderDetail.**
+  Moving rows between **Always Visible** and **On Demand** inside `onDragOver`
+  mutated the draft lists mid-drag before release, which could trigger feedback
+  loops in `@dnd-kit`. Row moves now commit once on `onDragEnd` via
+  `handleRowDragEnd`.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

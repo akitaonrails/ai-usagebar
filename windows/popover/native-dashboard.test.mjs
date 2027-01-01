@@ -909,6 +909,14 @@ try {
   assert.match(incidentNative, /class="native-tab" data-active="true" data-incident="partial_outage"/);
   // The tab strip shows the incident as a colour; its accessible name has to say it too.
   assert.match(incidentNative, /aria-label="Claude[^"]*, Active incident: Claude API outage"[^>]*class="native-tab"/);
+
+  // ProviderDetail moves rows only on drop (handleRowDragEnd), never mutating lists in onDragOver.
+  const { handleRowDragEnd, LIST_DEMAND } = await server.ssrLoadModule('/src/components/dnd.tsx');
+  const startLists = { always: ['a', 'b'], demand: ['c'] };
+  const movedCross = handleRowDragEnd({ active: { id: 'a' }, over: { id: LIST_DEMAND } }, startLists);
+  assert.deepEqual(movedCross, { always: ['b'], demand: ['c', 'a'] });
+  const providerDetailSrc = await readFile(new URL('./src/screens/ProviderDetail.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(providerDetailSrc, /onDragOver|handleRowDragOver/);
   console.log('native dashboard: ok');
 } finally {
   await server.close();
