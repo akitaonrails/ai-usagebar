@@ -23,6 +23,7 @@ import {
   displayPlan,
   leftLabel,
   emptyLayout,
+  resetCustomizationLayout,
   memoryStorage,
   loadLayout,
   saveLayout,
@@ -3241,4 +3242,38 @@ console.log('ok');
   assert.deepEqual(parseHostPayload({ popover_width_defaults: [0, 99999] }).popoverWidthDefaults, { classic: 300, native: 390 });
   assert.equal(parseHostPayload({}).popoverWidthError, '');
   assert.equal(parseHostPayload({ popover_width_error: 'Could not save' }).popoverWidthError, 'Could not save');
+}
+
+// --- Reset all customization preserves display preferences -------------------
+{
+  const customized = {
+    ...emptyLayout(),
+    accountTab: { codex: 'codex@work' },
+    alwaysShowPace: true,
+    cardOrder: ['openai', 'anthropic'],
+    collapsed: { anthropic: true },
+    language: 'pt-BR',
+    popoverStyle: 'native',
+    resetTimes: 'exact',
+    rows: { anthropic: { always: ['metric:a'], demand: [], off: {} } },
+    showAs: 'used',
+    stars: { anthropic: ['metric:a'] },
+    theme: 'dark',
+    timeFormat: '24',
+    usageGoal: true,
+  };
+  const reset = resetCustomizationLayout(customized);
+  assert.equal(reset.popoverStyle, 'native');
+  assert.equal(reset.usageGoal, true);
+  assert.equal(reset.language, 'pt-BR');
+  assert.equal(reset.alwaysShowPace, true);
+  assert.equal(reset.resetTimes, 'exact');
+  assert.equal(reset.showAs, 'used');
+  assert.equal(reset.theme, 'dark');
+  assert.equal(reset.timeFormat, '24');
+  assert.deepEqual(reset.cardOrder, []);
+  assert.deepEqual(reset.rows, {});
+  assert.deepEqual(reset.collapsed, {});
+  assert.deepEqual(reset.stars, {});
+  assert.deepEqual(reset.accountTab, {});
 }

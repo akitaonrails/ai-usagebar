@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Tray popover: preserve `popoverStyle` and `usageGoal` on Reset all customization.**
+  Previously, confirming **Reset all customization** kept language, theme, pace,
+  reset times, usage reading, and time format, but silently reverted the popover
+  style back to Classic and turned off the usage goal indicator. Both settings
+  are now preserved alongside the other global display preferences.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed
