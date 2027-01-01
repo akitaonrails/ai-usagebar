@@ -5,6 +5,59 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
 process.env.TZ = 'UTC';
+
+// Stands in for an element `wheelScrollRef` listens on or scrolls, since Node has no DOM: it keeps
+// its wheel listeners, its horizontal scroll and the elements inside it, and `wheel` hands the
+// listeners one mouse-wheel notch, or a sideways scroll, over `target`.
+class FakeWheelElement {
+  constructor(scrollWidth, clientWidth) {
+    this.scrollWidth = scrollWidth;
+    this.clientWidth = clientWidth;
+    this.scrollLeft = 0;
+    this.listeners = [];
+    this.inside = [];
+  }
+
+  addEventListener(type, listener) {
+    if (type === 'wheel') this.listeners.push(listener);
+  }
+
+  removeEventListener(type, listener) {
+    this.listeners = this.listeners.filter((known) => known !== listener);
+  }
+
+  contains(node) {
+    return node === this || this.inside.includes(node);
+  }
+
+  wheel(deltaY, deltaX = 0, target = this) {
+    // A mouse wheel reports whole notches as multiples of 120 in `wheelDeltaY`.
+    const event = {
+      deltaX, deltaY, deltaMode: 0, wheelDeltaY: -deltaY, target, defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+    };
+    for (const listener of this.listeners) listener(event);
+    return event;
+  }
+}
+
+// Stands in for a tab of a strip that gets focus: whether the browser draws its keyboard focus
+// ring (`:focus-visible`), and the scrolls into view asked of it.
+class FakeFocusedTab {
+  constructor(focusVisible) {
+    this.focusVisible = focusVisible;
+    this.scrolls = [];
+  }
+
+  matches(selector) {
+    return selector === ':focus-visible' && this.focusVisible;
+  }
+
+  scrollIntoView(options) {
+    this.scrolls.push(options);
+  }
+}
+
 const server = await createServer({ server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' });
 
 try {
@@ -278,6 +331,76 @@ try {
   assert.match(withUpdate, />Update available</);
   assert.ok(withUpdate.indexOf('>Update available<') < withUpdate.indexOf('native-provider-tabs'));
   assert.doesNotMatch(nativeDashboard, /Atualização disponível/);
+
+  // The provider strip sits in the wrapper that lays out its scroll arrows. The arrows follow the
+  // measured overflow, so a server render (nothing measured) has none.
+  assert.match(withUpdate, /<div class="native-strip"><div class="native-tabs native-provider-tabs"/);
+  assert.doesNotMatch(withUpdate, /native-strip-arrow/);
+  const { stripOverflow } = await server.ssrLoadModule('/src/lib/wheelScroll.ts');
+  // A strip that fits its room has no arrows. One that does not has both, beside it, which
+  // leaves the strip 300 of the 340 px: the arrow of an end with nothing more is dimmed.
+  assert.deepEqual(stripOverflow(0, 340, 340, 340), { overflows: false, start: false, end: false });
+  assert.deepEqual(stripOverflow(0, 300, 520, 340), { overflows: true, start: false, end: true });
+  assert.deepEqual(stripOverflow(110, 300, 520, 340), { overflows: true, start: true, end: true });
+  assert.deepEqual(stripOverflow(220, 300, 520, 340), { overflows: true, start: true, end: false });
+  // Content that fits the room once the arrows are gone has none, though it is wider than the
+  // strip beside them: the arrows do not keep themselves on screen.
+  assert.deepEqual(stripOverflow(0, 300, 330, 340), { overflows: false, start: false, end: false });
+  // A strip scrolled to an end can stop a fraction of a pixel short of it.
+  assert.deepEqual(stripOverflow(0.5, 300, 520, 340), { overflows: true, start: false, end: true });
+  assert.deepEqual(stripOverflow(219.4, 300, 520, 340), { overflows: true, start: true, end: false });
+  // Arrows kept while the pointer is on the strip stay when its content comes to fit (fewer
+  // providers, a wider window), so a click where one is does not land on a tab: dimmed where
+  // nothing more is hidden, still scrolling where something is.
+  assert.deepEqual(stripOverflow(0, 300, 300, 340, true), { overflows: true, start: false, end: false });
+  assert.deepEqual(stripOverflow(0, 300, 330, 340, true), { overflows: true, start: false, end: true });
+  assert.deepEqual(stripOverflow(0, 300, 300, 340, false), { overflows: false, start: false, end: false });
+
+  // The wheel is heard on the strip's wrapper, which also holds the arrows: a notch over an arrow
+  // scrolls the strip and not the panel, as it did over the tab that was there before the arrows.
+  // The strip keeps no listener of its own, so a notch over a tab, which reaches the wrapper too,
+  // scrolls it once. A strip that fits lets the wheel through to the panel.
+  const { wheelScrollRef } = await server.ssrLoadModule('/src/lib/wheelScroll.ts');
+  const stripWrapper = new FakeWheelElement(0, 0);
+  const overflowingStrip = new FakeWheelElement(520, 300);
+  const detachWheel = wheelScrollRef(overflowingStrip, stripWrapper);
+  assert.equal(stripWrapper.wheel(120).defaultPrevented, true);
+  assert.equal(overflowingStrip.scrollLeft, 120);
+  assert.equal(overflowingStrip.listeners.length, 0);
+  detachWheel();
+  assert.equal(stripWrapper.wheel(120).defaultPrevented, false);
+  assert.equal(overflowingStrip.scrollLeft, 120);
+  const fittingStrip = new FakeWheelElement(300, 300);
+  wheelScrollRef(fittingStrip, stripWrapper);
+  assert.equal(stripWrapper.wheel(120).defaultPrevented, false);
+  assert.equal(fittingStrip.scrollLeft, 0);
+
+  // A sideways scroll (a trackpad swipe, a tilting wheel) over a tab is the browser's, which
+  // scrolls the strip under the pointer. Over an arrow, outside the strip, the browser would
+  // scroll nothing, so the wrapper moves the strip by it, either way.
+  const sidewaysWrapper = new FakeWheelElement(0, 0);
+  const sidewaysStrip = new FakeWheelElement(520, 300);
+  const tabInStrip = new FakeWheelElement(0, 0);
+  const arrowBesideStrip = new FakeWheelElement(0, 0);
+  sidewaysStrip.inside.push(tabInStrip);
+  wheelScrollRef(sidewaysStrip, sidewaysWrapper);
+  assert.equal(sidewaysWrapper.wheel(0, 120, arrowBesideStrip).defaultPrevented, true);
+  assert.equal(sidewaysStrip.scrollLeft, 120);
+  assert.equal(sidewaysWrapper.wheel(0, -40, arrowBesideStrip).defaultPrevented, true);
+  assert.equal(sidewaysStrip.scrollLeft, 80);
+  assert.equal(sidewaysWrapper.wheel(0, 120, tabInStrip).defaultPrevented, false);
+  assert.equal(sidewaysStrip.scrollLeft, 80);
+
+  // A tab focused from the keyboard is brought wholly into view, to the nearest edge (the strip's
+  // scroll padding keeps it clear of the fade). One focused by a click stays where it is, so the
+  // strip does not move under the pointer.
+  const { revealKeyboardFocus } = await server.ssrLoadModule('/src/lib/wheelScroll.ts');
+  const keyboardTab = new FakeFocusedTab(true);
+  const clickedTab = new FakeFocusedTab(false);
+  revealKeyboardFocus({ target: keyboardTab });
+  revealKeyboardFocus({ target: clickedTab });
+  assert.deepEqual(keyboardTab.scrolls, [{ block: 'nearest', inline: 'nearest' }]);
+  assert.deepEqual(clickedTab.scrolls, []);
 
   // A provider with several accounts is one tab (named after the provider) and its section
   // gets the account tabs under the header — no dot, no bullet: the label is the tab. The

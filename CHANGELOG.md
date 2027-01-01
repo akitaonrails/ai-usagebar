@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+### Added
+
+- **Native popover: arrows on a tab row that does not fit.** With more
+  providers than the Native tab row has room for, the row scrolled with the
+  mouse wheel and nothing on screen said there were more tabs. Such a row now
+  has a small arrow beside each end, and a click on an arrow scrolls the row
+  that way. An end that hides tabs fades out next to its arrow; at an end with
+  nothing more the arrow stays, dimmed, and a click on it does nothing. The
+  Settings tab row gets the same via `SegmentedTabs`'s opt-in `scrollArrows`
+  prop. The arrows are pointer shortcuts: they take no keyboard focus and are
+  hidden from screen readers, which reach every tab as before, and a tab
+  focused from the keyboard now scrolls wholly into view, clear of the fade.
+  A row that fits is unchanged.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

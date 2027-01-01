@@ -6,13 +6,13 @@ import { IconButton } from "@/components/IconButton";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { ProviderSection } from "@/components/ProviderSection";
 import type { RowAction } from "@/components/RowMenu";
+import { ScrollStrip } from "@/components/ScrollStrip";
 import { accountSwitchFor, activeAccountTab, groupDisplayName, hiddenMetricKeys, incidentTone, nextUpdateLabel, providerGroups, rowKey, sendCommand, tabShortcutDigit } from "../model.js";
 import { DashboardBanners } from "./Dashboard";
 import type { Card, Layout, MetricRow, Payload } from "@/lib/types";
 import { m } from "@/paraglide/messages.js";
 import { useI18n } from "@/lib/i18n";
 import { usePopoverShortcut } from "@/lib/popoverShortcut";
-import { wheelScrollRef } from "@/lib/wheelScroll";
 
 interface NativeDashboardProps {
   cards: Card[];
@@ -166,7 +166,7 @@ export function NativeDashboard({
 
       {cards.length ? (
         <>
-          <div ref={wheelScrollRef} className="native-tabs native-provider-tabs" role="group" aria-label={m.providers()}>
+          <ScrollStrip className="native-tabs native-provider-tabs" role="group" aria-label={m.providers()}>
             {groups.map((group, index) => {
               const active = selected?.id === group.id;
               const card = activeCardOf(group);
@@ -205,7 +205,7 @@ export function NativeDashboard({
                 </Hint>
               );
             })}
-          </div>
+          </ScrollStrip>
 
           {selected && selectedCard ? (
             <ProviderSection
