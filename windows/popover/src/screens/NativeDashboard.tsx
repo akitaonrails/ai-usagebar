@@ -195,7 +195,7 @@ export function NativeDashboard({
                   >
                     <ProviderIcon
                       className={incidentTone(incident) || "text-label-2"}
-                      slug={group.id}
+                      slug={card.icon}
                       tint={incidentTone(incident) ? "" : group.cards[0]?.brandColor}
                       title={name}
                       size={17}

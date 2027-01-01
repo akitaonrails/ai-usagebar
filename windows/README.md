@@ -224,8 +224,10 @@ That memory is the popover's WebView2 profile, kept in
 the install directory.
 Provider marks live in `windows/popover/src/icons/providers/` (OpenUsage, MIT;
 simple-icons, CC0) and load through an `unplugin-icons` custom collection;
-a provider without a mark shows its initials — including `[[custom]]`
-providers from `config.toml` (see the root README, "Custom providers").
+a provider without a mark shows its initials. A `[[custom]]` provider from
+`config.toml` shows the mark of the built-in vendor its `brand` names, when
+that vendor has one here, and its initials otherwise (see the root README,
+"Custom providers").
 
 The tray re-reads every provider every 5 minutes by default (**Settings →
 Refresh Every**: 1, 5, 10, 15, 30 or 60; `[tray] refresh_minutes`). The cache TTL stays
