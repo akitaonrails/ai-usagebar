@@ -35,6 +35,7 @@ import {
   cardHasExtras,
   rowKey,
   mergeRowPrefs,
+  keepAbsentRowPlaces,
   defaultRowPrefs,
   quotaLabel,
   quotaAlternate,
@@ -562,6 +563,394 @@ const mergedStored = mergeRowPrefs(cursorCard.rows, {
 assert.ok(mergedStored.always.indexOf('metric:API') >= 0);
 assert.ok(mergedStored.demand.indexOf('metric:Total') >= 0);
 assert.equal(mergedStored.off['text:Extra Usage'], true);
+
+// A row the stored choice does not place is new to the card. It joins On Demand
+// even when the report lists it among the first two metrics, so a collapsed
+// card the user arranged keeps the rows they picked.
+const reportWithNewFirstMetric = [
+  { kind: 'metric', label: 'New' },
+  { kind: 'metric', label: 'Session' },
+  { kind: 'metric', label: 'Weekly' },
+  { kind: 'text', label: 'Plan' },
+];
+const arrangedBeforeNewMetric = { always: ['metric:Session', 'metric:Weekly'], demand: ['text:Plan'], off: {} };
+assert.deepEqual(mergeRowPrefs(reportWithNewFirstMetric, arrangedBeforeNewMetric), {
+  always: ['metric:Session', 'metric:Weekly'],
+  demand: ['text:Plan', 'metric:New'],
+  off: {},
+});
+assert.deepEqual(
+  visibleRowsFor({ rows: reportWithNewFirstMetric }, { collapsed: true, prefs: arrangedBeforeNewMetric }).map(rowKey),
+  ['metric:Session', 'metric:Weekly'],
+);
+// New rows join On Demand in the order the report lists them, also when a new
+// metric is among the first two the defaults would keep Always Visible.
+assert.deepEqual(
+  mergeRowPrefs(
+    [{ kind: 'text', label: 'Plan' }, { kind: 'metric', label: 'New' }].concat(reportWithNewFirstMetric.slice(1, 3)),
+    { always: ['metric:Session', 'metric:Weekly'], demand: [], off: {} },
+  ).demand,
+  ['text:Plan', 'metric:New'],
+);
+// A card whose Always Visible list the user emptied stays empty.
+assert.deepEqual(
+  mergeRowPrefs(reportWithNewFirstMetric, { always: [], demand: ['metric:Session', 'metric:Weekly', 'text:Plan'], off: {} }).always,
+  [],
+);
+// With every Always Visible row gone from the report, the new rows take their
+// default places: all of them on On Demand would leave the collapsed card empty.
+assert.deepEqual(
+  mergeRowPrefs(reportWithNewFirstMetric, { always: ['metric:Gone', 'metric:Also gone'], demand: ['text:Plan'], off: {} }),
+  { always: ['metric:New', 'metric:Session'], demand: ['text:Plan', 'metric:Weekly'], off: {} },
+);
+// A stored choice that only switches rows off places nothing, so the default
+// places hold, as they do today.
+assert.deepEqual(
+  mergeRowPrefs(reportWithNewFirstMetric, { always: [], demand: [], off: { 'text:Plan': true } }),
+  { always: ['metric:New', 'metric:Session'], demand: ['metric:Weekly', 'text:Plan'], off: { 'text:Plan': true } },
+);
+// A switched-off Always Visible row shows nothing, so it does not count as one
+// that survived: with the only one switched off, a new metric takes its default
+// place and the collapsed card is not left empty.
+const newMetricOverHiddenAlways = [
+  { kind: 'metric', label: 'New' },
+  { kind: 'metric', label: 'Session' },
+];
+assert.deepEqual(
+  visibleRowsFor(
+    { rows: newMetricOverHiddenAlways },
+    { collapsed: true, prefs: { always: ['metric:Session'], demand: [], off: { 'metric:Session': true } } },
+  ).map(rowKey),
+  ['metric:New'],
+);
+// The default places are worked out over the new rows only. Over the whole
+// report the first two metrics would win, and here the user put both on On
+// Demand, so a new metric listed third would join them and the card would
+// collapse to nothing. Rows the user placed stay where they are.
+const newThirdMetricAfterAlwaysLeft = [
+  { kind: 'metric', label: 'Session' },
+  { kind: 'metric', label: 'Weekly' },
+  { kind: 'metric', label: 'New' },
+];
+assert.deepEqual(
+  mergeRowPrefs(newThirdMetricAfterAlwaysLeft, {
+    always: ['metric:Old'],
+    demand: ['metric:Session', 'metric:Weekly'],
+    off: {},
+  }),
+  { always: ['metric:New'], demand: ['metric:Session', 'metric:Weekly'], off: {} },
+);
+// The default places skip switched-off rows: the two metrics the user switched
+// off would otherwise fill Always Visible and the collapsed card would show
+// nothing. They wait on On Demand, still off.
+const newMetricAfterSwitchedOff = [
+  { kind: 'metric', label: 'A' },
+  { kind: 'metric', label: 'B' },
+  { kind: 'metric', label: 'New' },
+];
+const onlySwitchedOff = { always: [], demand: [], off: { 'metric:A': true, 'metric:B': true } };
+assert.deepEqual(mergeRowPrefs(newMetricAfterSwitchedOff, onlySwitchedOff), {
+  always: ['metric:New'],
+  demand: ['metric:A', 'metric:B'],
+  off: { 'metric:A': true, 'metric:B': true },
+});
+assert.deepEqual(
+  visibleRowsFor({ rows: newMetricAfterSwitchedOff }, { collapsed: true, prefs: onlySwitchedOff }).map(rowKey),
+  ['metric:New'],
+);
+// On a card with no metric, the defaults keep Always Visible empty, and hiding
+// a row stores that empty list. It was not the user's choice, so a metric the
+// card gains later still takes its default place.
+const newMetricOnTextOnlyCard = [
+  { kind: 'metric', label: 'New' },
+  { kind: 'text', label: 'Plan' },
+  { kind: 'text', label: 'Extra' },
+];
+assert.deepEqual(
+  visibleRowsFor(
+    { rows: newMetricOnTextOnlyCard },
+    { collapsed: true, prefs: { always: [], demand: ['text:Plan', 'text:Extra'], off: { 'text:Extra': true } } },
+  ).map(rowKey),
+  ['metric:New'],
+);
+// No stored choice: the default is unchanged.
+assert.deepEqual(mergeRowPrefs(reportWithNewFirstMetric, undefined).always, ['metric:New', 'metric:Session']);
+// An empty Always Visible list is the user's choice only while a metric it put
+// on On Demand is still in the report. With that metric gone too, a new metric
+// takes its default place, as it does with no stored choice.
+assert.deepEqual(
+  visibleRowsFor(
+    { rows: [{ kind: 'metric', label: 'New' }] },
+    { collapsed: true, prefs: { always: [], demand: ['metric:Old'], off: {} } },
+  ).map(rowKey),
+  ['metric:New'],
+);
+
+// A change to a card's rows starts from `prefsForCard`, which lists only the
+// rows the report has now. The rows it lacks keep their stored places, after the
+// present ones, so a save made while they are away does not forget them.
+{
+  const awayRows = [{ kind: 'metric', label: 'Opus' }, { kind: 'text', label: 'Plan' }];
+  const stored = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus', 'text:Plan', 'metric:Gone'], off: {} };
+  assert.deepEqual(keepAbsentRowPlaces(awayRows, stored, setRowEnabled(mergeRowPrefs(awayRows, stored), 'text:Plan', false)), {
+    always: ['metric:Session', 'metric:Weekly'],
+    demand: ['metric:Opus', 'text:Plan', 'metric:Gone'],
+    off: { 'text:Plan': true },
+  });
+  // No stored choice: nothing is away, the change is stored as it is.
+  const fresh = setRowEnabled(mergeRowPrefs(awayRows, undefined), 'text:Plan', false);
+  assert.deepEqual(keepAbsentRowPlaces(awayRows, undefined, fresh), fresh);
+}
+
+// The same through storage, for each way the popover saves a card's rows (Hide,
+// Show on demand, and a drag in Customize): the report drops the two Always
+// Visible rows, the user changes the card, and the two rows come back to the
+// collapsed card. Saving only the present rows stored an empty Always Visible
+// list, which then read as one the user emptied, and the card showed nothing.
+{
+  const awayCard = { id: 'anthropic', rows: [{ kind: 'metric', label: 'Opus' }, { kind: 'text', label: 'Plan' }] };
+  const backCard = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'Session' }, { kind: 'metric', label: 'Weekly' }].concat(awayCard.rows),
+  };
+  const changes = {
+    hide: (prefs) => setRowEnabled(prefs, 'text:Plan', false),
+    onDemand: (prefs) => moveRowToList(prefs, 'metric:Opus', 'demand'),
+    drag: (prefs) => ({ always: prefs.always, demand: ['text:Plan', 'metric:Opus'], off: prefs.off }),
+  };
+  for (const name of Object.keys(changes)) {
+    const storage = memoryStorage();
+    const arranged = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus', 'text:Plan'], off: {} };
+    saveLayout(storage, { ...emptyLayout(), rows: { anthropic: arranged } });
+    const before = loadLayout(storage);
+    const next = changes[name](prefsForCard(awayCard, before));
+    const stored = keepAbsentRowPlaces(awayCard.rows, before.rows.anthropic, next);
+    saveLayout(storage, { ...before, rows: { ...before.rows, anthropic: stored } });
+    assert.deepEqual(
+      visibleRowsFor(backCard, { collapsed: true, prefs: prefsForCard(backCard, loadLayout(storage)) }).map(rowKey),
+      ['metric:Session', 'metric:Weekly'],
+      name,
+    );
+  }
+}
+
+// When the change itself empties Always Visible, the user emptied it: its rows
+// that are away wait on On Demand, so the list stays empty when they return.
+{
+  const partlyAway = [{ kind: 'metric', label: 'Weekly' }, { kind: 'metric', label: 'Opus' }];
+  const stored = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus'], off: {} };
+  const emptied = keepAbsentRowPlaces(
+    partlyAway,
+    stored,
+    moveRowToList(mergeRowPrefs(partlyAway, stored), 'metric:Weekly', 'demand'),
+  );
+  assert.deepEqual(emptied, { always: [], demand: ['metric:Opus', 'metric:Weekly', 'metric:Session'], off: {} });
+  const returned = [{ kind: 'metric', label: 'Session' }, { kind: 'metric', label: 'New' }].concat(partlyAway);
+  assert.deepEqual(visibleRowsFor({ rows: returned }, { collapsed: true, prefs: emptied }).map(rowKey), []);
+}
+// Moving a row the merge promoted is not emptying the list the user picked: with
+// both picks away, a new metric fills Always Visible, the user moves it to On
+// Demand, and the picks still come back to the collapsed card.
+{
+  const picksAway = [{ kind: 'metric', label: 'New' }, { kind: 'metric', label: 'Opus' }, { kind: 'text', label: 'Plan' }];
+  const stored = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus', 'text:Plan'], off: {} };
+  const merged = mergeRowPrefs(picksAway, stored);
+  assert.deepEqual(merged.always, ['metric:New']);
+  const next = keepAbsentRowPlaces(picksAway, stored, moveRowToList(merged, 'metric:New', 'demand'));
+  const back = [{ kind: 'metric', label: 'Session' }, { kind: 'metric', label: 'Weekly' }].concat(picksAway);
+  assert.deepEqual(
+    visibleRowsFor({ rows: back }, { collapsed: true, prefs: next }).map(rowKey),
+    ['metric:Session', 'metric:Weekly'],
+  );
+}
+
+// A row the merge promoted is not stored as one the user picked. Each save below
+// goes the way `commitRowPrefs` in App.tsx does. With both picks away, a new
+// metric fills Always Visible. Had a Hide stored it there, moving it to On Demand
+// afterwards would count as emptying the list the user picked: the picks would go
+// to On Demand, and the collapsed card would be empty when they came back.
+const saveCardRowChange = (layout, card, change) => ({
+  ...layout,
+  rows: {
+    ...layout.rows,
+    [card.id]: keepAbsentRowPlaces(card.rows, layout.rows[card.id], change(prefsForCard(card, layout))),
+  },
+});
+const collapsedRowKeys = (card, layout) =>
+  visibleRowsFor(card, { collapsed: true, prefs: prefsForCard(card, layout) }).map(rowKey);
+const picksSessionWeekly = [{ kind: 'metric', label: 'Session' }, { kind: 'metric', label: 'Weekly' }];
+{
+  const arranged = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus', 'text:Plan'], off: {} };
+  const awayCard = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'New' }, { kind: 'metric', label: 'Opus' }, { kind: 'text', label: 'Plan' }],
+  };
+  const backCard = { id: 'anthropic', rows: picksSessionWeekly.concat(awayCard.rows) };
+  const hidePlan = (prefs) => setRowEnabled(prefs, 'text:Plan', false);
+  const newToOnDemand = (prefs) => moveRowToList(prefs, 'metric:New', 'demand');
+  let layout = saveCardRowChange({ ...emptyLayout(), rows: { anthropic: arranged } }, awayCard, hidePlan);
+  assert.deepEqual(layout.rows.anthropic.always, ['metric:Session', 'metric:Weekly']);
+  assert.deepEqual(collapsedRowKeys(awayCard, layout), ['metric:New']);
+  layout = saveCardRowChange(layout, awayCard, newToOnDemand);
+  assert.deepEqual(collapsedRowKeys(backCard, layout), ['metric:Session', 'metric:Weekly']);
+  // The same through storage.
+  const storage = memoryStorage();
+  saveLayout(storage, { ...emptyLayout(), rows: { anthropic: arranged } });
+  for (const change of [hidePlan, newToOnDemand]) {
+    saveLayout(storage, saveCardRowChange(loadLayout(storage), awayCard, change));
+  }
+  assert.deepEqual(collapsedRowKeys(backCard, loadLayout(storage)), ['metric:Session', 'metric:Weekly']);
+}
+// Two promoted metrics moved to On Demand one at a time: the second move does not
+// count as emptying the list either, and the picks come back.
+{
+  const awayCard = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'New session' }, { kind: 'metric', label: 'New weekly' }, { kind: 'metric', label: 'Opus' }],
+  };
+  const arranged = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus'], off: {} };
+  let layout = { ...emptyLayout(), rows: { anthropic: arranged } };
+  layout = saveCardRowChange(layout, awayCard, (prefs) => moveRowToList(prefs, 'metric:New session', 'demand'));
+  assert.deepEqual(collapsedRowKeys(awayCard, layout), ['metric:New weekly']);
+  layout = saveCardRowChange(layout, awayCard, (prefs) => moveRowToList(prefs, 'metric:New weekly', 'demand'));
+  assert.deepEqual(
+    collapsedRowKeys({ id: 'anthropic', rows: picksSessionWeekly.concat(awayCard.rows) }, layout),
+    ['metric:Session', 'metric:Weekly'],
+  );
+}
+// After a Hide while the picks are away, the two new metrics stay on Always
+// Visible only while the picks are away: when the picks return, the new metrics
+// join On Demand and the collapsed card shows the picks alone.
+{
+  const awayCard = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'New 1' }, { kind: 'metric', label: 'New 2' }, { kind: 'text', label: 'Plan' }],
+  };
+  const arranged = { always: ['metric:Session', 'metric:Weekly'], demand: ['text:Plan'], off: {} };
+  const layout = saveCardRowChange({ ...emptyLayout(), rows: { anthropic: arranged } }, awayCard, (prefs) =>
+    setRowEnabled(prefs, 'text:Plan', false),
+  );
+  assert.deepEqual(collapsedRowKeys(awayCard, layout), ['metric:New 1', 'metric:New 2']);
+  const backCard = { id: 'anthropic', rows: awayCard.rows.slice(0, 2).concat(picksSessionWeekly, awayCard.rows.slice(2)) };
+  assert.deepEqual(collapsedRowKeys(backCard, layout), ['metric:Session', 'metric:Weekly']);
+}
+// A row the user puts on Always Visible shows there, so the collapsed card no
+// longer needs the promoted metric: Always show on Opus while the picks are
+// away sends the new metric to On Demand.
+{
+  const awayCard = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'New' }, { kind: 'metric', label: 'Opus' }, { kind: 'text', label: 'Plan' }],
+  };
+  const arranged = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus', 'text:Plan'], off: {} };
+  const layout = saveCardRowChange({ ...emptyLayout(), rows: { anthropic: arranged } }, awayCard, (prefs) =>
+    moveRowToList(prefs, 'metric:Opus', 'always'),
+  );
+  assert.deepEqual(collapsedRowKeys(awayCard, layout), ['metric:Opus']);
+}
+// The exception: with no Always Visible row of its own and a metric of the report
+// on On Demand, a choice that left the promoted metrics out would read as a list
+// the user emptied, and the collapsed card would lose them on the next read. The
+// save stores them on Always Visible then.
+{
+  const textOnly = { always: [], demand: ['text:Plan', 'text:Extra'], off: {} };
+  const texts = [{ kind: 'text', label: 'Plan' }, { kind: 'text', label: 'Extra' }];
+  // A card of text rows gains two metrics, and the user moves the first to On Demand.
+  const twoNew = { id: 'anthropic', rows: [{ kind: 'metric', label: 'M1' }, { kind: 'metric', label: 'M2' }].concat(texts) };
+  const movedFirst = saveCardRowChange({ ...emptyLayout(), rows: { anthropic: textOnly } }, twoNew, (prefs) =>
+    moveRowToList(prefs, 'metric:M1', 'demand'),
+  );
+  assert.deepEqual(collapsedRowKeys(twoNew, movedFirst), ['metric:M2']);
+  // It gains three, so the third waits on On Demand, and a Hide stores it there.
+  const threeNew = { id: 'anthropic', rows: twoNew.rows.slice(0, 2).concat({ kind: 'metric', label: 'M3' }, texts) };
+  const hidExtra = saveCardRowChange({ ...emptyLayout(), rows: { anthropic: textOnly } }, threeNew, (prefs) =>
+    setRowEnabled(prefs, 'text:Extra', false),
+  );
+  assert.deepEqual(collapsedRowKeys(threeNew, hidExtra), ['metric:M1', 'metric:M2']);
+  // The only Always Visible row is switched off, and the user moves it to On Demand.
+  const offPick = { always: ['metric:Session'], demand: ['metric:Opus'], off: { 'metric:Session': true } };
+  const offPickCard = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'Session' }, { kind: 'metric', label: 'New' }, { kind: 'metric', label: 'Opus' }],
+  };
+  const movedOffPick = saveCardRowChange({ ...emptyLayout(), rows: { anthropic: offPick } }, offPickCard, (prefs) =>
+    moveRowToList(prefs, 'metric:Session', 'demand'),
+  );
+  assert.deepEqual(collapsedRowKeys(offPickCard, movedOffPick), ['metric:New']);
+}
+// Without a metric of the report on On Demand, the promoted metrics stay out of
+// the stored choice. Here the user emptied Always Visible and the metrics they
+// put on On Demand are away: a Hide keeps the list empty, so the collapsed card
+// is empty again when they return.
+{
+  const awayCard = { id: 'anthropic', rows: [{ kind: 'metric', label: 'New' }, { kind: 'text', label: 'Plan' }] };
+  const emptiedByUser = { always: [], demand: ['metric:Session', 'metric:Weekly'], off: {} };
+  const layout = saveCardRowChange({ ...emptyLayout(), rows: { anthropic: emptiedByUser } }, awayCard, (prefs) =>
+    setRowEnabled(prefs, 'text:Plan', false),
+  );
+  assert.deepEqual(collapsedRowKeys(awayCard, layout), ['metric:New']);
+  assert.deepEqual(collapsedRowKeys({ id: 'anthropic', rows: picksSessionWeekly.concat(awayCard.rows) }, layout), []);
+}
+// A promoted metric the user switches off waits on On Demand, still off, and is
+// not stored there: switched back on, it returns to Always Visible while the card
+// needs it, also after another change made while it was off.
+{
+  const hide = (key) => (prefs) => setRowEnabled(prefs, key, false);
+  const show = (key) => (prefs) => setRowEnabled(prefs, key, true);
+  const arranged = { always: ['metric:Session', 'metric:Weekly'], demand: ['metric:Opus', 'text:Plan'], off: {} };
+  const awayCard = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'New' }, { kind: 'metric', label: 'Opus' }, { kind: 'text', label: 'Plan' }],
+  };
+  let layout = { ...emptyLayout(), rows: { anthropic: arranged } };
+  for (const change of [hide('metric:New'), hide('text:Plan'), show('metric:New')]) {
+    layout = saveCardRowChange(layout, awayCard, change);
+  }
+  assert.deepEqual(collapsedRowKeys(awayCard, layout), ['metric:New']);
+  assert.deepEqual(
+    collapsedRowKeys({ id: 'anthropic', rows: picksSessionWeekly.concat(awayCard.rows) }, layout),
+    ['metric:Session', 'metric:Weekly'],
+  );
+  // Through storage: the switch of a row on neither stored list survives the
+  // reload, and switched back on the metric returns to Always Visible.
+  const storage = memoryStorage();
+  saveLayout(storage, { ...emptyLayout(), rows: { anthropic: arranged } });
+  saveLayout(storage, saveCardRowChange(loadLayout(storage), awayCard, hide('metric:New')));
+  assert.deepEqual(prefsForCard(awayCard, loadLayout(storage)).off, { 'metric:New': true });
+  saveLayout(storage, saveCardRowChange(loadLayout(storage), awayCard, show('metric:New')));
+  assert.deepEqual(collapsedRowKeys(awayCard, loadLayout(storage)), ['metric:New']);
+  // Two promoted metrics: the first one switched off and on again.
+  const twoNew = {
+    id: 'anthropic',
+    rows: [{ kind: 'metric', label: 'New 1' }, { kind: 'metric', label: 'New 2' }, { kind: 'metric', label: 'Opus' }],
+  };
+  let twoLayout = { ...emptyLayout(), rows: { anthropic: arranged } };
+  for (const change of [hide('metric:New 1'), show('metric:New 1')]) twoLayout = saveCardRowChange(twoLayout, twoNew, change);
+  assert.deepEqual(collapsedRowKeys(twoNew, twoLayout), ['metric:New 1', 'metric:New 2']);
+  // A card of text rows that gains one metric: switched off and on, it is not
+  // stored on On Demand, where it would read as a list the user emptied.
+  const oneNew = { id: 'anthropic', rows: [{ kind: 'metric', label: 'M1' }, { kind: 'text', label: 'Plan' }] };
+  let oneLayout = { ...emptyLayout(), rows: { anthropic: { always: [], demand: ['text:Plan'], off: {} } } };
+  for (const change of [hide('metric:M1'), show('metric:M1')]) oneLayout = saveCardRowChange(oneLayout, oneNew, change);
+  assert.deepEqual(collapsedRowKeys(oneNew, oneLayout), ['metric:M1']);
+}
+
+// --- Row prefs save wiring guard ---------------------------------------------------
+// There is no DOM runner here, so pin that every save of a card's rows in App.tsx
+// goes through `keepAbsentRowPlaces`: a direct write of the merged prefs would
+// drop the rows the report lacks at that moment, as above.
+{
+  const source = readFileSync(new URL('./src/App.tsx', import.meta.url), 'utf8');
+  assert.equal(
+    (source.match(/rows: \{ \.\.\.layout\.rows, \[/g) || []).length,
+    1,
+    'App.tsx must store a card row choice in one place only',
+  );
+  assert.ok(
+    source.includes('[card.id]: keepAbsentRowPlaces(card.rows, layout.rows[card.id], next)'),
+    'App.tsx must store a card row choice through keepAbsentRowPlaces',
+  );
+}
 
 const three = [
   { id: 'anthropic', title: 'Claude' },
