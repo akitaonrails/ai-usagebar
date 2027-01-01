@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+### Changed
+
+- **Tray popover: a row that appears after you arranged a card joins On
+  Demand.** With a provider's rows arranged in Customize, a row the report
+  gained later (a new metric, or one whose label changed) was placed where the
+  defaults would put it, so a new metric listed among the first two became
+  Always Visible and the collapsed card grew by a row. It now joins On Demand.
+  A card that was never arranged keeps the defaults. So do the new rows of a
+  card that would otherwise collapse to nothing: its Always Visible rows have
+  all left the report or are switched off, or its Always Visible list is empty
+  and no metric of the report sits on On Demand. Then the first two new
+  metrics that are switched on join Always Visible, and the rows already
+  arranged stay where they are. A change to a card's rows also keeps the place
+  of a row the report lacks at that moment, so the row returns to it instead
+  of arriving as a new one. The exception is a change that empties Always
+  Visible by taking off a row you had placed there: the Always Visible rows
+  the report lacks then wait on On Demand, so the list you emptied stays empty
+  when they return.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

@@ -5,7 +5,7 @@ import type { RowLists } from "@/components/dnd";
 import { ApiKeyDialog, type KeyDialogProvider } from "@/components/ApiKeyDialog";
 import { SignInDialog, type SignInProvider } from "@/components/SignInDialog";
 import { UpdateDialog } from "@/components/UpdateDialog";
-import type { Layout, Screen } from "@/lib/types";
+import type { Card, Layout, RowPrefs, Screen } from "@/lib/types";
 import { LanguageProvider } from "@/lib/i18n";
 import { cardImagePng, createCopyRegistry, findCardElement, type CopyRegistry } from "@/lib/cardImage";
 import { usePopoverShortcut } from "@/lib/popoverShortcut";
@@ -26,6 +26,7 @@ import {
   hintPending,
   emptyPayload,
   escapeAction,
+  keepAbsentRowPlaces,
   loadLayout,
   memoryStorage,
   menuAction,
@@ -514,9 +515,15 @@ export default function App() {
   function reorderRows(lists: RowLists) {
     if (!currentCard) return;
     const prevOff = prefsForCard(currentCard, layout).off || {};
+    commitRowPrefs(currentCard, { always: lists.always, demand: lists.demand, off: prevOff });
+  }
+
+  // Every change to a card's rows is stored here. `next` lists only the rows the report
+  // has now; `keepAbsentRowPlaces` keeps the stored places of the rows it lacks.
+  function commitRowPrefs(card: Card, next: RowPrefs) {
     commit({
       ...layout,
-      rows: { ...layout.rows, [providerId]: { always: lists.always, demand: lists.demand, off: prevOff } },
+      rows: { ...layout.rows, [card.id]: keepAbsentRowPlaces(card.rows, layout.rows[card.id], next) },
     });
   }
 
@@ -545,7 +552,7 @@ export default function App() {
     }
     const prefs = prefsForCard(card, layout);
     const next = action === "hide" ? setRowEnabled(prefs, key, false) : moveRowToList(prefs, key, action);
-    commit({ ...layout, rows: { ...layout.rows, [id]: next } });
+    commitRowPrefs(card, next);
   }
 
   const title =
@@ -720,10 +727,7 @@ export default function App() {
               }}
               onToggleRow={(key, on) => {
                 if (!currentCard) return;
-                commit({
-                  ...layout,
-                  rows: { ...layout.rows, [providerId]: setRowEnabled(prefsForCard(currentCard, layout), key, on) },
-                });
+                commitRowPrefs(currentCard, setRowEnabled(prefsForCard(currentCard, layout), key, on));
               }}
             />
           ) : null}

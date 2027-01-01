@@ -2017,14 +2017,52 @@ export function mergeRowPrefs(rows, prefs, opts) {
       seen.add(key);
     }
   }
-  for (const key of def.always.concat(def.demand)) {
-    if (!seen.has(key) && known.has(key)) {
-      if (def.always.indexOf(key) >= 0) always.push(key);
-      else demand.push(key);
-      seen.add(key);
-    }
+  // What is left is new to the card: a metric the provider started to report,
+  // or a row whose label changed. It joins On Demand, so the rows the user
+  // picked for the collapsed card stay the ones it shows. `known` keeps the
+  // order of the report, so the new rows keep it on both lists.
+  const promoted = storedPlacesAreGone(prefs, always.filter((key) => !off[key]), demand)
+    ? newRowsDefaultAlways(rows, seen, off)
+    : [];
+  for (const key of known) {
+    if (seen.has(key)) continue;
+    if (promoted.indexOf(key) >= 0) always.push(key);
+    else demand.push(key);
+    seen.add(key);
   }
   return { always, demand, off };
+}
+
+// The new rows the defaults would keep Always Visible on a card made of them
+// alone. Over the whole report the first metrics would win even when the user
+// put them on On Demand, and the card would still collapse to nothing. A
+// switched-off row takes no place there for the same reason: it would hold a
+// slot the collapsed card cannot show.
+function newRowsDefaultAlways(rows, placed, off) {
+  const fresh = (rows || []).filter((row) => !placed.has(rowKey(row)) && !off[rowKey(row)]);
+  return defaultRowPrefs(fresh).always;
+}
+
+// True when the stored choice no longer says what the collapsed card shows:
+// every row it kept Always Visible has left the report or is switched off, or
+// its Always Visible list is empty and it places no metric the report still has
+// on On Demand (it only switches rows off, the card had no metric, so the
+// defaults kept that list empty, or the metrics it put on On Demand have left
+// too). New rows then take their default places (`newRowsDefaultAlways`),
+// because On Demand for all of them would leave the collapsed card empty.
+// An empty Always Visible list next to a metric of the report on On Demand is
+// the user's choice and is not this case. `placedDemand` holds the stored On
+// Demand keys the report still has.
+function storedPlacesAreGone(prefs, shownAlways, placedDemand) {
+  const storedAlways = Array.isArray(prefs.always) ? prefs.always : [];
+  if (storedAlways.length === 0) return !placedDemand.some(isMetricRowKey);
+  return shownAlways.length === 0;
+}
+
+// Metric keys start with "metric:" (see `rowKey` and `metricRowKey`). The
+// stored choice keeps only keys.
+function isMetricRowKey(key) {
+  return String(key).startsWith("metric:");
 }
 
 /** @returns {RowPrefs} */
@@ -2102,6 +2140,54 @@ export function moveRowToList(prefs, key, list, beforeKey) {
     else target.splice(idx, 0, key);
   }
   return next;
+}
+
+/**
+ * The row choice to store after a change to a card's rows. `next` starts from
+ * `prefsForCard`, which lists only the rows the report has now, so the rows the
+ * stored choice places that are away from the report keep their places, after
+ * the present ones, and return to them. Saving only the present rows stored an
+ * empty Always Visible list while its rows were away, and `mergeRowPrefs` then
+ * read it as one the user emptied. When the change itself empties Always
+ * Visible, its rows that are away wait on On Demand instead, so the list the
+ * user emptied stays empty when they return. Only a stored Always Visible row
+ * of the report counts: moving off a new row the merge put there does not
+ * empty the list the user picked.
+ *
+ * A new row the merge put on Always Visible (`newRowsDefaultAlways`) is not
+ * stored there, so it does not become one the user picked: the merge puts it
+ * there again while the card needs it and sends it to On Demand once a row the
+ * user placed shows there. The exception is a change that leaves the choice
+ * with no Always Visible row of its own and a metric of the report on On
+ * Demand: without the new rows it would read as a list the user emptied, so
+ * they are stored on Always Visible.
+ *
+ * A new row that is switched off, or was before the change, has no place the
+ * user gave it either: the merge leaves it on On Demand because it is off
+ * (`newRowsDefaultAlways` skips it). While the change leaves it there, it stays
+ * out of the stored lists, so once it is switched on the merge places it again,
+ * on Always Visible while the card needs it.
+ * @param {Row[]} rows the rows the card has now
+ * @param {RowPrefs | undefined} stored the choice stored before the change
+ * @param {RowPrefs} next the changed choice, over the present rows
+ * @returns {RowPrefs}
+ */
+export function keepAbsentRowPlaces(rows, stored, next) {
+  if (!hasStoredPrefs(stored)) return next;
+  const present = new Set((rows || []).map(rowKey));
+  const away = (list) => (Array.isArray(list) ? list : []).filter((key) => !present.has(key));
+  const storedAlways = Array.isArray(stored.always) ? stored.always : [];
+  const awayAlways = away(storedAlways);
+  const awayDemand = away(stored.demand).filter((key) => awayAlways.indexOf(key) < 0);
+  const placed = new Set(storedAlways.concat(Array.isArray(stored.demand) ? stored.demand : []));
+  const storedOff = stored.off || {};
+  const demand = next.demand.filter((key) => placed.has(key) || !(storedOff[key] || next.off[key]));
+  const emptied = next.always.length === 0 && storedAlways.some((key) => present.has(key));
+  if (emptied) return { always: [], demand: demand.concat(awayDemand, awayAlways), off: next.off };
+  const promoted = mergeRowPrefs(rows, stored).always.filter((key) => !placed.has(key));
+  const own = next.always.filter((key) => promoted.indexOf(key) < 0).concat(awayAlways);
+  const readsAsEmptied = own.length === 0 && demand.some(isMetricRowKey);
+  return { always: readsAsEmptied ? next.always : own, demand: demand.concat(awayDemand), off: next.off };
 }
 
 function vendorSlug(entryId) {
