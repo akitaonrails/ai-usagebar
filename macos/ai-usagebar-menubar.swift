@@ -791,6 +791,13 @@ func parse(_ text: String, vendor: String) -> Snapshot? {
         weeklyTag = "7d"
         sessionLabel = "5 hours"
         weeklyLabel = "Weekly"
+    case "qwen":
+        sessionWindow = quotaWindow(3, 4, -1)
+        weeklyWindow = nil
+        sessionLabel = "Subscription"
+        sessionTag = ""
+        weeklyLabel = ""
+        weeklyTag = ""
     case "modelstudio":
         if sessionWindow == nil, quotaWindow(3, 4, 14) == nil,
            let monthly = quotaWindow(63, 64, -1) {

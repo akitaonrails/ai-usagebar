@@ -789,6 +789,11 @@ enabled = false
 # cli_renewal = true
 # cli_path = "/home/you/.local/bin/droid"   # default: `droid` on PATH
 
+# Qwen Code subscription. Refreshing rotates tokens in the CLI login file.
+[qwen]
+enabled = false
+# credentials_path = "~/.qwen/subscription_credentials.json"
+
 # Muse Code subscription quota. Requires the official CLI's existing
 # file-based OAuth login and already-issued key; neither is rewritten.
 # No Keychain-only login support in this initial integration. Requests are

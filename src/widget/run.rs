@@ -191,6 +191,7 @@ async fn build_output(cli: &Cli) -> Result<WaybarOutput> {
         Vendor::ModelStudio => modelstudio_output(cli, &config).await,
         Vendor::Devin => devin_output(cli, &config).await,
         Vendor::Droid => droid_output(cli, &config).await,
+        Vendor::Qwen => qwen_output(cli, &config).await,
         Vendor::MuseCode => muse_output(cli, &config).await,
         Vendor::Cline => cline_output(cli, &config).await,
         Vendor::DeepRelay => deeprelay_output(cli, &config).await,
@@ -1442,6 +1443,27 @@ async fn modelstudio_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> 
         &theme,
         &opts,
         chrono::Utc::now(),
+    ))
+}
+
+async fn qwen_output(cli: &Cli, config: &Config) -> Result<WaybarOutput> {
+    let cache = vendor_cache(cli, "qwen")?;
+    let outcome = match crate::qwen::fetch::fetch_snapshot(&config.qwen, &cache, DEFAULT_TTL).await
+    {
+        Ok(outcome) => outcome,
+        Err(error) if error.is_transient() => {
+            return Ok(WaybarOutput::loading(cli.icon.as_deref()));
+        }
+        Err(error) => return Err(error),
+    };
+    let snap = outcome.snapshot.clone();
+    let outcome: VendorOutcome = outcome.into();
+    Ok(crate::qwen::vendor::render(
+        &outcome,
+        &snap,
+        &theme_from_cli(cli),
+        &RenderOpts::from_cli(cli),
+        Utc::now(),
     ))
 }
 

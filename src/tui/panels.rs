@@ -419,6 +419,13 @@ pub fn compact_cells(snapshot: &VendorSnapshot) -> (String, Vec<(String, PaceSev
             String::new(),
             vec![(usd(s.balance), crate::deepinfra::vendor::severity(s))],
         ),
+        VendorSnapshot::Qwen(s) => (
+            s.plan.clone(),
+            s.used_pct
+                .map(|p| (format!("{p}%"), crate::qwen::vendor::severity(s)))
+                .into_iter()
+                .collect(),
+        ),
         VendorSnapshot::Kimi(s) => {
             let mut cells = Vec::new();
             if s.window_limit > 0 {
@@ -767,6 +774,7 @@ pub fn headline_pct(snapshot: &VendorSnapshot) -> Option<i32> {
         .into_iter()
         .flatten()
         .max(),
+        VendorSnapshot::Qwen(s) => s.used_pct,
         VendorSnapshot::Kimi(s) => Some(s.worst_pct()),
         VendorSnapshot::Antigravity(s) => [
             s.session.as_ref().map(|w| w.utilization_pct),
@@ -919,6 +927,7 @@ pub(crate) fn sections_with_metadata_for(
                 VendorSnapshot::OrcaRouter(s) => orcarouter_sections(s, now),
                 VendorSnapshot::Deepseek(s) => deepseek_sections(s, prefs),
                 VendorSnapshot::Deepinfra(s) => deepinfra_sections(s, prefs),
+                VendorSnapshot::Qwen(s) => qwen_sections(s, now),
                 VendorSnapshot::Kimi(s) => kimi_sections(s, now, pace_tolerance),
                 VendorSnapshot::Kilo(s) => kilo_sections(s, prefs),
                 VendorSnapshot::Novita(s) => novita_sections(s, prefs),
@@ -2723,6 +2732,35 @@ fn grokbot_sections(
         });
     }
     v
+}
+
+fn qwen_sections(s: &crate::usage::QwenSnapshot, now: DateTime<Utc>) -> SectionBuilder {
+    let mut sections = SectionBuilder::new(vec![Section::Title {
+        left: s.plan.clone(),
+        right: None,
+    }]);
+    if let Some(pct) = s.used_pct {
+        sections.push_metric(
+            Section::Metric {
+                label: "Subscription".into(),
+                pct: pct as u16,
+                severity: crate::qwen::vendor::severity(s),
+                value_label: format!("{pct}%"),
+                footnote: s
+                    .reset_at
+                    .map(|at| format!("Resets in {}", countdown::format(Some(at), now)))
+                    .unwrap_or_default(),
+            },
+            s.reset_at,
+        );
+    }
+    for (label, value) in crate::qwen::vendor::alerts(s) {
+        sections.push(Section::Text {
+            label: label.into(),
+            value: value.into(),
+        });
+    }
+    sections
 }
 
 /// Model Studio Token Plan: a 5h, a weekly and a monthly window, each of
@@ -6271,6 +6309,28 @@ mod tests {
         snap.window = None;
         let sections = sections_with_metadata_for(&ready(VendorSnapshot::Grokbot(snap)), now(), 5);
         assert_eq!(only_metric(&sections).window, None);
+    }
+
+    #[test]
+    fn qwen_subscription_has_reset_without_guessed_duration() {
+        let s=crate::qwen::types::parse(br#"{"remainingPercent":60,"resetAt":123456,"status":"PENDING","lowCredits":{"warnCredits":true}}"#).unwrap();
+        let rows = sections_with_metadata_for(&ready(VendorSnapshot::Qwen(s.clone())), now(), 5);
+        let metric = only_metric(&rows);
+        assert_eq!(metric.window, None);
+        assert_eq!(metric.reset_at, s.reset_at);
+        assert!(matches!(
+            metric.section,
+            Section::Metric {
+                severity: PaceSeverity::High,
+                ..
+            }
+        ));
+        for wanted in ["Status", "Credits"] {
+            assert!(
+                rows.iter()
+                    .any(|r| matches!(&r.section,Section::Text{label,..} if label==wanted))
+            );
+        }
     }
 
     fn modelstudio_snap() -> crate::usage::ModelStudioSnapshot {

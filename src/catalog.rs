@@ -291,6 +291,7 @@ fn credential_present(
         // The Grok Bot desktop app's own credential file is the login.
         VendorId::Grokbot => any_exists(probes, [crate::grokbot::secrets_path(&cfg.grokbot)]),
         // The `bl` CLI's own console-login file is the login.
+        VendorId::Qwen => any_exists(probes, [crate::qwen::credentials_path(&cfg.qwen)]),
         VendorId::ModelStudio => {
             any_exists(probes, [crate::modelstudio::config_path(&cfg.modelstudio)])
         }
@@ -608,6 +609,13 @@ mod tests {
         let exists = |path: &Path| path == custom;
         let rows = statuses_with(&cfg, &probes(&|_| false, &exists, &|_| false));
         assert!(row(&rows, "anthropic").configured);
+    }
+
+    #[test]
+    fn qwen_uses_subscription_credentials() {
+        let exists = |p: &Path| p.ends_with(".qwen/subscription_credentials.json");
+        let rows = statuses_with(&Config::default(), &probes(&|_| false, &exists, &|_| false));
+        assert!(row(&rows, "qwen").configured);
     }
 
     #[test]

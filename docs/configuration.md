@@ -13,6 +13,8 @@ example shows the defaults and provider-specific settings.
 For Antigravity credentials and supported integrations, see
 [Google's Antigravity FAQ](https://antigravity.google/docs/faq).
 
+Qwen Code uses the CLI’s `qwen-subscription` login. After signing in with `qwen`, set `enabled = true` under `[qwen]`. The provider reads and refreshes `~/.qwen/subscription_credentials.json`. Set `credentials_path` to use another location. Automatic detection leaves this provider disabled. Alibaba Cloud Bailian console sessions use `[modelstudio]`.
+
 Muse Code subscription quotas use the official CLI's existing file-based
 OAuth login. Enable `[muse-code] enabled = true`, optionally with a
 `credentials_path`. It remains opt-in during detection. See

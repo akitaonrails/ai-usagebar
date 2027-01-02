@@ -515,6 +515,7 @@ pub enum VendorSnapshot {
     CommandCode(crate::commandcode::types::Snapshot),
     Ollama(OllamaSnapshot),
     OrcaRouter(OrcaRouterSnapshot),
+    Qwen(QwenSnapshot),
     ModelStudio(ModelStudioSnapshot),
     Lyceum(LyceumSnapshot),
     ExperientialLabs(crate::explabs::Snapshot),
@@ -1538,6 +1539,17 @@ pub struct ModelStudioSnapshot {
     /// window duration is declared for it (same rule as Ollama's calendar
     /// month) and pacing is omitted wherever it would guess a denominator.
     pub monthly: Option<UsageWindow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct QwenSnapshot {
+    pub plan: String,
+    pub status: Option<String>,
+    pub used_pct: Option<i32>,
+    pub remaining_pct: Option<i32>,
+    pub reset_at: Option<DateTime<Utc>>,
+    pub zero_credits: bool,
+    pub warn_credits: bool,
 }
 
 /// Muse Code subscription windows. Missing observations stay absent.

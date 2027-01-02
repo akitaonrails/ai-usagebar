@@ -235,6 +235,7 @@ pub enum VendorId {
     Cline,
     #[serde(rename = "muse-code")]
     MuseCode,
+    Qwen,
     Droid,
     DeepRelay,
     Mistral,
@@ -307,6 +308,7 @@ impl VendorId {
             VendorId::Fireworks => "fireworks",
             VendorId::Devin => "devin",
             VendorId::MuseCode => "muse-code",
+            VendorId::Qwen => "qwen",
             VendorId::Cline => "cline",
             VendorId::Droid => "droid",
             VendorId::DeepRelay => "deeprelay",
@@ -355,6 +357,7 @@ impl VendorId {
             VendorId::Fireworks => "Fireworks",
             VendorId::Devin => "Devin",
             VendorId::MuseCode => "Muse Code",
+            VendorId::Qwen => "Qwen Code",
             VendorId::Droid => "Droid",
             VendorId::DeepRelay => "DeepRelay",
             VendorId::Mistral => "Mistral",
@@ -402,6 +405,7 @@ impl VendorId {
             | VendorId::Devin
             | VendorId::Cline
             | VendorId::MuseCode
+            | VendorId::Qwen
             | VendorId::Droid
             | VendorId::DeepRelay
             | VendorId::Venice
@@ -453,6 +457,7 @@ impl VendorId {
             VendorId::Fireworks => VendorId::Fireworks.short_name(),
             VendorId::Devin => VendorId::Devin.short_name(),
             VendorId::MuseCode => VendorId::MuseCode.short_name(),
+            VendorId::Qwen => VendorId::Qwen.short_name(),
             VendorId::Cline => VendorId::Cline.short_name(),
             VendorId::Droid => VendorId::Droid.short_name(),
             // No distinct Nerd Font mark for DeepRelay; `drl` is unique by
@@ -504,6 +509,7 @@ impl VendorId {
             VendorId::Fireworks => "fwk",
             VendorId::Devin => "dvn",
             VendorId::MuseCode => "msc",
+            VendorId::Qwen => "qwn",
             VendorId::Cline => "cln",
             VendorId::Droid => "drd",
             VendorId::DeepRelay => "drl",
@@ -556,6 +562,7 @@ impl VendorId {
             VendorId::Fireworks => "fireworks",
             VendorId::Devin => "devin",
             VendorId::MuseCode => "muse-code",
+            VendorId::Qwen => "qwen",
             VendorId::Droid => "droid",
             VendorId::DeepRelay => "deeprelay",
             VendorId::Mistral => "mistral",
@@ -616,6 +623,7 @@ impl VendorId {
             | VendorId::ModelStudio
             | VendorId::Devin
             | VendorId::MuseCode
+            | VendorId::Qwen
             | VendorId::Droid => AuthKind::Local,
         }
     }
@@ -667,6 +675,7 @@ impl VendorId {
             | VendorId::ModelStudio
             | VendorId::Devin
             | VendorId::MuseCode
+            | VendorId::Qwen
             | VendorId::Droid => "",
         }
     }
@@ -706,6 +715,7 @@ impl VendorId {
             VendorId::Devin => "Sign in with the official Devin CLI, then Refresh.",
             VendorId::Droid => "Sign in with `droid` on Linux, then Refresh.",
             VendorId::MuseCode => "Run `muse login` in a terminal, then Refresh.",
+            VendorId::Qwen => "Run `qwen` in a terminal, then Refresh.",
             // Key-only providers: there is nothing to log into, only a key to
             // put in the config. Ollama Cloud's key is minted at
             // ollama.com/settings/keys; the local `ollama` CLI's Ed25519 key
@@ -750,6 +760,7 @@ impl VendorId {
             VendorId::Devin => "",
             VendorId::Droid => "droid",
             VendorId::MuseCode => "muse login",
+            VendorId::Qwen => "qwen",
             // Kimi takes a key *or* the Kimi Code CLI's own OAuth login, which
             // is what a subscriber already has locally.
             VendorId::Kimi => "kimi",
@@ -791,6 +802,7 @@ impl VendorId {
             self,
             VendorId::Devin
                 | VendorId::MuseCode
+                | VendorId::Qwen
                 | VendorId::Droid
                 | VendorId::Mistral
                 | VendorId::Fireworks
@@ -835,6 +847,7 @@ impl VendorId {
             VendorId::Devin,
             VendorId::Cline,
             VendorId::MuseCode,
+            VendorId::Qwen,
             VendorId::Droid,
             VendorId::DeepRelay,
             VendorId::Mistral,
