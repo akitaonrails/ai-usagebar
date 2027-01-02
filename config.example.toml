@@ -83,6 +83,7 @@
 # auth_scheme = "Bearer"         # sent as "<scheme> <key>"; "" sends the bare key
 # plan = "Pro"                   # literal plan label...
 # plan_path = "/plan/name"       # ...or a pointer to one (wins over `plan`)
+# email_path = "/account/email"  # optional; tray hover tooltip only (omitted from usage --json)
 # cache_ttl_secs = 60            # 10..=3600
 # [custom.headers]               # extra non-secret headers
 # X-Org = "org_123"

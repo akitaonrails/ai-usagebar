@@ -177,6 +177,17 @@ fn read_string(body: &Value, id: &str, pointer: &str) -> Result<String> {
     }
 }
 
+/// Optional login email for the tray host's hover tooltip. Returns `None` when
+/// the pointer is absent, non-string, or empty after sanitization so a missing
+/// email never fails quota collection.
+pub(crate) fn project_email(body: &Value, pointer: &str) -> Option<String> {
+    let Value::String(raw) = body.pointer(pointer)? else {
+        return None;
+    };
+    let cleaned = clean(raw).trim().to_string();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// A JSON number, or a string holding one. Providers that serialise counters
 /// as strings ("1234") are common enough to accept; digit grouping ("1,234")
 /// is not a number and is refused rather than silently read as 1.
@@ -731,5 +742,22 @@ mod tests {
         let bytes = serde_json::to_vec(&snap).unwrap();
         let back: CustomSnapshot = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(back, snap);
+    }
+
+    #[test]
+    fn project_email_sanitizes_and_skips_missing_or_non_strings() {
+        let body = json!({
+            "account": {
+                "email": " user@example.test\n\u{1b}[31m ",
+                "count": 42,
+                "blank": "   "
+            }
+        });
+        let got = project_email(&body, "/account/email").unwrap();
+        assert!(got.starts_with("user@example.test"), "{got:?}");
+        assert!(!got.contains('\n') && !got.contains('\u{1b}'), "{got:?}");
+        assert_eq!(project_email(&body, "/account/count"), None);
+        assert_eq!(project_email(&body, "/account/blank"), None);
+        assert_eq!(project_email(&body, "/account/missing"), None);
     }
 }

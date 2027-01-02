@@ -6,7 +6,7 @@ import { accountLabel } from "../model.js";
 
 interface AccountTabsProps {
   /** The provider's accounts, in the dashboard's order. */
-  cards: Array<{ id: string; title: string }>;
+  cards: Array<{ id: string; title: string; email?: string }>;
   /** The provider's display name; an "… · label" title loses its prefix. */
   providerName: string;
   /** The tab currently shown; a value no account holds falls back to the first one. */
@@ -24,7 +24,11 @@ interface AccountTabsProps {
 export function AccountTabs({ cards, providerName, selected, onSelect }: AccountTabsProps) {
   const { language } = useI18n();
   const tabs = cards
-    .map((card) => ({ id: String(card.id), label: accountLabel(card, providerName, language) }))
+    .map((card) => ({
+      id: String(card.id),
+      label: accountLabel(card, providerName, language),
+      ...(card.email?.trim() ? { hint: card.email.trim() } : {}),
+    }))
     .filter((tab) => tab.id);
   return (
     <SegmentedTabs

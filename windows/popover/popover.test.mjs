@@ -3242,3 +3242,16 @@ console.log('ok');
   assert.equal(parseHostPayload({}).popoverWidthError, '');
   assert.equal(parseHostPayload({ popover_width_error: 'Could not save' }).popoverWidthError, 'Could not save');
 }
+
+// --- host-only account login email projection --------------------------------
+{
+  const payload = parseHostPayload({
+    entries: [
+      { id: 'anthropic@work', display_name: 'Claude · work', status: 'ready', email: 'work@example.test', sections: [] },
+      { id: 'deepseek', display_name: 'DeepSeek', status: 'ready', sections: [] },
+    ],
+  });
+  const cards = projectCards(payload, 0, 'en');
+  assert.equal(cards[0].email, 'work@example.test');
+  assert.equal(cards[1].email, '');
+}

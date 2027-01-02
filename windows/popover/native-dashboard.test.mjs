@@ -11,6 +11,7 @@ try {
   const { NativeDashboard } = await server.ssrLoadModule('/src/screens/NativeDashboard.tsx');
   const { Dashboard } = await server.ssrLoadModule('/src/screens/Dashboard.tsx');
   const { ProviderSection } = await server.ssrLoadModule('/src/components/ProviderSection.tsx');
+  const { AccountTabs } = await server.ssrLoadModule('/src/components/AccountTabs.tsx');
   const { Settings } = await server.ssrLoadModule('/src/screens/Settings.tsx');
   const { About } = await server.ssrLoadModule('/src/screens/About.tsx');
   const { Footer, TopBar } = await server.ssrLoadModule('/src/components/Chrome.tsx');
@@ -909,6 +910,19 @@ try {
   assert.match(incidentNative, /class="native-tab" data-active="true" data-incident="partial_outage"/);
   // The tab strip shows the incident as a colour; its accessible name has to say it too.
   assert.match(incidentNative, /aria-label="Claude[^"]*, Active incident: Claude API outage"[^>]*class="native-tab"/);
+  // Accounts with an email wrap header elements, account tabs, and single-account Native tabs in Hint triggers.
+  const emailCard = { ...card, id: 'anthropic@work', title: 'Claude · work', plan: 'Max', stale: true, email: 'work@example.test' };
+  const emailSection = sectionMarkup(emptyLayout(), 'en', emailCard);
+  assert.match(emailSection, /data-slot="tooltip-trigger"[^>]*>.*Claude · work/s);
+  assert.match(emailSection, /data-slot="tooltip-trigger"[^>]*>Max<\/span>/);
+  assert.match(emailSection, /data-slot="tooltip-trigger"[^>]*>stale<\/span>/);
+  const emailTabMarkup = renderToStaticMarkup(React.createElement(TooltipProvider, {},
+    React.createElement(LanguageProvider, { language: 'en' },
+      React.createElement(AccountTabs, {
+        cards: [emailCard, { ...card, id: 'anthropic@personal', title: 'Claude · personal', email: '' }],
+        providerName: 'Claude', selected: 'anthropic@work', onSelect() {},
+      }))));
+  assert.match(emailTabMarkup, /aria-selected="true"[^>]*data-slot="tooltip-trigger"/);
   console.log('native dashboard: ok');
 } finally {
   await server.close();

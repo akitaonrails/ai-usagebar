@@ -2861,6 +2861,34 @@ static NO_SCALES: CustomRowScales = CustomRowScales {
     texts: BTreeMap::new(),
 };
 
+/// Optional `email_path` JSON Pointers of `[[custom]]` providers, kept outside
+/// [`CustomProviderConfig`] so its `1.x` struct literal shape and `Eq` impl stay
+/// unchanged.
+#[derive(Clone, Default)]
+pub(crate) struct CustomEmailPaths {
+    by_provider: BTreeMap<String, String>,
+}
+
+impl CustomEmailPaths {
+    fn from_fields(custom: &[CustomRuntimeFields]) -> Result<Self> {
+        let mut by_provider = BTreeMap::new();
+        for provider in custom {
+            let Some(pointer) = provider.email_path.as_deref() else {
+                continue;
+            };
+            let section = format!("[[custom]] id = {:?}", provider.id);
+            validate_pointer(&section, "email_path", pointer)?;
+            by_provider.insert(provider.id.clone(), pointer.to_string());
+        }
+        Ok(Self { by_provider })
+    }
+
+    /// The configured `email_path` pointer for provider `id`, if any.
+    pub(crate) fn for_provider(&self, id: &str) -> Option<&str> {
+        self.by_provider.get(id).map(String::as_str)
+    }
+}
+
 impl CustomScales {
     fn from_fields(custom: Vec<CustomRuntimeFields>) -> Result<Self> {
         fn scaled(
@@ -3278,6 +3306,7 @@ pub struct RuntimeConfig {
 pub(crate) struct RuntimePreferences {
     pub(crate) deepseek_currency: Option<crate::deepseek::types::CurrencyPreference>,
     pub(crate) custom_scales: CustomScales,
+    pub(crate) custom_email_paths: CustomEmailPaths,
 }
 
 impl std::ops::Deref for RuntimeConfig {
@@ -3305,6 +3334,7 @@ struct DeepseekRuntimeFields {
 #[serde(default)]
 struct CustomRuntimeFields {
     id: String,
+    email_path: Option<String>,
     metrics: Vec<CustomRuntimeRow>,
     texts: Vec<CustomRuntimeRow>,
 }
@@ -3352,6 +3382,7 @@ impl RuntimeConfig {
                 // silently pointed at a directory named `~`.
                 config.expand_paths();
                 config.validate()?;
+                let custom_email_paths = CustomEmailPaths::from_fields(&fields.custom)?;
                 let custom_scales = CustomScales::from_fields(fields.custom)?;
                 #[cfg(unix)]
                 config.protect_inline_secrets(path)?;
@@ -3365,6 +3396,7 @@ impl RuntimeConfig {
                     preferences: RuntimePreferences {
                         deepseek_currency,
                         custom_scales,
+                        custom_email_paths,
                     },
                 })
             }
@@ -8151,6 +8183,44 @@ url = "https://example.test/u"
         );
         let msg = custom_error(&toml);
         assert!(msg.starts_with("config.toml: line "), "{msg}");
+    }
+
+    #[test]
+    fn custom_email_path_loads_via_sidecar_and_validates_pointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let valid = custom_with(
+            "plan = \"Pro\"\n",
+            "plan = \"Pro\"\nemail_path = \"/account/email\" # tray hover tooltip\n",
+        );
+        std::fs::write(&path, valid).unwrap();
+        set_tray_value(&path, "refresh_minutes", Some(10.into())).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("email_path = \"/account/email\" # tray hover tooltip")
+        );
+        let loaded = RuntimeConfig::load_from(&path).unwrap();
+        assert_eq!(
+            loaded.preferences.custom_email_paths.for_provider("mytool"),
+            Some("/account/email")
+        );
+
+        let empty = RuntimeConfig::load_from(write_toml(CUSTOM_BLOCK).path()).unwrap();
+        assert_eq!(
+            empty.preferences.custom_email_paths.for_provider("mytool"),
+            None
+        );
+
+        let invalid = custom_with(
+            "plan = \"Pro\"\n",
+            "plan = \"Pro\"\nemail_path = \"account/email\"\n",
+        );
+        let err = RuntimeConfig::load_from(write_toml(&invalid).path())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("email_path"), "{err}");
     }
 
     #[test]

@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Added
+
+- **Tray popover: show account login email on hover.** Desktop tray hosts now
+  resolve login emails in memory for Claude (`.claude.json`), Codex (JWT claims
+  from `auth.json`), and `[[custom]]` providers configured with `email_path`,
+  displaying them as hover tooltips on account tabs, Classic section headers,
+  and single-account Native tabs while keeping `email` strictly out of
+  `ai-usagebar usage --json` (#856).
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

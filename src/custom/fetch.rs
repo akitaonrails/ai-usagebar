@@ -53,6 +53,7 @@ pub async fn fetch_snapshot(
 
 /// Fetches and projects `spec`, converting its rows by `scales` (the
 /// provider's entry in [`crate::config::CustomScales`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn fetch_snapshot_scaled(
     client: &reqwest::Client,
     spec: &CustomProviderConfig,
@@ -61,10 +62,25 @@ pub(crate) async fn fetch_snapshot_scaled(
     cache: &Cache,
     cache_ttl: Duration,
 ) -> Result<FetchOutcome> {
+    fetch_snapshot_with_prefs(client, spec, scales, None, api_key, cache, cache_ttl).await
+}
+
+/// Fetches and projects `spec` using both row `scales` and an optional
+/// host-only `email_path` pointer (stored in the cache envelope, never in
+/// [`CustomSnapshot`]).
+pub(crate) async fn fetch_snapshot_with_prefs(
+    client: &reqwest::Client,
+    spec: &CustomProviderConfig,
+    scales: &CustomRowScales,
+    email_path: Option<&str>,
+    api_key: &str,
+    cache: &Cache,
+    cache_ttl: Duration,
+) -> Result<FetchOutcome> {
     cache.ensure_dir()?;
     let _lock = acquire_lock_async(&cache.lock_path(), LOCK_TIMEOUT).await?;
 
-    let key = projection_key(spec, scales)?;
+    let key = projection_key(spec, scales, email_path)?;
     let parse = |bytes: &[u8]| parse_cache(bytes, &key);
     if let Some(outcome) = crate::outcome::fresh_cached(cache, cache_ttl, parse)? {
         return Ok(outcome);
@@ -72,9 +88,9 @@ pub(crate) async fn fetch_snapshot_scaled(
     // Refetch an unreadable projection or one made with different settings
     // once any active 429 cooldown ends.
 
-    match fetch_live(client, spec, scales, api_key).await {
-        Ok(snap) => {
-            let bytes = serialize_cache(&snap, &key)?;
+    match fetch_live(client, spec, scales, email_path, api_key).await {
+        Ok((snap, email)) => {
+            let bytes = serialize_cache(&snap, &key, email.as_deref())?;
             cache.write_payload(&bytes)?;
             Ok(crate::outcome::Outcome::fresh(snap))
         }
@@ -92,12 +108,26 @@ pub(crate) async fn fetch_snapshot_scaled(
     }
 }
 
+/// Best-effort read of the cached `email_path` value stored alongside a
+/// custom snapshot projection. Used only by tray hosts for hover tooltips.
+#[cfg_attr(
+    not(any(windows, target_os = "macos", feature = "linux-tray", test)),
+    allow(dead_code)
+)]
+pub(crate) fn read_cached_email(cache: &Cache) -> Option<String> {
+    let bytes = cache.maybe_payload().ok().flatten()?;
+    let wrapped: Projection<CustomSnapshot> = serde_json::from_slice(&bytes).ok()?;
+    wrapped.email
+}
+
 /// The snapshot nested under the digest of the settings that produced it. The
 /// nesting also keeps builds that cached a bare snapshot from displaying it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Projection<S> {
     projection_key: [u8; 32],
     snapshot: S,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
 }
 
 /// Everything in `spec` and `scales` that decides the projected figures, and
@@ -111,9 +141,15 @@ struct ProjectionSettings<'a> {
     metrics: &'a [crate::config::CustomMetricSpec],
     texts: &'a [crate::config::CustomTextSpec],
     scales: &'a CustomRowScales,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    email_path: Option<&'a str>,
 }
 
-fn projection_key(spec: &CustomProviderConfig, scales: &CustomRowScales) -> Result<[u8; 32]> {
+fn projection_key(
+    spec: &CustomProviderConfig,
+    scales: &CustomRowScales,
+    email_path: Option<&str>,
+) -> Result<[u8; 32]> {
     let settings = ProjectionSettings {
         url: &spec.url,
         headers: &spec.headers,
@@ -122,6 +158,7 @@ fn projection_key(spec: &CustomProviderConfig, scales: &CustomRowScales) -> Resu
         metrics: &spec.metrics,
         texts: &spec.texts,
         scales,
+        email_path,
     };
     // Fields serialize in declaration order and the maps are sorted, so the
     // digest is stable. Hashing keeps the URL (which may carry a query token)
@@ -129,10 +166,15 @@ fn projection_key(spec: &CustomProviderConfig, scales: &CustomRowScales) -> Resu
     Ok(Sha256::digest(serde_json::to_vec(&settings)?).into())
 }
 
-fn serialize_cache(snapshot: &CustomSnapshot, key: &[u8; 32]) -> Result<Vec<u8>> {
+fn serialize_cache(
+    snapshot: &CustomSnapshot,
+    key: &[u8; 32],
+    email: Option<&str>,
+) -> Result<Vec<u8>> {
     Ok(serde_json::to_vec(&Projection {
         projection_key: *key,
         snapshot,
+        email: email.map(str::to_string),
     })?)
 }
 
@@ -150,8 +192,9 @@ async fn fetch_live(
     client: &reqwest::Client,
     spec: &CustomProviderConfig,
     scales: &CustomRowScales,
+    email_path: Option<&str>,
     api_key: &str,
-) -> Result<CustomSnapshot> {
+) -> Result<(CustomSnapshot, Option<String>)> {
     let id = spec.id.as_str();
     let mut request = client
         .get(spec.url.as_str())
@@ -194,7 +237,9 @@ async fn fetch_live(
     // serde_json's message carries a line/column, never the text it failed on.
     let body: serde_json::Value = serde_json::from_slice(&bytes)
         .map_err(|e| AppError::Schema(format!("custom {id}: response is not JSON: {e}")))?;
-    super::mapping::project_scaled(&body, spec, scales)
+    let snapshot = super::mapping::project_scaled(&body, spec, scales)?;
+    let email = email_path.and_then(|pointer| super::mapping::project_email(&body, pointer));
+    Ok((snapshot, email))
 }
 
 fn auth_value(scheme: &str, api_key: &str) -> String {
@@ -280,9 +325,9 @@ mod tests {
 
     /// Cache `warm_snapshot` as if `spec` (unscaled) had produced it.
     fn warm(cache: &Cache, spec: &CustomProviderConfig) {
-        let key = projection_key(spec, &CustomRowScales::default()).unwrap();
+        let key = projection_key(spec, &CustomRowScales::default(), None).unwrap();
         cache
-            .write_payload(&serialize_cache(&warm_snapshot(), &key).unwrap())
+            .write_payload(&serialize_cache(&warm_snapshot(), &key, None).unwrap())
             .unwrap();
     }
 
@@ -553,8 +598,8 @@ mod tests {
 
     #[test]
     fn an_older_build_cannot_reuse_a_keyed_projection() {
-        let key = projection_key(&spec_at("https://x.test/u".into()), &scales(0.01)).unwrap();
-        let wrapped = serialize_cache(&warm_snapshot(), &key).unwrap();
+        let key = projection_key(&spec_at("https://x.test/u".into()), &scales(0.01), None).unwrap();
+        let wrapped = serialize_cache(&warm_snapshot(), &key, None).unwrap();
         // Builds before `scale` deserialized CustomSnapshot directly. Losing
         // the setting on downgrade should refetch, not display scaled units.
         assert!(serde_json::from_slice::<CustomSnapshot>(&wrapped).is_err());
@@ -565,7 +610,7 @@ mod tests {
     fn the_projection_key_follows_every_setting_but_the_credential() {
         let base = spec_at("https://x.test/u".into());
         let none = CustomRowScales::default();
-        let key = |spec: &CustomProviderConfig| projection_key(spec, &none).unwrap();
+        let key = |spec: &CustomProviderConfig| projection_key(spec, &none, None).unwrap();
         let edits: [fn(&mut CustomProviderConfig); 9] = [
             |s| s.url = "https://x.test/other".into(),
             |s| {
@@ -596,7 +641,14 @@ mod tests {
             edit(&mut changed);
             assert_ne!(key(&changed), key(&base), "edit {i}");
         }
-        assert_ne!(projection_key(&base, &scales(0.01)).unwrap(), key(&base));
+        assert_ne!(
+            projection_key(&base, &scales(0.01), None).unwrap(),
+            key(&base)
+        );
+        assert_ne!(
+            projection_key(&base, &none, Some("/email")).unwrap(),
+            key(&base)
+        );
 
         let mut rotated = base.clone();
         rotated.api_key = Some("sk-rotated".into());
@@ -837,5 +889,75 @@ mod tests {
             shown.contains("Connection refused") || shown.contains("refused"),
             "the OS cause must survive without the URL: {shown:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn email_path_is_cached_outside_snapshot_and_invalidates_fresh_and_stale() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/v1/usage")
+            .with_status(200)
+            .with_body(r#"{"requests":{"used":25,"limit":100},"account":{"email":"a@example.test","alt":"b@example.test"}}"#)
+            .expect(2)
+            .create_async()
+            .await;
+
+        let (_td, cache) = cache_fixture();
+        let spec = spec_for(&server);
+        let scales = CustomRowScales::default();
+
+        // First fetch with email_path = "/account/email" caches email inside Projection.
+        let out = fetch_snapshot_with_prefs(
+            &reqwest::Client::new(),
+            &spec,
+            &scales,
+            Some("/account/email"),
+            KEY,
+            &cache,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        assert!(!out.stale);
+        assert_eq!(read_cached_email(&cache).as_deref(), Some("a@example.test"));
+
+        // Changing email_path invalidates fresh cache reuse and refetches.
+        fetch_snapshot_with_prefs(
+            &reqwest::Client::new(),
+            &spec,
+            &scales,
+            Some("/account/alt"),
+            KEY,
+            &cache,
+            Duration::from_secs(60),
+        )
+        .await
+        .unwrap();
+        mock.assert_async().await;
+        assert_eq!(read_cached_email(&cache).as_deref(), Some("b@example.test"));
+
+        // Changing email_path also rejects stale fallback instead of serving the wrong email.
+        let _fail = server
+            .mock("GET", "/v1/usage")
+            .with_status(503)
+            .with_body("down")
+            .create_async()
+            .await;
+        let err = fetch_snapshot_with_prefs(
+            &reqwest::Client::new(),
+            &spec,
+            &scales,
+            Some("/account/other"),
+            KEY,
+            &cache,
+            Duration::ZERO,
+        )
+        .await;
+        assert!(err.is_err());
+
+        // Without email_path, serialized projection omits "email" and matches baseline key.
+        let key_none = projection_key(&spec, &scales, None).unwrap();
+        let bytes = serialize_cache(&warm_snapshot(), &key_none, None).unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("\"email\""));
     }
 }

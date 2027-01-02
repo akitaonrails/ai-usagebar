@@ -995,7 +995,13 @@ async fn push_report(proxy: &EventLoopProxy<UserEvent>, facts: &SharedFacts) {
     snapshot.startup_enabled = startup::is_enabled();
     let now = now_ms();
     let payload = match crate::report::collect_json().await {
-        Ok(json) => wrap_report(&json, &snapshot, now, None),
+        Ok(json) => {
+            let emails = crate::config::RuntimeConfig::load()
+                .ok()
+                .map(|runtime| super::payload::account_emails_for_runtime_config(&runtime))
+                .unwrap_or_default();
+            super::payload::wrap_report_with_emails(&json, &snapshot, &emails, now, None)
+        }
         Err(error) => wrap_report("{}", &snapshot, now, Some(&error)),
     };
     let _ = proxy.send_event(UserEvent::Report(payload));
