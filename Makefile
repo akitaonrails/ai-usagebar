@@ -10,7 +10,7 @@ PLASMOID_DIR = $(abspath $(DESTDIR)$(PREFIX))/share/plasma/plasmoids/$(PLASMOID_
 
 .PHONY: build install uninstall install-plasmoid uninstall-plasmoid \
 	plasmoid-i18n kde-i18n-test \
-	test desktop-test plugin-test omarchy-visual-test mint-test mint-runtime-test xfce-test \
+	test desktop-test plugin-test omarchy-visual-test popover-workbench mint-test mint-runtime-test xfce-test \
 	macos-app macos-app-dist \
 	qml-lint qml-test mjs-probe smoke clippy fmt clean
 
@@ -141,6 +141,7 @@ desktop-test:
 	node gnome-extension-legacy/legacy-parity.test.mjs
 	node kde-plasmoid/plasmoid-logic.test.mjs
 	node windows/popover/popover.test.mjs
+	node windows/popover/dev/workbench.test.mjs
 
 # The popover SSR contract tests (popover.test.mjs + native-dashboard.test.mjs) run under
 # vite's ssrLoadModule, so it needs the popover's node_modules — desktop-test
@@ -158,6 +159,11 @@ plugin-test:
 # or the shell's qs.Commons/qs.Ui modules installed.
 omarchy-visual-test:
 	./scripts/omarchy-visual-test.sh
+
+# Builds a single self-contained offline HTML workbench in target/popover-workbench.html
+# for iterating on popover CSS tokens and Classic/Native layouts without a local server.
+popover-workbench:
+	cd windows/popover && npm run build && npm run workbench
 
 mint-test:
 	PYTHONPATH=linux-mint python3 -m unittest discover -s linux-mint -p 'test_tray_model.py'
