@@ -15,6 +15,7 @@ import {
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import {
   arrayMove,
+  rectSortingStrategy,
   SortableContext,
   sortableKeyboardCoordinates,
   useSortable,
@@ -122,6 +123,51 @@ export function VerticalDnd({
       onDragCancel={() => setActiveId(null)}
     >
       <SortableContext items={items} strategy={verticalListSortingStrategy}>
+        {children}
+      </SortableContext>
+      <DragOverlay dropAnimation={null}>{activeId && overlay ? overlay(activeId) : null}</DragOverlay>
+    </DndContext>
+  );
+}
+
+export function GridDnd({
+  items,
+  onReorder,
+  overlay,
+  children,
+}: {
+  items: string[];
+  onReorder: (ids: string[]) => void;
+  overlay?: (activeId: string) => ReactNode;
+  children: ReactNode;
+}) {
+  const sensors = useTraySensors();
+  const [activeId, setActiveId] = useState<string | null>(null);
+
+  function onDragStart(event: DragStartEvent) {
+    setActiveId(String(event.active.id));
+  }
+
+  function onDragEnd(event: DragEndEvent) {
+    const current = activeId;
+    setActiveId(null);
+    const overId = event.over?.id;
+    if (!overId || !current || current === String(overId)) return;
+    const oldIndex = items.indexOf(current);
+    const newIndex = items.indexOf(String(overId));
+    if (oldIndex < 0 || newIndex < 0) return;
+    onReorder(arrayMove(items, oldIndex, newIndex));
+  }
+
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCorners}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragCancel={() => setActiveId(null)}
+    >
+      <SortableContext items={items} strategy={rectSortingStrategy}>
         {children}
       </SortableContext>
       <DragOverlay dropAnimation={null}>{activeId && overlay ? overlay(activeId) : null}</DragOverlay>

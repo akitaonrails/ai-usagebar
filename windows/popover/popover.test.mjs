@@ -45,6 +45,7 @@ import {
   reorderProviderRows,
   providerGroups,
   expandGroupOrder,
+  reorderGroupAccounts,
   activeAccountTab,
   accountLabel,
   metricsCountText,
@@ -3241,4 +3242,46 @@ console.log('ok');
   assert.deepEqual(parseHostPayload({ popover_width_defaults: [0, 99999] }).popoverWidthDefaults, { classic: 300, native: 390 });
   assert.equal(parseHostPayload({}).popoverWidthError, '');
   assert.equal(parseHostPayload({ popover_width_error: 'Could not save' }).popoverWidthError, 'Could not save');
+}
+
+// --- Reordering accounts within a provider group -----------------------------
+{
+  const groups = [
+    { id: 'claude', cards: [{ id: 'claude' }, { id: 'claude@work' }] },
+    { id: 'codex', cards: [{ id: 'codex' }, { id: 'codex@a' }, { id: 'codex@b' }] },
+    { id: 'agy', cards: [{ id: 'agy@1' }] },
+  ];
+  // Reordering inside group #2 must keep group #2 after group #1 and preserve omitted cards at the end.
+  assert.deepEqual(
+    reorderGroupAccounts(groups, 'codex', ['codex@a', 'codex']),
+    ['claude', 'claude@work', 'codex@a', 'codex', 'codex@b', 'agy@1'],
+  );
+  // Original groups array is not mutated.
+  assert.deepEqual(groups[1].cards.map((c) => c.id), ['codex', 'codex@a', 'codex@b']);
+}
+
+// --- Condensed gauges & Numbers on one line CSS guarantees -------------------
+{
+  const css = readFileSync(new URL('./src/index.css', import.meta.url), 'utf8');
+  assert.match(css, /\.account-gauge-group\[data-gauge-density="condensed"\] > header \.provider-name \{ font-size: calc\(var\(--sz-header\) \+ 1px\); \}/);
+  assert.match(css, /:is\(\[data-gauge-density="mega"\], \[data-gauge-density="giga"\], \[data-gauge-density="tera"\]\) \.account-gauge-column \.provider-icon \{ display: none; \}/);
+  assert.doesNotMatch(css, /^\[data-gauge-density\] \.account-gauge-column \.provider-icon \{ display: none; \}/m);
+  assert.match(css, /\.account-gauge-group\[data-gauge-density="tera"\]\s*\{[^}]*grid-template-columns:\s*auto minmax\(0, 1fr\)/);
+  assert.match(css, /\.account-gauge-group\[data-gauge-density="tera"\] \.account-gauge-column:not\(:last-child\)::after\s*\{[^}]*content:\s*"\|"/);
+  assert.match(css, /\.account-gauge-group\[data-gauge-density="tera"\] \.account-gauge-column \.provider-name\s*\{[^}]*font-size:\s*var\(--sz-support\)/);
+  assert.match(css, /:root:has\(\[data-layout-preset="numbers-condensed"\]\)\s*\{\s*--panel-pad:\s*4px;/);
+  assert.match(css, /\.flex-col\[data-layout-preset="numbers-condensed"\] > div:has\(> section\[data-card-id\]\)\s*\{[^}]*flex:\s*1 1 auto/);
+  assert.match(css, /\.account-gauge-group\[data-layout-preset="numbers-condensed"\] \.account-gauge-column\s*\{[^}]*flex:\s*1 1 auto/);
+  assert.match(css, /\.account-gauge-group\[data-layout-preset="numbers-condensed"\]\s*\{[^}]*color-mix\(in srgb, var\(--account-box-bg\) 50%, var\(--surface\)\)/);
+  assert.match(css, /\.account-gauge-group\[data-layout-preset="numbers-condensed"\] > header \.provider-name\s*\{\s*font-size:\s*12px;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\]\s*\{[^}]*width:\s*100%[^}]*padding:\s*2px;[^}]*background:\s*var\(--account-box-bg\)/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] > header \.provider-name\s*\{\s*font-size:\s*10px;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] > header > div > \.provider-error\s*\{[^}]*grid-column:\s*2;[^}]*grid-row:\s*1;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] > header > div > \.provider-plan\s*\{[^}]*font-size:\s*8px;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] > header > div > \.provider-plan > span\s*\{[^}]*font-size:\s*inherit;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] > header > \.header-actions-stack\s*\{[^}]*flex-direction:\s*column;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] > :is\(\.card-surface, \.lifted-surface\)\s*\{[^}]*justify-content:\s*space-evenly/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] \.gauge-cell\s*\{[^}]*min-width:\s*32px;[^}]*padding:\s*0;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] \.gauge-cell\[data-face="number"\]\s*\{\s*--gauge-value-size:\s*18px;/);
+  assert.match(css, /\[data-layout-preset="numbers-condensed"\] section\[data-card-id\] :is\(\.card-surface, \.lifted-surface\):has\(\.gauge-cell\) \.error-row\s*\{\s*display:\s*none;/);
 }

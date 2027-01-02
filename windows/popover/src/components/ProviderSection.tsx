@@ -14,11 +14,13 @@ import MdiArrowTopRight from "~icons/mdi/arrow-top-right";
 import MdiClockStart from "~icons/mdi/clock-start";
 import MdiCheck from "~icons/mdi/check";
 import { Chip } from "@/components/Chip";
+import { GaugeArc, QuotaGauge, QuotaNumber, gaugeFigure } from "@/components/QuotaGauge";
 import { IconButton } from "@/components/IconButton";
 import { Hint } from "@/components/Hint";
 import { AccountTabs } from "@/components/AccountTabs";
 import { ProviderIcon } from "@/components/ProviderIcon";
-import { ResetPopover } from "@/components/ResetPopover";
+import { ResetCreditsButton, ResetPopover } from "@/components/ResetPopover";
+import { ProviderPageButton, ProviderPageIcons, headerPagesFor, type HeaderPages } from "@/components/ProviderPageLinks";
 import { RowMenu, type RowAction } from "@/components/RowMenu";
 import { TruncatedText, clippedHint, useClipped } from "@/components/TruncatedText";
 import type {
@@ -39,6 +41,8 @@ import { cn } from "@/lib/utils";
 import { handFocusOnRemoval, usePopoverActions } from "@/lib/popoverActions";
 import {
   cardHasExtras,
+  layoutMenuActive,
+  condensedGauges,
   condensedTextRowIndexes,
   displayPlan,
   desktopPreparation,
@@ -56,17 +60,21 @@ import {
   paceWarmupHint,
   paceWarmupText,
   prefsForCard,
+  quotaView,
   resetAlternate,
   resetCreditDetails,
+  resetShort,
   resetText,
   rowKey,
   incidentTone,
   sendCommand,
+  textIndicatorCell,
   usageGoal,
   usageGoalPercent,
   visibleRowsFor,
   formatAgo,
 } from "../model.js";
+import { activeLayoutPreset } from "../layoutPresets.js";
 
 interface SectionHandle {
   attributes?: DraggableAttributes;
@@ -77,6 +85,8 @@ interface ProviderSectionProps {
   /** Switch control for an account card; absent on every other card. */
   account?: CardAccount | null;
   card: Card;
+  /** One account of a gauge grid, whose heading carries the provider's status and extra pages. */
+  gridColumn?: boolean;
   handle?: SectionHandle;
   /** The provider's catalog name and accounts. Two or more accounts get tabs
    * between the header and the card. */
@@ -89,6 +99,7 @@ interface ProviderSectionProps {
   layout: Layout;
   lifted?: boolean;
   nowMs: number;
+  title?: string;
   onCustomize?: () => void;
   onCopyImage?: () => void;
   onRowAction?: (key: string, action: RowAction) => void;
@@ -100,20 +111,27 @@ interface ProviderSectionProps {
 
 function noop() {}
 
+function isResetCreditsRow(row: Row): row is ResetCreditsRowData {
+  return row.kind === "resetCredits";
+}
+
 /**
  * One provider on the dashboard: the section header outside the card, then the grouped metric
- * card (WidgetGroupedListView.section + DashboardMetricCard). Always Visible rows first, the
- * expand caret, then the On Demand rows while expanded. With `onRowAction` each row also gets
- * the right-click menu; the drag overlay (`lifted`) never does.
+ * card (WidgetGroupedListView.section + DashboardMetricCard). Stock default, Native, and the
+ * `bars` preset render unmodified upstream markup. Other presets in the opt-in Classic Layout
+ * menu activate unified header links (1C), compact header resets (1D), condensed indicator
+ * cells (1E), and condensed expander ordering (1F).
  */
 export function ProviderSection({
   account,
   card,
+  gridColumn = false,
   handle,
   group,
   layout,
   lifted,
   nowMs,
+  title,
   onCustomize,
   onCopyImage,
   onRowAction,
@@ -126,15 +144,37 @@ export function ProviderSection({
   const actions = usePopoverActions();
   // Account labels belong to the tabs; the header always names the provider.
   const grouped = group && group.cards.length > 1;
+  const customLayout = layoutMenuActive(layout);
+  const preset = activeLayoutPreset(layout);
+  const useCompactHeader = preset.compactHeader;
+  const useCompactResets = preset.compactResets;
+  const useTextCells = preset.textCells;
+  const useGauges = customLayout && layout.gaugeMeters;
+  const density = condensedGauges(layout);
+  // Giga and tera are one line per account: its name, then its figures.
+  const glance = density === "giga" || density === "tera";
+  // From the mega density on only the always-visible figures stay.
+  const alwaysVisibleOnly = density === "mega" || glance;
   const prefs = prefsForCard(card, layout);
   const expanded = layout.collapsed?.[card.id] !== true;
   const opts = { hideExtras: layout.hideExtras, prefs };
-  const alwaysRows: Row[] = visibleRowsFor(card, { ...opts, collapsed: true });
-  const allRows: Row[] = visibleRowsFor(card, { ...opts, collapsed: false });
-  const demandRows = allRows.slice(alwaysRows.length);
+  const visibleAlways: Row[] = visibleRowsFor(card, { ...opts, collapsed: true });
+  const visibleAll: Row[] = visibleRowsFor(card, { ...opts, collapsed: false });
+  const resets = useCompactResets
+    ? (alwaysVisibleOnly ? visibleAlways : visibleAll).find(isResetCreditsRow) ?? null
+    : null;
+  const alwaysRows = useCompactResets ? visibleAlways.filter((row) => !isResetCreditsRow(row)) : visibleAlways;
+  const demandRows = useCompactResets
+    ? visibleAll.slice(visibleAlways.length).filter((row) => !isResetCreditsRow(row))
+    : visibleAll.slice(visibleAlways.length);
+  const insetActions = useGauges && !density && !card.errorTitle && alwaysRows[0]?.kind === "metric";
   const hasExtras = cardHasExtras(card, layout.hideExtras, prefs);
-  const links = lifted ? [] : providerLinks(card.id);
-  const showExpander = hasExtras || links.length > 0;
+  const links = lifted || useCompactHeader ? [] : providerLinks(card.id);
+  const showExpander = useCompactHeader ? hasExtras && demandRows.length > 0 : hasExtras || links.length > 0;
+  const pages = useCompactHeader
+    ? headerPagesFor(card.id, displayPlan(card.title, card.plan), { gridColumn, alwaysVisibleOnly })
+    : undefined;
+  const resetsButton = resets ? <ResetCreditsButton layout={layout} nowMs={nowMs} row={resets} /> : null;
   const condensedAlways = new Set<number>(condensedTextRowIndexes(alwaysRows));
   const condensedDemand = new Set<number>(condensedTextRowIndexes(demandRows));
 
@@ -152,8 +192,10 @@ export function ProviderSection({
         />
       ) : row.kind === "resetCredits" ? (
         <ResetCreditsRow key={key} condensedTop={condensed.has(index)} demand={demand} layout={layout} nowMs={nowMs} row={row} />
+      ) : useTextCells && textIndicatorCell(row) ? (
+        <TextIndicatorCell key={key} row={row} />
       ) : (
-        <TextRow key={key} condensedTop={condensed.has(index)} demand={demand} row={row} />
+        <TextRow key={key} condensedTop={condensed.has(index)} demand={demand} row={row} singleLine={Boolean(density)} />
       );
     if (!onRowAction || lifted) return node;
     return (
@@ -170,6 +212,10 @@ export function ProviderSection({
     );
   }
 
+  // Condensed gauges sit side by side in a strip; `data-row-set` keeps demand rows below the expander (1F).
+  const strip = (rows: ReactNode[], rowSet: "always" | "demand") =>
+    density ? <div className="gauge-strip" data-row-set={rowSet}>{rows}</div> : rows;
+
   // Collapsed, the expander closes the card: it takes over the card's bottom gutter so its hover
   // fill reaches the rounded bottom edge instead of stopping short of it.
   const expanderLast = showExpander && !expanded && !card.warning;
@@ -177,20 +223,24 @@ export function ProviderSection({
   return (
     <section
       data-card-id={card.id}
+      data-gauge-density={density}
       className={cn("flex flex-col gap-[var(--header-card-gap)]", lifted && "rounded-[var(--card-radius)]")}
     >
       <ProviderSectionHeader
         account={account}
         card={card}
+        compactHeader={useCompactHeader}
         handle={handle}
         nowMs={nowMs}
-        onCustomize={onCustomize}
-        onCopyImage={onCopyImage}
+        onCustomize={insetActions || glance ? undefined : onCustomize}
+        onCopyImage={insetActions || glance ? undefined : onCopyImage}
         onSwitchAccount={onSwitchAccount}
-        title={group?.name}
+        pages={pages}
+        resets={insetActions ? null : resetsButton}
+        title={grouped ? group.name : title || group?.name}
       />
       {grouped ? (
-        <div className="pb-[var(--account-tabs-gap)]">
+        <div className={useCompactHeader ? "px-[var(--card-pad)] pb-[var(--account-tabs-gap)]" : "pb-[var(--account-tabs-gap)]"}>
           <AccountTabs cards={group.cards} providerName={group.name} selected={group.activeId} onSelect={group.onSelect} />
         </div>
       ) : null}
@@ -199,10 +249,20 @@ export function ProviderSection({
           "pt-[var(--card-gutter)]",
           !expanderLast && "pb-[var(--card-gutter)]",
           lifted ? "lifted-surface" : "card-surface",
+          insetActions && "gauge-card-surface",
         )}
       >
+        {insetActions && (onCopyImage || onCustomize || resetsButton) ? (
+          <div className="gauge-card-actions">
+            <span className="flex items-center gap-[var(--gap-inline)]">
+              {resetsButton}
+              {onCopyImage ? <HeaderAction icon={<MdiContentCopy />} label={m.copy_as_image()} onClick={onCopyImage} /> : null}
+            </span>
+            {onCustomize ? <HeaderAction icon={<MdiTune />} label={`${m.customize()} ${title || card.title}`} onClick={onCustomize} /> : null}
+          </div>
+        ) : null}
         {card.errorTitle ? <ErrorRow explained={explainError(card.errorDetail, card.id, language, actions.deviceProvider(card.id))} /> : null}
-        {alwaysRows.map((row, index) => renderRow(row, index, condensedAlways, false))}
+        {strip(alwaysRows.map((row, index) => renderRow(row, index, condensedAlways, false)), "always")}
         {showExpander ? (
           <button
             type="button"
@@ -217,7 +277,7 @@ export function ProviderSection({
             {expanded ? <MdiChevronUp className="size-[var(--icon-row)]" /> : <MdiChevronDown className="size-[var(--icon-row)]" />}
           </button>
         ) : null}
-        {expanded ? demandRows.map((row, index) => renderRow(row, index, condensedDemand, true)) : null}
+        {expanded ? strip(demandRows.map((row, index) => renderRow(row, index, condensedDemand, true)), "demand") : null}
         {expanded && links.length ? <ProviderLinks links={links} /> : null}
         {card.warning ? <WarningStrip warning={card.warning} /> : null}
       </div>
@@ -262,8 +322,11 @@ function ResetCreditsRow({ condensedTop, demand, layout, nowMs, row }: ResetCred
 interface ProviderSectionHeaderProps {
   account?: CardAccount | null;
   card: Card;
+  compactHeader?: boolean;
   handle?: SectionHandle;
   nowMs?: number;
+  pages?: HeaderPages;
+  resets?: ReactNode;
   /** The header's name; the card's own title when absent (a multi-account provider names itself). */
   title?: string;
   onCustomize?: () => void;
@@ -282,8 +345,11 @@ interface ProviderSectionHeaderProps {
 export function ProviderSectionHeader({
   account,
   card,
+  compactHeader = false,
   handle,
   nowMs = 0,
+  pages,
+  resets,
   title,
   onCustomize,
   onCopyImage,
@@ -295,30 +361,58 @@ export function ProviderSectionHeader({
   const age = card.stale && card.fetchedAt && nowMs > card.fetchedAt ? ` · ${formatAgo(nowMs - card.fetchedAt, language)}` : "";
   const incident = card.incident || null;
   const tone = incidentTone(incident);
+  const headerPages = compactHeader
+    ? pages ?? headerPagesFor(card.id, plan, { gridColumn: false, alwaysVisibleOnly: false })
+    : null;
+  const nameNode = (
+    <TruncatedText
+      className={cn("provider-name min-w-0 text-[length:var(--sz-header)] font-semibold", tone)}
+      hint={incident?.title}
+    >
+      {name}
+    </TruncatedText>
+  );
+  const icon = (
+    <ProviderIcon
+      className={cn(compactHeader && "provider-icon", "text-label-2", tone)}
+      size="var(--sz-icon)"
+      slug={card.icon}
+      tint={tone ? "" : card.brandColor}
+      title={name}
+    />
+  );
   return (
     <header
-      className="group/header flex items-center gap-[var(--gap-inline)] py-[var(--space-2xs)]"
+      className={cn("group/header flex items-center gap-[var(--gap-inline)] py-[var(--space-2xs)]", compactHeader && "px-[var(--card-pad)]")}
       data-incident={incident?.severity}
       {...handle?.attributes}
       {...handle?.listeners}
     >
       {/* An incident's tone is status, so it outranks the brand color. */}
-      <ProviderIcon
-        className={cn("text-label-2", tone)}
-        size="var(--sz-icon)"
-        slug={card.icon}
-        tint={tone ? "" : card.brandColor}
-        title={name}
-      />
+      {icon}
       <div className="flex min-w-0 items-baseline gap-[var(--gap-inline)]">
-        <TruncatedText
-          className={cn("min-w-0 text-[length:var(--sz-header)] font-semibold", tone)}
-          hint={incident?.title}
-        >
-          {name}
-        </TruncatedText>
-        {plan ? <span className="shrink-0 text-[length:var(--sz-badge)] text-label-2">{plan}</span> : null}
-        {card.stale ? <span className="text-[length:var(--sz-badge)] text-label-3">{m.stale()}{age}</span> : null}
+        {headerPages?.status ? (
+          <ProviderPageButton className={tone} label={name} page={headerPages.status} role="status">
+            {nameNode}
+          </ProviderPageButton>
+        ) : nameNode}
+        {compactHeader && card.errorTitle ? (
+          <Hint align="start" content={card.errorDetail || card.errorTitle}>
+            <span className="provider-error shrink-0 text-[length:var(--sz-badge)] font-medium text-meter-red">
+              {card.errorTitle}
+            </span>
+          </Hint>
+        ) : null}
+        {plan && headerPages?.account ? (
+          <ProviderPageButton className="provider-plan shrink-0" label={plan} page={headerPages.account} role="account">
+            <span className="min-w-0 truncate text-[length:var(--sz-badge)] text-label-2">{plan}</span>
+          </ProviderPageButton>
+        ) : plan ? (
+          <span className={cn(compactHeader && "provider-plan", "shrink-0 text-[length:var(--sz-badge)] text-label-2")}>{plan}</span>
+        ) : null}
+        {card.stale ? (
+          <span className={cn(compactHeader && "provider-stale", "text-[length:var(--sz-badge)] text-label-3")}>{m.stale()}{age}</span>
+        ) : null}
       </div>
       {incident ? (
         <Hint content={incident.title}>
@@ -351,16 +445,22 @@ export function ProviderSectionHeader({
       <span className="min-w-[var(--gap-controls)] flex-1" />
       {account ? <DesktopPrepareControl account={account} card={card} nowMs={nowMs} /> : null}
       {account ? <AccountControl account={account} title={name} onSwitch={onSwitchAccount} /> : null}
-      {onCopyImage ? (
-        <HeaderAction
-          // Always shown, beside the customize action; the exported PNG drops it (data-exporting).
-          icon={<MdiContentCopy />}
-          label={m.copy_as_image()}
-          onClick={onCopyImage}
-        />
-      ) : null}
-      {onCustomize ? (
-        <HeaderAction icon={<MdiTune />} label={`${m.customize()} ${name}`} onClick={onCustomize} />
+      {headerPages ? <ProviderPageIcons pages={headerPages.icons} /> : null}
+      {resets}
+      {onCopyImage || onCustomize ? (
+        <span className="header-actions-stack contents">
+          {onCopyImage ? (
+            <HeaderAction
+              // Always shown, beside the customize action; the exported PNG drops it (data-exporting).
+              icon={<MdiContentCopy />}
+              label={m.copy_as_image()}
+              onClick={onCopyImage}
+            />
+          ) : null}
+          {onCustomize ? (
+            <HeaderAction icon={<MdiTune />} label={`${m.customize()} ${name}`} onClick={onCustomize} />
+          ) : null}
+        </span>
       ) : null}
     </header>
   );
@@ -510,9 +610,33 @@ function UsageMetricRow({ demand, layout, nowMs, onToggleShowAs, row }: MetricRo
   const goalLabel = goal ? (goal.estimated ? m.estimated_goal_now() : m.goal_now()) : "";
   // Like the tick, the goal follows the headline's reading so the two numbers compare directly.
   const goalPercent = usageGoalPercent(goal, layout.showAs) ?? 0;
+  const shown = layout.showAs === "used" ? row.usedPercent : row.leftPercent;
+  const color = meterColor(row.leftPercent, rowPace, spent);
+  const useGauges = layoutMenuActive(layout) && layout.gaugeMeters;
+  const numbers = quotaView(layout) === "numbers";
+  if (condensedGauges(layout)) {
+    const label = metricLabel(row.label);
+    const goalNote = goal ? `${goalLabel} ${Math.round(goalPercent)}%` : "";
+    const hint = [label, headline, reset, spent ? m.limit_reached() : note || warmup, goalNote].filter(Boolean).join(" · ");
+    return (
+      <Hint align="center" content={hint}>
+        <button type="button" className="gauge-cell" data-color={color} data-face={numbers ? "number" : undefined} aria-label={hint} onClick={onToggleShowAs}>
+          <span className="gauge-cell-label">
+            {spent || behind ? <MdiFire className="size-[var(--icon-note)] shrink-0 text-meter-red" /> : null}
+            <span>{label}</span>
+          </span>
+          <span className="gauge-cell-dial">
+            {numbers ? null : <span className="gauge-cell-arc"><GaugeArc used={fill} tick={showPace ? tick : null} /></span>}
+            <span className="gauge-cell-value">{gaugeFigure(shown)}</span>
+          </span>
+          <span className="gauge-cell-reset">{resetShort(row, layout.resetTimes, nowMs, resetOpts)}</span>
+        </button>
+      </Hint>
+    );
+  }
   return (
-    <div className="flex flex-col gap-[var(--row-inner)] px-[var(--card-pad)] py-[var(--pad-bar-row)]">
-      <div className="flex items-center gap-[var(--gap-item)]">
+    <div className={cn("flex flex-col gap-[var(--row-inner)] px-[var(--card-pad)] py-[var(--pad-bar-row)]", useGauges && "quota-gauge-row")}>
+      <div className={cn("flex items-center gap-[var(--gap-item)]", useGauges && "quota-gauge-heading")}>
         <TruncatedText className={cn("font-semibold", demand ? "text-[length:var(--sz-demand)]" : "text-[length:var(--sz-label)]")}>{metricLabel(row.label)}</TruncatedText>
         {spent ? (
           <span className="ml-auto flex shrink-0 items-center gap-[var(--gap-inline)] text-[length:var(--sz-support)] text-label-2">
@@ -535,11 +659,31 @@ function UsageMetricRow({ demand, layout, nowMs, onToggleShowAs, row }: MetricRo
           </Hint>
         ) : null}
       </div>
+      {useGauges ? (
+        <>
+          <Hint align="center" content={headlineAlt}>
+            <button type="button" className="quota-gauge-button" aria-label={headline} onClick={onToggleShowAs}>
+              {numbers ? <QuotaNumber shown={shown} color={color} /> : (
+                <QuotaGauge
+                  used={fill}
+                  shown={shown}
+                  caption={layout.showAs === "used" ? m.used() : m.left()}
+                  color={color}
+                  tick={showPace ? tick : null}
+                />
+              )}
+            </button>
+          </Hint>
+          {row.headline === "value" ? <span className="quota-gauge-extra">{headline}</span> : null}
+          {reset ? <TruncatedText align="center" className="quota-gauge-reset text-label-2" hint={resetHint}>{reset}</TruncatedText> : null}
+        </>
+      ) : (
+        <>
       <div className="meter-wrap">
         <div className="meter" aria-hidden="true">
           <div
             className="meter-fill"
-            data-color={meterColor(row.leftPercent, rowPace, spent)}
+            data-color={color}
             data-empty={fill === 0 ? "true" : "false"}
             style={{ width: `${fill}%` }}
           />
@@ -563,6 +707,8 @@ function UsageMetricRow({ demand, layout, nowMs, onToggleShowAs, row }: MetricRo
           <TruncatedText align="end" className="text-label-2" hint={resetHint}>{reset}</TruncatedText>
         ) : null}
       </div>
+        </>
+      )}
       {goal ? (
         <div className="usage-goal mt-[var(--space-sm)]">
           <div className="flex items-center justify-between gap-[var(--gap-controls)] text-[length:var(--sz-badge)] text-label-2 tabular-nums">
@@ -589,10 +735,11 @@ interface TextRowProps {
   condensedTop: boolean;
   demand?: boolean;
   row: BlockRow | TextRowData;
+  singleLine?: boolean;
 }
 
 /** Unbounded row: no bar. Label on the left, the value (or block lines) right-aligned. */
-function TextRow({ condensedTop, demand, row }: TextRowProps) {
+function TextRow({ condensedTop, demand, row, singleLine = false }: TextRowProps) {
   const { metricLabel } = useI18n();
   const lines = row.kind === "block" ? row.body : [row.value];
   return (
@@ -605,13 +752,46 @@ function TextRow({ condensedTop, demand, row }: TextRowProps) {
       <span className={cn("shrink-0 font-semibold", demand ? "text-[length:var(--sz-demand)]" : "text-[length:var(--sz-label)]")}>{metricLabel(row.label)}</span>
       <span className="min-w-[var(--gap-controls)] flex-1" />
       <span className="flex min-w-0 max-w-full flex-col items-end gap-[var(--gap-tight)] text-right text-[length:var(--sz-support)] tabular-nums">
-        {lines.map((line, index) => (
-          <span key={index} className="max-w-full break-words [overflow-wrap:anywhere]">
-            {line}
-          </span>
-        ))}
+        {lines.map((line, index) =>
+          singleLine ? (
+            <TruncatedText key={index} align="end" className="max-w-full">{line}</TruncatedText>
+          ) : (
+            <span key={index} className="max-w-full break-words [overflow-wrap:anywhere]">
+              {line}
+            </span>
+          ),
+        )}
       </span>
     </div>
+  );
+}
+
+/** Text row drawn as a condensed indicator cell (Credits / Unavailable) in `textCells` presets. */
+function TextIndicatorCell({ row }: { row: BlockRow | TextRowData }) {
+  const { metricLabel } = useI18n();
+  const cell = textIndicatorCell(row);
+  if (!cell) return null;
+  const label = metricLabel(cell.label);
+  const hint = [label, ...cell.lines].join(" · ");
+  return (
+    <Hint align="center" content={hint}>
+      <div
+        className="gauge-cell"
+        data-color={cell.tone}
+        data-face="number"
+        data-long={cell.figure.length > 5 ? "true" : undefined}
+        aria-label={hint}
+        role="group"
+      >
+        <span className="gauge-cell-label">
+          <span>{label}</span>
+        </span>
+        <span className="gauge-cell-dial">
+          <span className="gauge-cell-value">{cell.figure}</span>
+        </span>
+        <span className="gauge-cell-reset">{cell.note}</span>
+      </div>
+    </Hint>
   );
 }
 
@@ -637,7 +817,7 @@ export function ErrorRow({ explained }: ErrorRowProps) {
     else sendCommand(action.cmd);
   }
   return (
-    <div className="flex flex-col gap-[var(--gap-stack)] px-[var(--card-pad)] py-[var(--pad-text-row)]">
+    <div className="error-row flex flex-col gap-[var(--gap-stack)] px-[var(--card-pad)] py-[var(--pad-text-row)]">
       <span className="text-[length:var(--sz-support)] font-semibold">{explained.title || m.couldn_t_update()}</span>
       {explained.hint ? (
         <span className="text-[length:var(--sz-badge)] leading-[var(--leading-note)] text-label-2">{explained.hint}</span>
@@ -713,7 +893,7 @@ interface WarningStripProps {
 function WarningStrip({ warning }: WarningStripProps) {
   return (
     <Hint align="start" content={warning.raw}>
-      <div className="mt-[var(--space-2xs)] flex items-start gap-[var(--gap-item)] border-t border-border px-[var(--card-pad)] pt-[var(--space-sm)] pb-[var(--space-2xs)] text-[length:var(--sz-badge)] leading-[var(--leading-note)] text-label-2">
+      <div className="warning-strip mt-[var(--space-2xs)] flex items-start gap-[var(--gap-item)] border-t border-border px-[var(--card-pad)] pt-[var(--space-sm)] pb-[var(--space-2xs)] text-[length:var(--sz-badge)] leading-[var(--leading-note)] text-label-2">
         <MdiAlert className="mt-[var(--space-px)] size-[var(--icon-dismiss)] shrink-0 text-notice" />
         <span>
           {warning.title}

@@ -325,5 +325,15 @@
   "popover_width_hint": "De três quartos a três vezes a largura original deste estilo, em pontos. Segure uma seta para ir mais rápido; a seta de restaurar volta à original.",
   "restore_popover_width": "Restaurar largura original",
   "increase_popover_width": "Aumentar largura",
-  "decrease_popover_width": "Diminuir largura"
+  "decrease_popover_width": "Diminuir largura",
+  "layout_menu": "Menu de layout",
+  "layout_menu_hint": "Mostra um seletor de Layout no rodapé para testar visualizações alternativas sem alterar o padrão.",
+  "switch_to_style": "Alternar para {style}",
+  "layout_preset": "Layout: {name}",
+  "layout_bars": "Padrão (Barras)",
+  "layout_bars_separate": "Barras, contas separadas",
+  "layout_gauges_condensed": "Velocímetros condensados",
+  "layout_numbers_condensed_separate": "Números condensados, contas separadas",
+  "layout_numbers_one_line": "Números em uma linha",
+  "unavailable": "Indisponível"
 }

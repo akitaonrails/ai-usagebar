@@ -45,6 +45,7 @@
   --red: #ff3b30;
   --orange: #ff9500;
   --green: #34c759;
+  --yellow-figure: #997a00;
   --incident-yellow: #8a5a00;
   --incident-orange: #b84a00;
   --accent: var(--blue);
@@ -214,6 +215,7 @@
   --red: #ff453a;
   --orange: #ff9f0a;
   --green: #30d158;
+  --yellow-figure: var(--yellow);
   --incident-yellow: var(--yellow);
   --incident-orange: var(--orange);
   --control-fill: rgba(255, 255, 255, 0.08);
@@ -1450,6 +1452,7 @@ body:has(.native-panel[data-os="windows"]) {
    the document, so the module applies the same decisions inline; these rules are where the
    policy lives. */
 [data-exporting] .header-action,
+[data-exporting] .header-actions-stack,
 [data-exporting] .grip {
   display: none;
 }
@@ -1888,3 +1891,369 @@ body:has(.native-panel[data-os="linux"][data-desktop="omarchy"]) {
     backdrop-filter: none;
   }
 }
+
+/* Opt-in Layout menu presets (1A–1F) for Classic and Native. Scoped so stock default stays unchanged. */
+.provider-page-link:hover > :not(.provider-page-arrow) { text-decoration: underline; text-underline-offset: 2px; }
+.provider-page-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+footer .footer-layout-button { flex-shrink: 0; gap: var(--space-px); }
+footer .footer-layout-button svg:first-child { width: var(--icon-menu); height: var(--icon-menu); }
+
+.account-gauge-grid { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(160px, 1fr); gap: var(--section-gap); overflow-x: auto; padding-bottom: var(--space-xs); overscroll-behavior-x: contain; }
+.account-gauge-column { min-width: 0; }
+.account-gauge-column > section { height: 100%; }
+.account-gauge-column header { flex-wrap: wrap; }
+.account-gauge-column header > div { max-width: 100%; flex-wrap: wrap; }
+.gauge-card-surface { position: relative; }
+.gauge-card-actions { position: absolute; top: var(--space-2xs); left: var(--space-2xs); right: var(--space-2xs); display: flex; justify-content: space-between; z-index: 1; pointer-events: none; }
+.gauge-card-actions > * { pointer-events: auto; }
+.gauge-card-actions .icon-btn:focus-visible { outline-offset: -2px; }
+.gauge-card-surface .quota-gauge-heading { padding-inline: 24px; }
+.quota-gauge-heading { flex-direction: column; justify-content: center; min-height: 32px; text-align: center; }
+.quota-gauge-heading > span { margin-left: 0; max-width: 100%; }
+.quota-gauge-button { display: block; width: min(100%, 180px); margin: 0 auto; padding: 0; border: 0; background: transparent; color: inherit; border-radius: var(--radius-md); }
+.quota-gauge-button:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.quota-gauge { position: relative; width: 100%; --quota-gauge-color: var(--green); }
+.quota-gauge[data-color="green"] { --quota-gauge-color: var(--green); }
+.quota-gauge[data-color="yellow"] { --quota-gauge-color: var(--yellow); }
+.quota-gauge[data-color="orange"] { --quota-gauge-color: var(--orange); }
+.quota-gauge[data-color="red"] { --quota-gauge-color: var(--red); }
+.quota-gauge[data-color="blue"] { --quota-gauge-color: var(--blue); }
+.quota-gauge svg { display: block; width: 100%; height: auto; }
+.quota-gauge-track, .quota-gauge-fill { fill: none; stroke-width: 8; stroke-linecap: round; }
+.quota-gauge-track { stroke: var(--fill-quaternary); }
+.quota-gauge-tick { stroke: var(--label-2); stroke-width: 1.5; }
+.quota-gauge-readout { fill: var(--label-1); font-variant-numeric: tabular-nums; }
+.quota-gauge-value { font-size: 24px; font-weight: 600; }
+.quota-gauge-caption { font-size: 11px; fill: var(--label-2); }
+.quota-gauge-reset, .quota-gauge-extra { display: block; text-align: center; font-size: var(--sz-support); font-variant-numeric: tabular-nums; }
+
+@supports (grid-template-rows: subgrid) {
+  .account-gauge-grid { grid-template-rows: auto 1fr; row-gap: var(--header-card-gap); }
+  .account-gauge-column, .account-gauge-column > section { display: grid; grid-row: span 2; grid-template-rows: subgrid; }
+}
+
+.gauge-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--gauge-cell-min), 1fr)); }
+.gauge-strip:empty { display: none; }
+.gauge-strip > :not(.gauge-cell):not(:has(> .gauge-cell)) { grid-column: 1 / -1; }
+.gauge-cell { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: var(--space-px); width: 100%; min-width: 0; padding: var(--space-xs); border: 0; border-radius: var(--radius-md); background: transparent; color: inherit; font: inherit; --quota-gauge-color: var(--green); }
+.gauge-cell[data-color="green"] { --quota-gauge-color: var(--green); }
+.gauge-cell[data-color="yellow"] { --quota-gauge-color: var(--yellow); }
+.gauge-cell[data-color="orange"] { --quota-gauge-color: var(--orange); }
+.gauge-cell[data-color="red"] { --quota-gauge-color: var(--red); }
+.gauge-cell[data-color="blue"] { --quota-gauge-color: var(--blue); }
+.gauge-cell:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.gauge-cell-label { display: flex; align-items: center; justify-content: center; gap: var(--space-2xs); max-width: 100%; font-size: var(--sz-badge); font-weight: 600; }
+.gauge-cell-label > span, .gauge-cell-reset { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gauge-cell-dial { position: relative; display: flex; align-items: center; justify-content: center; gap: var(--space-2xs); width: var(--gauge-dial); max-width: 100%; }
+.gauge-cell-arc { display: block; width: 100%; }
+.gauge-cell-arc svg { display: block; width: 100%; height: auto; }
+.gauge-cell-arc :is(.quota-gauge-track, .quota-gauge-fill) { stroke-width: var(--gauge-stroke); }
+.gauge-cell-value { position: absolute; inset: auto 0 var(--gauge-value-lift) 0; text-align: center; font-size: var(--gauge-value-size); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.gauge-cell-reset { max-width: 100%; font-size: var(--sz-badge); color: var(--label-2); font-variant-numeric: tabular-nums; }
+.gauge-cell-reset:empty { display: none; }
+
+[data-gauge-density] section[data-card-id] > header > div { flex-wrap: nowrap; overflow: hidden; white-space: nowrap; }
+[data-gauge-density] header .provider-stale { flex-shrink: 1000000; min-width: 4em; overflow: hidden; text-overflow: ellipsis; }
+[data-gauge-density] header .provider-plan { flex-shrink: 100000; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Condensed expander ordering (1F): always gauges -> always other rows -> expander -> demand gauges -> demand other rows -> warning. */
+[data-gauge-density="condensed"] { --gauge-cell-min: 72px; --gauge-dial: 80px; --gauge-stroke: 10; --gauge-value-size: 16px; --gauge-value-lift: 5px; }
+[data-gauge-density="condensed"] :is(.card-surface, .lifted-surface) { display: grid; grid-template-columns: repeat(auto-fit, minmax(var(--gauge-cell-min), 1fr)); }
+[data-gauge-density="condensed"] .gauge-strip { display: contents; }
+[data-gauge-density="condensed"] .gauge-strip > :not(.gauge-cell):not(:has(> .gauge-cell)) { order: 1; }
+[data-gauge-density="condensed"] :is(.card-surface, .lifted-surface) > :not(.gauge-strip) { grid-column: 1 / -1; order: 2; }
+[data-gauge-density="condensed"] .gauge-strip[data-row-set="demand"] > * { order: 3; }
+[data-gauge-density="condensed"] .gauge-strip[data-row-set="demand"] > :not(.gauge-cell):not(:has(> .gauge-cell)) { order: 4; }
+[data-gauge-density="condensed"] :is(.card-surface, .lifted-surface) > .warning-strip { order: 5; }
+
+[data-gauge-density="mega"] { --gauge-cell-min: 54px; --gauge-dial: 54px; --gauge-stroke: 13; --gauge-value-size: 12px; --gauge-value-lift: 2px; }
+[data-gauge-density="mega"] .gauge-cell { padding-block: var(--space-2xs); }
+:is([data-gauge-density="mega"], [data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-cell-reset { display: none; }
+:is([data-gauge-density="mega"], [data-gauge-density="giga"], [data-gauge-density="tera"]) :is(.card-surface, .lifted-surface) > button[aria-expanded] { display: none; }
+:is([data-gauge-density="mega"], [data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-strip:not(:empty) ~ .gauge-strip { display: none; }
+:is([data-gauge-density="mega"], [data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-strip:has(.gauge-cell) > :not(.gauge-cell):not(:has(> .gauge-cell)) { display: none; }
+
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) { --section-gap: var(--space-2xs); --gauge-dial: 22px; --gauge-stroke: 22; --gauge-value-size: var(--sz-label); }
+section[data-card-id]:is([data-gauge-density="giga"], [data-gauge-density="tera"]) { display: grid; grid-template-columns: minmax(72px, 1fr) auto; grid-template-rows: none; align-items: center; column-gap: var(--gap-inline); row-gap: 0; }
+section[data-card-id]:is([data-gauge-density="giga"], [data-gauge-density="tera"]) > header { grid-column: 1; min-width: 0; padding-block: 0; padding-right: 0; }
+section[data-card-id]:is([data-gauge-density="giga"], [data-gauge-density="tera"]) > :is(.card-surface, .lifted-surface) { grid-column: 2; grid-row: 1; min-width: 0; padding-block: 0; }
+section[data-card-id]:is([data-gauge-density="giga"], [data-gauge-density="tera"]) > .card-surface { background: none; box-shadow: none; }
+section[data-card-id]:is([data-gauge-density="giga"], [data-gauge-density="tera"]) > :not(header):not(.card-surface):not(.lifted-surface) { grid-column: 1 / -1; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) header :is(.provider-plan, .flex-1) { display: none; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) header .provider-stale { min-width: 2.8em; text-overflow: clip; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) :is(.card-surface, .lifted-surface) > :not(.gauge-strip) { display: none; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-strip { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 var(--gap-item); padding-right: var(--card-pad); }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-strip > :not(.gauge-cell):not(:has(> .gauge-cell)) ~ * { display: none; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-strip > :not(.gauge-cell):not(:has(> .gauge-cell)),
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-strip > .relative:not(:has(> .gauge-cell)) > div { padding: 0; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-cell { flex-direction: row; width: auto; padding: var(--space-2xs) 0; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-cell-label { display: none; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-cell-dial { width: auto; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-cell-arc { width: var(--gauge-dial); }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .gauge-cell-value { position: static; }
+
+[data-gauge-density="tera"] { --gauge-value-size: var(--sz-support); }
+[data-gauge-density="tera"] .gauge-cell-arc { display: none; }
+[data-gauge-density="tera"] .gauge-cell[data-color="yellow"] .gauge-cell-value { color: var(--yellow-figure); }
+[data-gauge-density="tera"] .gauge-cell[data-color="orange"] .gauge-cell-value { color: var(--orange); }
+[data-gauge-density="tera"] .gauge-cell[data-color="red"] .gauge-cell-value { color: var(--red); }
+
+[data-gauge-density] .account-gauge-grid { grid-auto-flow: row; grid-auto-columns: auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: var(--space-xs); overflow-x: visible; padding-bottom: 0; }
+[data-gauge-density] .account-gauge-column { display: block; grid-row: auto; }
+[data-gauge-density] .account-gauge-column > section { grid-row: auto; height: auto; }
+:is([data-gauge-density="condensed"], [data-gauge-density="mega"]) .account-gauge-column > section { display: flex; }
+.account-gauge-group[data-gauge-density="condensed"] > header .provider-name { font-size: calc(var(--sz-header) + 1px); }
+:is([data-gauge-density="mega"], [data-gauge-density="giga"], [data-gauge-density="tera"]) .account-gauge-column .provider-icon { display: none; }
+[data-gauge-density="condensed"] .account-gauge-column header { flex-wrap: nowrap; padding-left: calc(var(--card-pad) + var(--space-sm)); }
+:is([data-gauge-density="mega"], [data-gauge-density="giga"]) .account-gauge-column header { flex-wrap: nowrap; padding-left: calc(var(--card-pad) + var(--sz-icon) + var(--gap-inline)); }
+[data-gauge-density] .account-gauge-column header > div { flex-wrap: nowrap; }
+:is([data-gauge-density="giga"], [data-gauge-density="tera"]) .account-gauge-grid { gap: 0; }
+.account-gauge-group[data-gauge-density="tera"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--gap-item);
+}
+.account-gauge-group[data-gauge-density="tera"] > header {
+  padding-block: var(--space-2xs);
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--gap-inline);
+  row-gap: var(--space-2xs);
+  min-width: 0;
+  padding-top: var(--space-2xs);
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column {
+  display: flex;
+  align-items: center;
+  flex: 1 0 auto;
+  gap: var(--gap-inline);
+  font-size: var(--sz-support);
+  font-variant-numeric: tabular-nums;
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column:last-child {
+  flex-grow: 0;
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column:not(:last-child)::after {
+  content: "|";
+  margin-inline: auto;
+  color: var(--label-3);
+  font-size: var(--sz-badge);
+  line-height: 1;
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column > section {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--gap-inline);
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column header {
+  padding: 0;
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column .provider-name {
+  font-size: var(--sz-support);
+  font-weight: 500;
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column .provider-stale {
+  font-size: var(--sz-badge);
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column .reset-credits-button {
+  height: auto;
+  padding-block: 1px;
+  padding-inline: var(--space-xs);
+  font-size: var(--sz-badge);
+  line-height: 1.25;
+}
+.account-gauge-group[data-gauge-density="tera"] .account-gauge-column .gauge-strip {
+  padding-right: 0;
+}
+
+.provider-error { display: none; }
+
+/* Condensed numbers (grouped): nested provider & account boxes, 50% intermediate provider
+   box tone, compact paddings (tray/provider/footer 4px, account 2px, headers/kpi 0, text/error
+   1px), 12px/10px/8px/18px typography, 32px KPI min-width, stacked Copy/Settings actions,
+   and account error beside name above stale. Applies uniformly to all providers. */
+:root:has([data-layout-preset="numbers-condensed"]) {
+  --panel-pad: 4px;
+}
+[data-layout-preset="numbers-condensed"] {
+  --section-gap: 4px;
+  --card-pad: 4px;
+  --account-box-bg: color-mix(in srgb, var(--card) 94%, var(--label-1) 6%);
+  --box-border: color-mix(in srgb, var(--label-3) 45%, transparent);
+}
+.flex-col[data-layout-preset="numbers-condensed"] {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 4px;
+}
+.flex-col[data-layout-preset="numbers-condensed"] > div:has(> .account-gauge-group) {
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+}
+.flex-col[data-layout-preset="numbers-condensed"] > div:has(> section[data-card-id]) {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.account-gauge-group[data-layout-preset="numbers-condensed"] {
+  padding: 4px;
+  border-radius: calc(var(--card-radius) + 4px);
+  background: color-mix(in srgb, var(--account-box-bg) 50%, var(--surface));
+  border: 1px solid var(--box-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+}
+.account-gauge-group[data-layout-preset="numbers-condensed"] > header {
+  padding: 0;
+}
+.account-gauge-group[data-layout-preset="numbers-condensed"] > header .provider-name {
+  font-size: 12px;
+}
+.account-gauge-group[data-layout-preset="numbers-condensed"] .account-gauge-grid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 4px;
+}
+.account-gauge-group[data-layout-preset="numbers-condensed"] .account-gauge-column {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  padding: 2px;
+  border-radius: calc(var(--card-radius) + 2px);
+  background: var(--account-box-bg);
+  border: 1px solid var(--box-border);
+  gap: var(--space-xs);
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--gap-inline);
+  padding: 0;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header .provider-name {
+  font-size: 10px;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > div {
+  margin-right: auto;
+  display: grid;
+  grid-template-columns: auto auto;
+  column-gap: var(--gap-inline);
+  row-gap: 1px;
+  align-items: baseline;
+  overflow: visible;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > div > :first-child {
+  grid-column: 1;
+  grid-row: 1;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > div > .provider-error {
+  display: inline;
+  grid-column: 2;
+  grid-row: 1;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > div > .provider-plan {
+  grid-column: 1;
+  grid-row: 2;
+  font-size: 8px;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > div > .provider-plan > span {
+  font-size: inherit;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > div > .provider-plan .provider-page-arrow {
+  width: 1em;
+  height: 1em;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > div > .provider-stale {
+  grid-column: 2;
+  grid-row: 2;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > .flex-1 {
+  display: none;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > .header-actions-stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  align-self: stretch;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > .header-actions-stack > button.header-action {
+  flex: 1 1 0;
+  width: 18px;
+  height: auto;
+  min-height: 11px;
+  padding: 0;
+  border-radius: 3px;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > header > .header-actions-stack > button.header-action svg {
+  width: 11px;
+  height: 11px;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] > :is(.card-surface, .lifted-surface) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: space-evenly;
+  flex: 1 1 auto;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] .gauge-strip {
+  display: contents;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] .gauge-cell {
+  width: auto;
+  min-width: 32px;
+  padding: 0;
+  flex: 0 0 auto;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] .gauge-cell[data-face="number"] {
+  --gauge-value-size: 18px;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] :is(.error-row, .warning-strip),
+[data-layout-preset="numbers-condensed"] section[data-card-id] .gauge-strip > .relative:not(:has(> .gauge-cell)) > div,
+[data-layout-preset="numbers-condensed"] section[data-card-id] .gauge-strip > :not(.gauge-cell):not(.relative) {
+  padding: 1px;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] :is(.card-surface, .lifted-surface) > :not(.gauge-strip),
+[data-layout-preset="numbers-condensed"] section[data-card-id] .gauge-strip > :not(.gauge-cell):not(:has(> .gauge-cell)) {
+  flex: 1 0 100%;
+}
+[data-layout-preset="numbers-condensed"] section[data-card-id] :is(.card-surface, .lifted-surface):has(.gauge-cell) .error-row {
+  display: none;
+}
+
+.quota-number { display: block; padding-block: var(--space-xs); text-align: center; font-size: 28px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; }
+.gauge-cell[data-face="number"] .gauge-cell-dial { width: auto; }
+.gauge-cell[data-face="number"] .gauge-cell-value { position: static; }
+.quota-number, .gauge-cell[data-face="number"] .gauge-cell-value { color: var(--green); transition: none; animation: none; }
+.quota-number[data-color="green"], .gauge-cell[data-face="number"][data-color="green"] .gauge-cell-value { color: var(--green); }
+.quota-number[data-color="yellow"], .gauge-cell[data-face="number"][data-color="yellow"] .gauge-cell-value { color: var(--yellow-figure); }
+.quota-number[data-color="orange"], .gauge-cell[data-face="number"][data-color="orange"] .gauge-cell-value { color: var(--orange); }
+.quota-number[data-color="red"], .gauge-cell[data-face="number"][data-color="red"] .gauge-cell-value { color: var(--red); }
+.quota-number[data-color="blue"], .gauge-cell[data-face="number"][data-color="blue"] .gauge-cell-value { color: var(--blue); }
+.gauge-cell[data-face="number"][data-color="neutral"] .gauge-cell-value { color: var(--label-1); }
+.gauge-cell[data-face="number"][data-color="muted"] .gauge-cell-value { color: var(--label-3); }
+.gauge-cell[role="group"] .gauge-cell-value { white-space: nowrap; }
+.gauge-cell[role="group"][data-long="true"] .gauge-cell-value { font-size: calc(var(--gauge-value-size) * 0.8); }
+[data-gauge-density="condensed"] .gauge-cell[data-face="number"] { --gauge-value-size: 20px; }
+[data-gauge-density="mega"] .gauge-cell[data-face="number"] { --gauge-value-size: 15px; }

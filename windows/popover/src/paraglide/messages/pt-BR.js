@@ -126,6 +126,14 @@
 /** @typedef {{}} LaterInputs */
 /** @typedef {{ version: NonNullable<unknown> }} Latest_VersionInputs */
 /** @typedef {{}} Launch_At_LoginInputs */
+/** @typedef {{}} Layout_BarsInputs */
+/** @typedef {{}} Layout_Bars_SeparateInputs */
+/** @typedef {{}} Layout_Gauges_CondensedInputs */
+/** @typedef {{}} Layout_MenuInputs */
+/** @typedef {{}} Layout_Menu_HintInputs */
+/** @typedef {{}} Layout_Numbers_Condensed_SeparateInputs */
+/** @typedef {{}} Layout_Numbers_One_LineInputs */
+/** @typedef {{ name: NonNullable<unknown> }} Layout_PresetInputs */
 /** @typedef {{}} LeftInputs */
 /** @typedef {{}} LicenseInputs */
 /** @typedef {{}} LightInputs */
@@ -274,6 +282,7 @@
 /** @typedef {{}} Start_At_LoginInputs */
 /** @typedef {{}} Startup_Appearance_And_MoreInputs */
 /** @typedef {{}} StatusInputs */
+/** @typedef {{ style: NonNullable<unknown> }} Switch_To_StyleInputs */
 /** @typedef {{}} SystemInputs */
 /** @typedef {{}} ThemeInputs */
 /** @typedef {{}} This_BuildInputs */
@@ -289,6 +298,7 @@
 /** @typedef {{}} Try_Refresh_In_A_MinuteInputs */
 /** @typedef {{}} Turn_On_A_Provider_In_CustomizeInputs */
 /** @typedef {{}} Turn_One_On_In_CustomizeInputs */
+/** @typedef {{}} UnavailableInputs */
 /** @typedef {{}} UnstarInputs */
 /** @typedef {{}} Unstar_From_Menu_BarInputs */
 /** @typedef {{}} Up_To_2_Stars_Per_ProviderInputs */
@@ -831,6 +841,38 @@ export const latest_version = /** @type {(inputs: Latest_VersionInputs) => Local
 
 export const launch_at_login = /** @type {(inputs: Launch_At_LoginInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Iniciar ao entrar`)
+};
+
+export const layout_bars = /** @type {(inputs: Layout_BarsInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Padrão (Barras)`)
+};
+
+export const layout_bars_separate = /** @type {(inputs: Layout_Bars_SeparateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Barras, contas separadas`)
+};
+
+export const layout_gauges_condensed = /** @type {(inputs: Layout_Gauges_CondensedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Velocímetros condensados`)
+};
+
+export const layout_menu = /** @type {(inputs: Layout_MenuInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Menu de layout`)
+};
+
+export const layout_menu_hint = /** @type {(inputs: Layout_Menu_HintInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Mostra um seletor de Layout no rodapé para testar visualizações alternativas sem alterar o padrão.`)
+};
+
+export const layout_numbers_condensed_separate = /** @type {(inputs: Layout_Numbers_Condensed_SeparateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Números condensados, contas separadas`)
+};
+
+export const layout_numbers_one_line = /** @type {(inputs: Layout_Numbers_One_LineInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Números em uma linha`)
+};
+
+export const layout_preset = /** @type {(inputs: Layout_PresetInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Layout: ${i?.name}`)
 };
 
 export const left = /** @type {(inputs: LeftInputs) => LocalizedString} */ () => {
@@ -1425,6 +1467,10 @@ export const status = /** @type {(inputs: StatusInputs) => LocalizedString} */ (
 	return /** @type {LocalizedString} */ (`Status`)
 };
 
+export const switch_to_style = /** @type {(inputs: Switch_To_StyleInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`Alternar para ${i?.style}`)
+};
+
 export const system = /** @type {(inputs: SystemInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Sistema`)
 };
@@ -1483,6 +1529,10 @@ export const turn_on_a_provider_in_customize = /** @type {(inputs: Turn_On_A_Pro
 
 export const turn_one_on_in_customize = /** @type {(inputs: Turn_One_On_In_CustomizeInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`Ligue um em Personalizar.`)
+};
+
+export const unavailable = /** @type {(inputs: UnavailableInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`Indisponível`)
 };
 
 export const unstar = /** @type {(inputs: UnstarInputs) => LocalizedString} */ () => {

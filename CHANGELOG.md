@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Added
+
+- **Tray popover: opt-in Layout menu with modular presets and quick shortcuts.**
+  Adds a **Layout menu** toggle under Settings → Appearance (off by default,
+  leaving the stock default view unchanged) that shows a footer layout picker
+  in both Classic and Native styles. Discovers layout presets from
+  `windows/popover/src/layouts/*.js` (`Default (Bars)`, `Bars, separate accounts`,
+  `Condensed gauges`, `Condensed numbers`, `Condensed numbers, separate accounts`,
+  and `Numbers on one line`) and places quick **Switch to Native / Classic** and
+  **Popover width** shortcuts (hidden on Linux) at the top of the menu.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

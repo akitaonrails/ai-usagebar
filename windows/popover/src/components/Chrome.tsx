@@ -16,6 +16,7 @@ import MdiRestore from "~icons/mdi/restore";
 import MdiTune from "~icons/mdi/tune-variant";
 import { Hint } from "@/components/Hint";
 import { IconButton } from "@/components/IconButton";
+import { LayoutMenu } from "@/components/LayoutMenu";
 import { TruncatedText } from "@/components/TruncatedText";
 import {
   DropdownMenu,
@@ -71,6 +72,7 @@ export function TopBar({ onBack, onDetect, onReset, resetArmed, resetLabel, titl
 }
 
 interface FooterProps {
+  layoutPreset?: string | null;
   notice?: { failed: boolean; text: string } | null;
   nowMs: number;
   optionsOpen: boolean;
@@ -82,6 +84,8 @@ interface FooterProps {
   onOpenCustomize: () => void;
   onOpenSettings: () => void;
   onOptionsOpenChange: (open: boolean) => void;
+  onSelectLayoutPreset?: (id: string) => void;
+  onSelectPopoverStyle?: (style: PopoverStyle) => void;
 }
 
 /**
@@ -91,6 +95,7 @@ interface FooterProps {
  * failed, on the same line as the Options capsule.
  */
 export function Footer({
+  layoutPreset,
   notice,
   nowMs,
   optionsOpen,
@@ -102,6 +107,8 @@ export function Footer({
   onOpenCustomize,
   onOpenSettings,
   onOptionsOpenChange,
+  onSelectLayoutPreset,
+  onSelectPopoverStyle,
 }: FooterProps) {
   const { language } = useI18n();
   const nextLabel = nextUpdateLabel(payload, nowMs, language);
@@ -135,6 +142,15 @@ export function Footer({
         >
           {notice.text}
         </span>
+      ) : null}
+      {layoutPreset && onSelectLayoutPreset ? (
+        <LayoutMenu
+          payload={payload}
+          popoverStyle={popoverStyle}
+          selected={layoutPreset}
+          onSelect={onSelectLayoutPreset}
+          onSelectPopoverStyle={onSelectPopoverStyle}
+        />
       ) : null}
       <DropdownMenu modal={false} open={optionsOpen} onOpenChange={onOptionsOpenChange}>
         <DropdownMenuTrigger asChild>

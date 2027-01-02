@@ -1,13 +1,16 @@
+import type { ComponentProps } from "react";
 import MdiTune from "~icons/mdi/tune-variant";
+import { AccountGaugeGrid } from "@/components/AccountGaugeGrid";
 import { HintCard } from "@/components/HintCard";
 import { ErrorRow, ProviderSection } from "@/components/ProviderSection";
 import type { RowAction } from "@/components/RowMenu";
 import { UpdateBanner } from "@/components/UpdateBanner";
-import { SortableItem, VerticalDnd } from "@/components/dnd";
+import { GridDnd, SortableItem, VerticalDnd } from "@/components/dnd";
 import type { Card, Layout, Payload } from "@/lib/types";
 import { m } from "@/paraglide/messages.js";
 import { useI18n } from "@/lib/i18n";
-import { activeAccountTab, accountSwitchFor, expandGroupOrder, explainError, groupDisplayName, providerGroups, updateBannerPending } from "../model.js";
+import { activeAccountTab, accountSwitchFor, layoutMenuActive, condensedGauges, dashboardGroups, expandGroupOrder, explainError, groupDisplayName, reorderGroupAccounts, updateBannerPending } from "../model.js";
+import { activeLayoutPreset } from "../layoutPresets.js";
 import { Hint } from "@/components/Hint";
 
 interface DashboardProps {
@@ -109,11 +112,14 @@ export function Dashboard({
       </>
     );
   }
-  const groups = providerGroups(visible);
+  const customLayout = layoutMenuActive(layout);
+  const preset = activeLayoutPreset(layout);
+  const OuterDnd = preset.id === "numbers-condensed" ? GridDnd : VerticalDnd;
+  const groups = dashboardGroups(visible, layout, payload.providers, language);
   // Decision 2: the group names itself with the catalog's name; a card without
   // a catalog row (a custom provider) keeps the card's title.
   const nameOf = (group: { id: string; cards: Card[] }) =>
-    groupDisplayName(group, payload.providers);
+    groups.find((item) => item.id === group.id)?.name ?? groupDisplayName(group, payload.providers);
   const activeCardOf = (group: { id: string; cards: Card[] }) => {
     const id = activeAccountTab(group.cards, layout, group.id, payload.primary);
     return group.cards.find((card) => card.id === id) ?? group.cards[0];
@@ -121,7 +127,7 @@ export function Dashboard({
   return (
     <>
     <DashboardBanners hint={hint} payload={payload} onDismissHint={onDismissHint} onOpenCustomize={onOpenCustomize} />
-    <VerticalDnd
+    <OuterDnd
       items={groups.map((group) => group.id)}
       onReorder={(groupIds) => onReorder(expandGroupOrder(groups, groupIds))}
       overlay={(id) => {
@@ -139,37 +145,59 @@ export function Dashboard({
         );
       }}
     >
-      <div className="flex flex-col gap-[var(--section-gap)]">
+      <div className="flex flex-col gap-[var(--section-gap)]" data-gauge-density={condensedGauges(layout)} data-layout-preset={preset.id}>
         {groups.map((group) => {
           const card = activeCardOf(group);
+          const multi = group.cards.length > 1;
           const name = nameOf(group);
           return (
             <SortableItem key={group.id} id={group.id}>
-              {({ attributes, listeners }) => (
-                <ProviderSection
-                  account={accountSwitchFor(card.id, payload.accounts)}
-                  card={card}
-                  group={{ name, cards: group.cards.map((item) => ({ id: item.id, title: item.title })), activeId: card.id, onSelect: (cardId) => onSelectAccount(group.id, cardId) }}
-                  handle={{ attributes, listeners }}
-                  layout={layout}
-                  nowMs={nowMs}
-                  onCustomize={() => onCustomizeProvider(card.id)}
-                  onCopyImage={() => onCopyImage(card.id)}
-                  onRowAction={(key, action) => onRowAction(card.id, key, action)}
-                  onRowMenuOpenChange={onRowMenuOpenChange}
-                  onSwitchAccount={() => {
-                    const account = accountSwitchFor(card.id, payload.accounts);
-                    if (account) onSwitchAccount(account.vendor, account.label);
-                  }}
-                  onToggleCollapse={() => onToggleCollapse(card.id)}
-                  onToggleShowAs={onToggleShowAs}
-                />
-              )}
+              {({ attributes, listeners }) => {
+                const renderCard = (item: Card, title?: string, inGrid = false, cardHandle?: ComponentProps<typeof ProviderSection>["handle"]) => (
+                  <ProviderSection
+                    account={accountSwitchFor(item.id, payload.accounts)}
+                    card={item}
+                    title={title || (customLayout && layout.groupAccounts === false ? name : undefined)}
+                    gridColumn={inGrid}
+                    group={!inGrid
+                      ? { name, cards: group.cards.map((entry) => ({ id: entry.id, title: entry.title })), activeId: item.id, onSelect: (cardId) => onSelectAccount(group.id, cardId) }
+                      : undefined}
+                    handle={inGrid ? cardHandle : { attributes, listeners }}
+                    layout={layout}
+                    nowMs={nowMs}
+                    onCustomize={() => onCustomizeProvider(item.id)}
+                    onCopyImage={() => onCopyImage(item.id)}
+                    onRowAction={(key, action) => onRowAction(item.id, key, action)}
+                    onRowMenuOpenChange={onRowMenuOpenChange}
+                    onSwitchAccount={() => {
+                      const account = accountSwitchFor(item.id, payload.accounts);
+                      if (account) onSwitchAccount(account.vendor, account.label);
+                    }}
+                    onToggleCollapse={() => onToggleCollapse(item.id)}
+                    onToggleShowAs={onToggleShowAs}
+                  />
+                );
+                if (customLayout && layout.gaugeMeters && layout.groupAccounts !== false && multi) {
+                  return (
+                    <AccountGaugeGrid
+                      name={name}
+                      cards={group.cards}
+                      layout={layout}
+                      nowMs={nowMs}
+                      handle={{ attributes, listeners }}
+                      onReorderAccounts={(cardIds) => onReorder(reorderGroupAccounts(groups, group.id, cardIds))}
+                    >
+                      {(item, title, cardHandle) => renderCard(item, title, true, cardHandle)}
+                    </AccountGaugeGrid>
+                  );
+                }
+                return renderCard(card);
+              }}
             </SortableItem>
           );
         })}
       </div>
-    </VerticalDnd>
+    </OuterDnd>
     </>
   );
 }

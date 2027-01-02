@@ -325,5 +325,15 @@
   "popover_width_hint": "De tres cuartos al triple del ancho original de este estilo, en puntos. Mantén pulsada una flecha para ir más rápido; la flecha de restaurar vuelve al original.",
   "restore_popover_width": "Restaurar ancho original",
   "increase_popover_width": "Aumentar ancho",
-  "decrease_popover_width": "Reducir ancho"
+  "decrease_popover_width": "Reducir ancho",
+  "layout_menu": "Menú de diseño",
+  "layout_menu_hint": "Muestra un selector de diseño en el pie para probar vistas alternativas sin cambiar el diseño predeterminado.",
+  "switch_to_style": "Cambiar a {style}",
+  "layout_preset": "Diseño: {name}",
+  "layout_bars": "Predeterminado (Barras)",
+  "layout_bars_separate": "Barras, cuentas separadas",
+  "layout_gauges_condensed": "Indicadores condensados",
+  "layout_numbers_condensed_separate": "Números condensados, cuentas separadas",
+  "layout_numbers_one_line": "Números en una línea",
+  "unavailable": "No disponible"
 }

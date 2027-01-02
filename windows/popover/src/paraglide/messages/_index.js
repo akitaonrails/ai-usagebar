@@ -128,6 +128,14 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} LaterInputs */
 /** @typedef {{ version: NonNullable<unknown> }} Latest_VersionInputs */
 /** @typedef {{}} Launch_At_LoginInputs */
+/** @typedef {{}} Layout_BarsInputs */
+/** @typedef {{}} Layout_Bars_SeparateInputs */
+/** @typedef {{}} Layout_Gauges_CondensedInputs */
+/** @typedef {{}} Layout_MenuInputs */
+/** @typedef {{}} Layout_Menu_HintInputs */
+/** @typedef {{}} Layout_Numbers_Condensed_SeparateInputs */
+/** @typedef {{}} Layout_Numbers_One_LineInputs */
+/** @typedef {{ name: NonNullable<unknown> }} Layout_PresetInputs */
 /** @typedef {{}} LeftInputs */
 /** @typedef {{}} LicenseInputs */
 /** @typedef {{}} LightInputs */
@@ -276,6 +284,7 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Start_At_LoginInputs */
 /** @typedef {{}} Startup_Appearance_And_MoreInputs */
 /** @typedef {{}} StatusInputs */
+/** @typedef {{ style: NonNullable<unknown> }} Switch_To_StyleInputs */
 /** @typedef {{}} SystemInputs */
 /** @typedef {{}} ThemeInputs */
 /** @typedef {{}} This_BuildInputs */
@@ -291,6 +300,7 @@ import { getLocale, experimentalStaticLocale } from "../runtime.js"
 /** @typedef {{}} Try_Refresh_In_A_MinuteInputs */
 /** @typedef {{}} Turn_On_A_Provider_In_CustomizeInputs */
 /** @typedef {{}} Turn_One_On_In_CustomizeInputs */
+/** @typedef {{}} UnavailableInputs */
 /** @typedef {{}} UnstarInputs */
 /** @typedef {{}} Unstar_From_Menu_BarInputs */
 /** @typedef {{}} Up_To_2_Stars_Per_ProviderInputs */
@@ -2357,6 +2367,134 @@ export const launch_at_login = /** @type {((inputs?: Launch_At_LoginInputs, opti
 	if (locale === "ko") return __ko.launch_at_login(inputs)
 	if (locale === "es") return __es.launch_at_login(inputs)
 	return __en.launch_at_login(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Default (Bars)" |
+*
+* @param {Layout_BarsInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_bars = /** @type {((inputs?: Layout_BarsInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_BarsInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_bars(inputs)
+	if (locale === "ko") return __ko.layout_bars(inputs)
+	if (locale === "es") return __es.layout_bars(inputs)
+	return __en.layout_bars(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Bars, separate accounts" |
+*
+* @param {Layout_Bars_SeparateInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_bars_separate = /** @type {((inputs?: Layout_Bars_SeparateInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_Bars_SeparateInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_bars_separate(inputs)
+	if (locale === "ko") return __ko.layout_bars_separate(inputs)
+	if (locale === "es") return __es.layout_bars_separate(inputs)
+	return __en.layout_bars_separate(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Condensed gauges" |
+*
+* @param {Layout_Gauges_CondensedInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_gauges_condensed = /** @type {((inputs?: Layout_Gauges_CondensedInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_Gauges_CondensedInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_gauges_condensed(inputs)
+	if (locale === "ko") return __ko.layout_gauges_condensed(inputs)
+	if (locale === "es") return __es.layout_gauges_condensed(inputs)
+	return __en.layout_gauges_condensed(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Layout menu" |
+*
+* @param {Layout_MenuInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_menu = /** @type {((inputs?: Layout_MenuInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_MenuInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_menu(inputs)
+	if (locale === "ko") return __ko.layout_menu(inputs)
+	if (locale === "es") return __es.layout_menu(inputs)
+	return __en.layout_menu(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Show a Layout picker in the footer to try alternative card views without changing the default." |
+*
+* @param {Layout_Menu_HintInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_menu_hint = /** @type {((inputs?: Layout_Menu_HintInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_Menu_HintInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_menu_hint(inputs)
+	if (locale === "ko") return __ko.layout_menu_hint(inputs)
+	if (locale === "es") return __es.layout_menu_hint(inputs)
+	return __en.layout_menu_hint(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Condensed numbers, separate accounts" |
+*
+* @param {Layout_Numbers_Condensed_SeparateInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_numbers_condensed_separate = /** @type {((inputs?: Layout_Numbers_Condensed_SeparateInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_Numbers_Condensed_SeparateInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_numbers_condensed_separate(inputs)
+	if (locale === "ko") return __ko.layout_numbers_condensed_separate(inputs)
+	if (locale === "es") return __es.layout_numbers_condensed_separate(inputs)
+	return __en.layout_numbers_condensed_separate(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Numbers on one line" |
+*
+* @param {Layout_Numbers_One_LineInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_numbers_one_line = /** @type {((inputs?: Layout_Numbers_One_LineInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_Numbers_One_LineInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_numbers_one_line(inputs)
+	if (locale === "ko") return __ko.layout_numbers_one_line(inputs)
+	if (locale === "es") return __es.layout_numbers_one_line(inputs)
+	return __en.layout_numbers_one_line(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Layout: {name}" |
+*
+* @param {Layout_PresetInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const layout_preset = /** @type {((inputs: Layout_PresetInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Layout_PresetInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.layout_preset(inputs)
+	if (locale === "ko") return __ko.layout_preset(inputs)
+	if (locale === "es") return __es.layout_preset(inputs)
+	return __en.layout_preset(inputs)
 });
 /**
 * | output |
@@ -4729,6 +4867,22 @@ export const status = /** @type {((inputs?: StatusInputs, options?: { locale?: "
 /**
 * | output |
 * | --- |
+* | "Switch to {style}" |
+*
+* @param {Switch_To_StyleInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const switch_to_style = /** @type {((inputs: Switch_To_StyleInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<Switch_To_StyleInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.switch_to_style(inputs)
+	if (locale === "ko") return __ko.switch_to_style(inputs)
+	if (locale === "es") return __es.switch_to_style(inputs)
+	return __en.switch_to_style(inputs)
+});
+/**
+* | output |
+* | --- |
 * | "System" |
 *
 * @param {SystemInputs} inputs
@@ -4965,6 +5119,22 @@ export const turn_one_on_in_customize = /** @type {((inputs?: Turn_One_On_In_Cus
 	if (locale === "ko") return __ko.turn_one_on_in_customize(inputs)
 	if (locale === "es") return __es.turn_one_on_in_customize(inputs)
 	return __en.turn_one_on_in_customize(inputs)
+});
+/**
+* | output |
+* | --- |
+* | "Unavailable" |
+*
+* @param {UnavailableInputs} inputs
+* @param {{ locale?: "en" | "pt-BR" | "ko" | "es" }} options
+* @returns {LocalizedString}
+*/
+export const unavailable = /** @type {((inputs?: UnavailableInputs, options?: { locale?: "en" | "pt-BR" | "ko" | "es" }) => LocalizedString) & import('../runtime.js').MessageMetadata<UnavailableInputs, { locale?: "en" | "pt-BR" | "ko" | "es" }, {}>} */ ((inputs = {}, options = {}) => {
+	const locale = experimentalStaticLocale ?? options.locale ?? getLocale()
+	if (locale === "pt-BR") return __pt_br2.unavailable(inputs)
+	if (locale === "ko") return __ko.unavailable(inputs)
+	if (locale === "es") return __es.unavailable(inputs)
+	return __en.unavailable(inputs)
 });
 /**
 * | output |

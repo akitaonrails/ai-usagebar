@@ -10,11 +10,19 @@ export type TimeFormat = "12" | "24" | "auto";
 export type Language = "en" | "pt-BR" | "ko" | "es";
 export type PopoverStyle = "classic" | "native";
 export type MenuBarLook = "icon" | "chart" | "logos" | "quattro";
+export type GaugeDensity = "normal" | "condensed" | "mega" | "giga" | "tera";
+export type QuotaView = "bars" | "gauges" | "numbers";
 
 export interface Layout {
   /** The account tab each provider's card shows (provider id → card id); the first card when absent. */
   accountTab: Record<string, string>;
   alwaysShowPace: boolean;
+  /** Opt-in: show the footer Layout menu with alternative card views. */
+  layoutMenu: boolean;
+  groupAccounts: boolean;
+  gaugeMeters: boolean;
+  gaugeNumbers: boolean;
+  gaugeDensity: GaugeDensity;
   usageGoal: boolean;
   cardOrder: string[];
   collapsed: Record<string, boolean>;

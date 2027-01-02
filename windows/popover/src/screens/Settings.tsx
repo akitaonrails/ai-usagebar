@@ -35,6 +35,7 @@ interface SettingsProps {
   payload: Payload;
   cards: Card[];
   onAlwaysShowPace: (on: boolean) => void;
+  onLayoutMenu: (on: boolean) => void;
   onUsageGoal: (on: boolean) => void;
   onLanguage: (language: Language) => void;
   onCheckUpdates: () => void;
@@ -60,6 +61,7 @@ export function Settings({
   payload,
   cards,
   onAlwaysShowPace,
+  onLayoutMenu,
   onUsageGoal,
   onLanguage,
   onCheckUpdates,
@@ -262,6 +264,13 @@ export function Settings({
             options={[["classic", m.classic()], ["native", m.native()]]}
             value={layout.popoverStyle}
             onChange={onPopoverStyle}
+          />
+        </SettingRow>
+        <SettingRow hint={m.layout_menu_hint()} label={m.layout_menu()}>
+          <Switch
+            checked={layout.layoutMenu}
+            aria-label={m.layout_menu()}
+            onCheckedChange={(on) => onLayoutMenu(on === true)}
           />
         </SettingRow>
         {payload.os !== "linux" && (
