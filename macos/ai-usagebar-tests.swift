@@ -732,6 +732,12 @@ func testParserBalances() {
 
     // Model Studio: monthly quota at 63-64.
     // Three-window account: session at 1-2, weekly at 3-4, monthly at 63-64.
+    let qwen = snapshot(FORMAT, vendor: "qwen",
+                        fields: fields(through: 16, set: [0: "Qwen Go", 3: "27", 4: "2d", 16: "qwn"]))
+    assertEqual(qwen?.sessionLabel, "Subscription", "qwen subscription label")
+    assertEqual(qwen?.session?.pct, 27, "qwen subscription usage")
+    assertNil(qwen?.weekly, "qwen has a single quota")
+
     let mst = snapshot(FORMAT, vendor: "modelstudio",
                        fields: fields(through: 64, set: [
                           0: "Token Plan", 1: "15", 2: "3h 12m", 3: "45", 4: "4d 2h", 16: "mst",

@@ -338,6 +338,7 @@ Keychain entry is checked only after the env var and any inline key miss.
 | OpenKodo | API key (`OPENKODO_API_KEY` env or `[openkodo] api_key` in config) | Enable `[openkodo]` for the 5-hour, weekly, and monthly plan windows with resets, plus estimated 5-hour requests per model. |
 | Experiential Labs | API key (`EXPLABS_API_KEY` env or `[explabs] api_key` in config) | Opt in. Reports the wallet and the current daily Free core token pool or paid credit allowance when the API reports one. |
 | Fireworks | API key (`FIREWORKS_API_KEY` env or `[fireworks] api_key`) and `[fireworks] account_id` | Opt in for rated USD cost month-to-date (UTC), including credit-covered usage. No wallet balance or quota meter. |
+| Qwen Code | Qwen CLI subscription login | Enable `[qwen]` after signing in with `qwen`. Shows quota, reset time and credit alerts. Refreshes rotate the CLI credentials. |
 | Muse Code | Existing file-based Muse CLI OAuth login | Enable `[muse-code]` after `muse login`. Reports subscription session/weekly quota and resets. Credentials are read only; Meta can omit quotas while the session window is idle. [Setup and limitations](docs/muse-code.md). |
 
 ### Nous credits and OpenCode Go

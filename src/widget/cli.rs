@@ -465,6 +465,8 @@ pub enum Vendor {
     Fireworks,
     Devin,
     MuseCode,
+    #[value(alias = "qwen-code")]
+    Qwen,
     Cline,
     Droid,
     // The slug is one word; clap's derived spelling would be `deep-relay`.
@@ -511,6 +513,7 @@ impl Vendor {
             Vendor::Fireworks => crate::vendor::VendorId::Fireworks,
             Vendor::Devin => crate::vendor::VendorId::Devin,
             Vendor::MuseCode => crate::vendor::VendorId::MuseCode,
+            Vendor::Qwen => crate::vendor::VendorId::Qwen,
             Vendor::Cline => crate::vendor::VendorId::Cline,
             Vendor::Droid => crate::vendor::VendorId::Droid,
             Vendor::DeepRelay => crate::vendor::VendorId::DeepRelay,
@@ -622,6 +625,7 @@ fn id_to_vendor(id: crate::vendor::VendorId) -> Vendor {
         crate::vendor::VendorId::Fireworks => Vendor::Fireworks,
         crate::vendor::VendorId::Devin => Vendor::Devin,
         crate::vendor::VendorId::MuseCode => Vendor::MuseCode,
+        crate::vendor::VendorId::Qwen => Vendor::Qwen,
         crate::vendor::VendorId::Cline => Vendor::Cline,
         crate::vendor::VendorId::Droid => Vendor::Droid,
         crate::vendor::VendorId::DeepRelay => Vendor::DeepRelay,
@@ -1079,6 +1083,14 @@ mod tests {
             id_to_vendor(crate::vendor::VendorId::Grokbot),
             Vendor::Grokbot
         );
+    }
+
+    #[test]
+    fn qwen_alias_selects_subscription_provider() {
+        for name in ["qwen", "qwen-code"] {
+            let cli = Cli::try_parse_from(["ai-usagebar", "--vendor", name]).unwrap();
+            assert_eq!(cli.vendor.unwrap().to_id().slug(), "qwen");
+        }
     }
 
     #[test]

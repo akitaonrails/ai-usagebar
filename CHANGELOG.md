@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- Opt-in Qwen Code subscription usage, reset countdowns and credit alerts using the existing Qwen CLI login.
+
 ## [1.64.1] — 2026-12-31
 
 ### Fixed

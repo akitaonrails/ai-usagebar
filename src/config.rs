@@ -72,6 +72,7 @@ pub struct Config {
     pub commandcode: CommandCodeConfig,
     pub ollama: OllamaConfig,
     pub orcarouter: OrcaRouterConfig,
+    pub qwen: QwenConfig,
     pub modelstudio: ModelStudioConfig,
     pub lyceum: LyceumConfig,
     pub devin: DevinConfig,
@@ -1802,6 +1803,13 @@ pub struct ModelStudioConfig {
     pub config_dir: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct QwenConfig {
+    pub enabled: bool,
+    pub credentials_path: Option<PathBuf>,
+}
+
 /// Muse Code subscription quota from the CLI's existing file-based login.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -3397,6 +3405,7 @@ impl Config {
         expand_tilde_opt(&mut self.kiro.db_path);
         expand_tilde_opt(&mut self.kimi.credentials_path);
         expand_tilde_opt(&mut self.grokbot.secrets_path);
+        expand_tilde_opt(&mut self.qwen.credentials_path);
         expand_tilde_opt(&mut self.modelstudio.config_dir);
         expand_tilde_opt(&mut self.devin.credentials_path);
         expand_tilde_opt(&mut self.muse.credentials_path);
@@ -3565,6 +3574,7 @@ impl Config {
             VendorId::CommandCode => self.commandcode.enabled,
             VendorId::Ollama => self.ollama.enabled,
             VendorId::OrcaRouter => self.orcarouter.enabled,
+            VendorId::Qwen => self.qwen.enabled,
             VendorId::ModelStudio => self.modelstudio.enabled,
             VendorId::Lyceum => self.lyceum.enabled,
             VendorId::Devin => self.devin.enabled,
@@ -3626,6 +3636,7 @@ impl Config {
             | VendorId::Kiro
             | VendorId::NousResearch
             | VendorId::CommandCode
+            | VendorId::Qwen
             | VendorId::ModelStudio
             | VendorId::Devin
             | VendorId::MuseCode
@@ -3673,6 +3684,7 @@ impl Config {
             | VendorId::Kiro
             | VendorId::NousResearch
             | VendorId::CommandCode
+            | VendorId::Qwen
             | VendorId::ModelStudio
             | VendorId::Devin
             | VendorId::MuseCode
@@ -4586,6 +4598,7 @@ mod tests {
             VendorId::Kiro,
             VendorId::CommandCode,
             VendorId::OrcaRouter,
+            VendorId::Qwen,
             VendorId::ModelStudio,
             VendorId::Devin,
             VendorId::Droid,
@@ -5163,6 +5176,18 @@ enabled = false
             .unwrap();
         assert!(!path.starts_with("~"), "{}", path.display());
         assert!(path.ends_with("gb/secrets.json"), "{}", path.display());
+    }
+
+    #[test]
+    fn qwen_subscription_login_is_explicitly_enabled() {
+        assert!(!VendorId::Qwen.auto_detectable());
+        let file = write_toml("[qwen]\nenabled=true\ncredentials_path='~/qwen.json'");
+        let cfg = Config::load_from(file.path()).unwrap();
+        assert!(cfg.is_enabled(VendorId::Qwen));
+        assert_eq!(
+            cfg.qwen.credentials_path.unwrap(),
+            crate::cache::home_dir().unwrap().join("qwen.json")
+        );
     }
 
     #[test]

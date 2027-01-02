@@ -398,6 +398,7 @@ mod tests {
             // Three independent windows (5 h, weekly, monthly); the macOS bar
             // reads its fields by index, so each gets its own appended slot.
             VendorId::Cline => MacosMirror::Slot("cline_5h_pct"),
+            VendorId::Qwen => MacosMirror::Generic(&["plan", "vendor_short", "weekly_pct"]),
             VendorId::ModelStudio => MacosMirror::Slot("mst_monthly_pct"),
             // Monthly allowance + rolling weekly caps, rendered through the
             // generic slots: `session_pct` carries the monthly window and

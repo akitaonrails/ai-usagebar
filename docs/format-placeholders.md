@@ -5,6 +5,8 @@ active provider defines but has no value for (an absent window or metric)
 expands to an empty string unless noted otherwise. A placeholder the provider
 does not define at all is left as written, braces included.
 
+Qwen Code (`--vendor qwen` or `qwen-code`, short name `qwn`) supplies `{qwn_plan}`, `{qwn_used_pct}`, `{qwn_remaining_pct}`, `{qwn_reset}`, `{qwn_status}` and `{qwn_credits}`. The subscription percentage and countdown also populate `{weekly_pct}` and `{weekly_reset}`. Session and elapsed fields are empty because the API supplies no window length.
+
 Muse Code (`--vendor muse-code`, short name `msc`) supplies `{muse_plan}`,
 `{muse_session_pct}`, `{muse_session_reset}`, `{muse_session_elapsed}`,
 `{muse_session_pace}`, `{muse_session_pace_indicator}`, `{muse_weekly_pct}`,

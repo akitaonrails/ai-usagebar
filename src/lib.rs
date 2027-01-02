@@ -72,6 +72,7 @@ pub mod outcome;
 pub mod pacing;
 pub mod pango;
 pub mod process;
+pub mod qwen;
 pub mod report;
 pub mod safe_storage;
 pub mod serde_helpers;

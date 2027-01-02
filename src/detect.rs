@@ -127,6 +127,9 @@ pub fn has_local_credentials(vendor: VendorId, config: &Config) -> bool {
                 crate::fireworks::validate_account_id(account).is_ok()
                     && key_present(config, vendor)
             }),
+        VendorId::Qwen => crate::qwen::credentials_path(&config.qwen)
+            .and_then(|p| crate::qwen::oauth::Credentials::read(&p))
+            .is_ok(),
         // File-exists only, like Grok Bot: parsing the JSON here would be
         // wasted work — the fetch reads the same file and reports honestly.
         VendorId::ModelStudio => crate::modelstudio::config_path(&config.modelstudio)
@@ -552,6 +555,18 @@ mod tests {
     }
 
     #[test]
+    fn qwen_login_is_detected_but_never_auto_enabled() {
+        let dir = TempDir::new().unwrap();
+        let mut cfg = Config::default();
+        let path = dir.path().join("credentials.json");
+        cfg.qwen.credentials_path = Some(path.clone());
+        assert!(!has_local_credentials(VendorId::Qwen, &cfg));
+        std::fs::write(path, r#"{"tokens":{"refresh_token":"rr"}}"#).unwrap();
+        assert!(has_local_credentials(VendorId::Qwen, &cfg));
+        assert!(!VendorId::Qwen.auto_detectable());
+    }
+
+    #[test]
     fn mistral_credential_detection_uses_only_an_explicit_key() {
         let mut config = Config::default();
         config.mistral.api_key_env.clear(); // prevents reading any ambient variable
@@ -664,6 +679,7 @@ mod tests {
             != matches!(
                 vendor,
                 VendorId::Devin
+                    | VendorId::Qwen
                     | VendorId::MuseCode
                     | VendorId::Droid
                     | VendorId::Mistral

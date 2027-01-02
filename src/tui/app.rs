@@ -1221,6 +1221,14 @@ async fn build_outcome(
                     .await?;
             Ok(outcome.into())
         }
+        VendorId::Qwen => {
+            let cache = crate::cache::Cache::for_vendor("qwen")?;
+            Ok(
+                crate::qwen::fetch::fetch_snapshot(&config.qwen, &cache, ttl)
+                    .await?
+                    .into(),
+            )
+        }
         VendorId::ModelStudio => {
             // The bl CLI's own console session is the login; its region/site
             // pair picks the gateway, and only a token fingerprint persists.
