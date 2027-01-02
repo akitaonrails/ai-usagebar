@@ -22,6 +22,7 @@ import {
   absorbPayload,
   applyCardLayout,
   applyTheme,
+  layoutMenuActive,
   emptyLayout,
   hintPending,
   emptyPayload,
@@ -48,6 +49,7 @@ import {
   toggleStar,
 } from "./model.js";
 import { measurePanelHeight } from "./panel-size.js";
+import { activeLayoutPreset, applyLayoutPreset, snapToLayoutPreset } from "./layoutPresets.js";
 
 type Direction = "back" | "forward";
 
@@ -441,6 +443,8 @@ export default function App() {
           ...emptyLayout(),
           language: layout.language,
           alwaysShowPace: layout.alwaysShowPace,
+          layoutMenu: layout.layoutMenu,
+          popoverStyle: layout.popoverStyle,
           resetTimes: layout.resetTimes,
           showAs: layout.showAs,
           theme: layout.theme,
@@ -649,6 +653,7 @@ export default function App() {
                 onDismissHint={() => commit({ ...layout, hintDismissed: true })}
                 onOpenCustomize={() => go("customize")}
                 onOpenSettings={() => go("settings")}
+                onReorder={(ids) => commit({ ...layout, cardOrder: mergeVisibleOrder(layout.cardOrder, ids) })}
                 onRowAction={onRowAction}
                 onRowMenuOpenChange={setRowMenuOpen}
                 onSelectAccount={selectAccount}
@@ -737,6 +742,7 @@ export default function App() {
               nowMs={nowMs}
               payload={payload}
               onAlwaysShowPace={(alwaysShowPace) => commit({ ...layout, alwaysShowPace })}
+              onLayoutMenu={(layoutMenu) => commit(snapToLayoutPreset({ ...layout, layoutMenu }))}
               onUsageGoal={(usageGoal) => commit({ ...layout, usageGoal })}
               onLanguage={(language) => commit({ ...layout, language })}
               onCheckUpdates={checkForUpdates}
@@ -756,6 +762,7 @@ export default function App() {
         </div>
       </div>
       <Footer
+        layoutPreset={screen === "dashboard" && layoutMenuActive(layout) ? activeLayoutPreset(layout).id : null}
         notice={copyNotice}
         nowMs={nowMs}
         optionsOpen={optionsOpen}
@@ -773,6 +780,8 @@ export default function App() {
           go("settings");
         }}
         onOptionsOpenChange={setOptionsOpen}
+        onSelectLayoutPreset={(id) => commit(applyLayoutPreset(layout, id))}
+        onSelectPopoverStyle={(popoverStyle) => commit({ ...layout, popoverStyle })}
       />
       <UpdateDialog
         checkBaseline={updateCheck.baseline}

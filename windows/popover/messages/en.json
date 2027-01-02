@@ -325,5 +325,15 @@
   "popover_width_hint": "From three quarters to three times this style's own width, in points. Hold an arrow to go faster; the reset arrow restores the original.",
   "restore_popover_width": "Restore original width",
   "increase_popover_width": "Increase width",
-  "decrease_popover_width": "Decrease width"
+  "decrease_popover_width": "Decrease width",
+  "layout_menu": "Layout menu",
+  "layout_menu_hint": "Show a Layout picker in the footer to try alternative card views without changing the default.",
+  "switch_to_style": "Switch to {style}",
+  "layout_preset": "Layout: {name}",
+  "layout_bars": "Default (Bars)",
+  "layout_bars_separate": "Bars, separate accounts",
+  "layout_gauges_condensed": "Condensed gauges",
+  "layout_numbers_condensed_separate": "Condensed numbers, separate accounts",
+  "layout_numbers_one_line": "Numbers on one line",
+  "unavailable": "Unavailable"
 }

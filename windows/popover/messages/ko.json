@@ -325,5 +325,15 @@
   "popover_width_hint": "이 스타일 기본 너비의 4분의 3에서 3배까지, 포인트 단위입니다. 화살표를 누르고 있으면 더 빨리 바뀌고, 복원 화살표는 기본 너비로 되돌립니다.",
   "restore_popover_width": "기본 너비 복원",
   "increase_popover_width": "너비 늘리기",
-  "decrease_popover_width": "너비 줄이기"
+  "decrease_popover_width": "너비 줄이기",
+  "layout_menu": "레이아웃 메뉴",
+  "layout_menu_hint": "기본 보기를 바꾸지 않고 대체 카드 보기를 시험할 수 있도록 하단에 레이아웃 선택기를 표시합니다.",
+  "switch_to_style": "{style}(으)로 전환",
+  "layout_preset": "레이아웃: {name}",
+  "layout_bars": "기본값 (막대)",
+  "layout_bars_separate": "막대, 계정 분리",
+  "layout_gauges_condensed": "압축 게이지",
+  "layout_numbers_condensed_separate": "압축 숫자, 계정 분리",
+  "layout_numbers_one_line": "숫자 한 줄",
+  "unavailable": "사용 불가"
 }

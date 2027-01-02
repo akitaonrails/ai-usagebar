@@ -889,6 +889,18 @@ export function resetAlternate(row, mode, nowMs, opts) {
   return resetText(row, mode === "exact" ? "countdown" : "exact", nowMs, opts);
 }
 
+// Compact countdown/exact label for condensed gauge cells.
+export function resetShort(row, mode, nowMs, opts) {
+  const at = parseResetAt(row);
+  if (Number.isNaN(at)) {
+    const fallback = (row && row.reset) || "";
+    const countdown = /^Resets in (.*)$/.exec(fallback);
+    return countdown ? countdown[1] : fallback;
+  }
+  if (mode === "exact") return formatResetExact(at, Number(nowMs) || 0, opts);
+  return formatDuration(at - (Number(nowMs) || 0), opts && opts.locale);
+}
+
 // Burn-rate pacing, ported from OpenUsage's Pace.swift. Projects the row's
 // usage at its current rate to the end of the reset window. Null when there is
 // no signal: no window length, no parseable reset, the window already reset,
@@ -1213,11 +1225,50 @@ export function prettyMetricLabel(entryId, raw, group) {
   return name || String(raw || "").trim();
 }
 
+export const GAUGE_DENSITIES = ["normal", "condensed", "mega", "giga", "tera"];
+
+/** @returns {import("./lib/types").GaugeDensity} `value` when it names a density, "normal" otherwise. */
+export function normalizeGaugeDensity(value) {
+  return GAUGE_DENSITIES.indexOf(value) < 0 ? "normal" : value;
+}
+
+/** True when the footer Layout menu is enabled (works in Classic and Native). */
+export function layoutMenuActive(layout) {
+  return Boolean(layout && layout.layoutMenu === true);
+}
+
+/**
+ * The condensed density the dashboard draws, or undefined while the Layout
+ * menu is off, gauges are off, or density is normal.
+ * @param {Layout} layout
+ * @returns {import("./lib/types").GaugeDensity|undefined}
+ */
+export function condensedGauges(layout) {
+  if (!layoutMenuActive(layout) || layout.gaugeMeters !== true) return undefined;
+  const density = normalizeGaugeDensity(layout.gaugeDensity);
+  return density === "normal" ? undefined : density;
+}
+
+/**
+ * How the layout draws quota metrics. Stays "bars" whenever the Layout menu is off.
+ * @param {Layout} layout
+ * @returns {import("./lib/types").QuotaView}
+ */
+export function quotaView(layout) {
+  if (!layoutMenuActive(layout) || layout.gaugeMeters !== true) return "bars";
+  return layout.gaugeNumbers === true ? "numbers" : "gauges";
+}
+
 /** @returns {Layout} */
 export function emptyLayout() {
   return {
     accountTab: {},
     alwaysShowPace: false,
+    layoutMenu: false,
+    groupAccounts: true,
+    gaugeMeters: false,
+    gaugeNumbers: false,
+    gaugeDensity: "normal",
     usageGoal: false,
     cardOrder: [],
     collapsed: {},
@@ -1428,6 +1479,11 @@ export function normalizeLayout(raw) {
   const layout = emptyLayout();
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return layout;
   layout.alwaysShowPace = raw.alwaysShowPace === true;
+  layout.layoutMenu = raw.layoutMenu === true || raw.classicLayoutMenu === true;
+  layout.groupAccounts = raw.groupAccounts !== false;
+  layout.gaugeMeters = raw.gaugeMeters === true;
+  layout.gaugeNumbers = raw.gaugeNumbers === true;
+  layout.gaugeDensity = normalizeGaugeDensity(raw.gaugeDensity);
   layout.usageGoal = raw.usageGoal === true;
   layout.cardOrder = cleanIdList(raw.cardOrder);
   copyFlagMap(raw.collapsed, layout.collapsed);
@@ -1508,6 +1564,64 @@ export function providerOf(id) {
 }
 
 /**
+ * Dashboard groups for the active layout. Stock default and Native always group
+ * multi-account providers; Classic Layout menu presets can separate accounts.
+ * @param {import("./lib/types").Card[]} cards
+ * @param {Layout} layout
+ * @param {import("./lib/types").ProviderStatus[]} providers
+ * @param {string} [locale]
+ * @returns {{ id: string, cards: import("./lib/types").Card[], name: string }[]}
+ */
+export function dashboardGroups(cards, layout, providers, locale) {
+  const groups = providerGroups(cards);
+  const named = groups.map((group) => ({ ...group, name: groupDisplayName(group, providers) }));
+  if (!layoutMenuActive(layout) || layout.groupAccounts !== false) return named;
+  const owner = new Map(named.flatMap((group) => group.cards.map((card) => [card.id, group])));
+  return (cards || []).filter((card) => card && card.id).map((card) => {
+    const group = owner.get(card.id);
+    return {
+      id: card.id,
+      cards: [card],
+      name: group.cards.length > 1 ? `${group.name} · ${accountLabel(card, group.name, locale)}` : card.title,
+    };
+  });
+}
+
+const UNAVAILABLE_SEPARATOR = " — ";
+const UNAVAILABLE_BACK = "back ";
+
+function unavailableModel(line) {
+  const at = line.indexOf(UNAVAILABLE_SEPARATOR);
+  const model = at < 0 ? line : line.slice(0, at);
+  const rest = at < 0 ? "" : line.slice(at + UNAVAILABLE_SEPARATOR.length);
+  const back = rest.startsWith(UNAVAILABLE_BACK) ? rest.slice(UNAVAILABLE_BACK.length) : "";
+  return { model, back: back.replace(/^0[dh] /, "") };
+}
+
+/**
+ * A text row that the condensed-numbers preset draws as an indicator cell:
+ * one-line Credits balance, Codex Unavailable models, and single-line "Not reported" rows.
+ * @returns {{ label: string, figure: string, note: string, tone: "neutral" | "red" | "muted", lines: string[] } | null}
+ */
+export function textIndicatorCell(row) {
+  if (!row || (row.kind !== "block" && row.kind !== "text")) return null;
+  const lines = row.kind === "block" ? row.body || [] : [row.value];
+  if (row.label === "Credits" && lines.length === 1) {
+    return { label: row.label, figure: lines[0], note: "", tone: "neutral", lines };
+  }
+  if (lines.length === 1 && String(lines[0] || "").trim().toLowerCase() === "not reported") {
+    const rawLabel = String(row.label || "").trim();
+    const stripped = rawLabel.replace(/^codex\s+/i, "");
+    const shortLabel = stripped ? stripped.charAt(0).toUpperCase() + stripped.slice(1) : rawLabel;
+    return { label: shortLabel, figure: "—", note: "Not reported", tone: "muted", lines: [String(lines[0]).trim()] };
+  }
+  if (row.label !== "Unavailable" || lines.length === 0) return null;
+  const first = unavailableModel(lines[0]);
+  const note = lines.length > 1 ? `${first.model} +${lines.length - 1}` : first.model;
+  return { label: row.label, figure: first.back || "—", note, tone: "red", lines };
+}
+
+/**
  * The dashboard's cards grouped by provider, in the order each provider's
  * first card appears: a provider with several accounts becomes one group the
  * dashboards render as one card with a tab per account, and a card whose
@@ -1565,6 +1679,42 @@ export function expandGroupOrder(groups, groupIds) {
     }
   }
   return ids;
+}
+
+/**
+ * Reorder the cards within a single provider group without moving that group relative to others.
+ * Returns the full expanded card order across `groups`; omitted cards stay at the end of the group.
+ * @param {Array<{id: string, cards: Array<{id: string}>}>} groups the visible groups in dashboard order
+ * @param {string} groupId the provider group whose accounts were reordered
+ * @param {string[]} cardIds the group's account card ids in their new order
+ * @returns {string[]} the full card order
+ */
+export function reorderGroupAccounts(groups, groupId, cardIds) {
+  const list = Array.isArray(groups) ? groups : [];
+  const targetId = String(groupId);
+  const nextIds = Array.isArray(cardIds) ? cardIds.map(String) : [];
+  const updated = list.map((group) => {
+    if (String(group && group.id) !== targetId) return group;
+    const byId = new Map((group.cards || []).map((card) => [String(card && card.id), card]));
+    const cards = [];
+    const seen = new Set();
+    for (const id of nextIds) {
+      const card = byId.get(id);
+      if (card && !seen.has(id)) {
+        seen.add(id);
+        cards.push(card);
+      }
+    }
+    for (const card of group.cards || []) {
+      const id = String(card && card.id);
+      if (card && !seen.has(id)) {
+        seen.add(id);
+        cards.push(card);
+      }
+    }
+    return { ...group, cards };
+  });
+  return expandGroupOrder(updated, updated.map((group) => String(group && group.id)));
 }
 
 /**
@@ -1726,6 +1876,11 @@ export function syncLayout(layout, cardIds) {
   }
   return {
     alwaysShowPace: layout.alwaysShowPace === true,
+    layoutMenu: layout.layoutMenu === true,
+    groupAccounts: layout.groupAccounts !== false,
+    gaugeMeters: layout.gaugeMeters === true,
+    gaugeNumbers: layout.gaugeNumbers === true,
+    gaugeDensity: normalizeGaugeDensity(layout.gaugeDensity),
     usageGoal: layout.usageGoal === true,
     cardOrder: order,
     collapsed,
@@ -2113,38 +2268,38 @@ const ICON_ALIAS = { supergrok: "grok" };
 /** OpenUsage-style Status / Dashboard / Usage links. Cap three; only http(s). */
 const PROVIDER_LINKS = {
   anthropic: [
-    ["Status", "https://status.anthropic.com/"],
-    ["Dashboard", "https://claude.ai/settings/usage"],
+    ["Status", "https://status.anthropic.com/", "status"],
+    ["Dashboard", "https://claude.ai/settings/usage", "account"],
   ],
   openai: [
-    ["Status", "https://status.openai.com/"],
-    ["Dashboard", "https://chatgpt.com/codex/settings/usage"],
+    ["Status", "https://status.openai.com/", "status"],
+    ["Dashboard", "https://chatgpt.com/codex/settings/usage", "account"],
   ],
   cursor: [
-    ["Status", "https://status.cursor.com/"],
-    ["Dashboard", "https://www.cursor.com/dashboard"],
+    ["Status", "https://status.cursor.com/", "status"],
+    ["Dashboard", "https://www.cursor.com/dashboard", "account"],
   ],
   copilot: [
-    ["Status", "https://www.githubstatus.com/"],
-    ["Dashboard", "https://github.com/settings/billing"],
+    ["Status", "https://www.githubstatus.com/", "status"],
+    ["Dashboard", "https://github.com/settings/billing", "account"],
   ],
   openrouter: [
-    ["Activity", "https://openrouter.ai/activity"],
-    ["Credits", "https://openrouter.ai/settings/credits"],
+    ["Activity", "https://openrouter.ai/activity", "account"],
+    ["Credits", "https://openrouter.ai/settings/credits", "extra"],
   ],
   zai: [
-    ["Dashboard", "https://z.ai/manage-apikey/coding-plan/personal/my-plan"],
-    ["API Keys", "https://z.ai/manage-apikey/apikey-list"],
+    ["Dashboard", "https://z.ai/manage-apikey/coding-plan/personal/my-plan", "account"],
+    ["API Keys", "https://z.ai/manage-apikey/apikey-list", "extra"],
   ],
-  grok: [["Usage", "https://grok.com/?_s=usage"]],
-  supergrok: [["Usage", "https://grok.com/?_s=usage"]],
-  anthropic_api: [["Dashboard", "https://console.anthropic.com/settings/usage"]],
-  deepseek: [["Usage", "https://platform.deepseek.com/usage"]],
-  kimi: [["Dashboard", "https://platform.moonshot.cn/console"]],
-  moonshot: [["Dashboard", "https://platform.moonshot.cn/console"]],
+  grok: [["Usage", "https://grok.com/?_s=usage", "account"]],
+  supergrok: [["Usage", "https://grok.com/?_s=usage", "account"]],
+  anthropic_api: [["Dashboard", "https://console.anthropic.com/settings/usage", "account"]],
+  deepseek: [["Usage", "https://platform.deepseek.com/usage", "account"]],
+  kimi: [["Dashboard", "https://platform.moonshot.cn/console", "account"]],
+  moonshot: [["Dashboard", "https://platform.moonshot.cn/console", "account"]],
 };
 
-/** @returns {{ label: string, url: string }[]} */
+/** @returns {{ label: string, url: string, role: "status" | "account" | "extra" }[]} */
 export function providerLinks(entryId) {
   const rows = PROVIDER_LINKS[vendorSlug(entryId)] || [];
   const out = [];
@@ -2152,9 +2307,23 @@ export function providerLinks(entryId) {
     const label = String(rows[i][0] || "").trim();
     const url = String(rows[i][1] || "").trim();
     if (!label || !isHttpUrl(url)) continue;
-    out.push({ label, url });
+    out.push({ label, url, role: rows[i][2] });
   }
   return out;
+}
+
+/**
+ * Where a provider's pages sit in its unified header: the name opens the status
+ * page, the plan label opens the account page, and any remaining page becomes
+ * an icon button on the header line.
+ * @returns {{ status: ReturnType<typeof providerLinks>[number] | null, account: ReturnType<typeof providerLinks>[number] | null, icons: ReturnType<typeof providerLinks> }}
+ */
+export function providerHeaderLinks(entryId, plan) {
+  const links = providerLinks(entryId);
+  const status = links.find((link) => link.role === "status") || null;
+  const account = plan ? links.find((link) => link.role === "account") || null : null;
+  const icons = links.filter((link) => link !== status && link !== account);
+  return { status, account, icons };
 }
 
 export function isHttpUrl(value) {

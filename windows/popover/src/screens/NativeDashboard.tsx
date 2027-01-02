@@ -1,12 +1,14 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState, type ComponentProps } from "react";
 import MdiCogOutline from "~icons/mdi/cog-outline";
 import MdiRefresh from "~icons/mdi/refresh";
+import { AccountGaugeGrid } from "@/components/AccountGaugeGrid";
 import { Hint } from "@/components/Hint";
 import { IconButton } from "@/components/IconButton";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { ProviderSection } from "@/components/ProviderSection";
 import type { RowAction } from "@/components/RowMenu";
-import { accountSwitchFor, activeAccountTab, groupDisplayName, hiddenMetricKeys, incidentTone, nextUpdateLabel, providerGroups, rowKey, sendCommand, tabShortcutDigit } from "../model.js";
+import { accountLabel, accountSwitchFor, activeAccountTab, condensedGauges, groupDisplayName, hiddenMetricKeys, incidentTone, layoutMenuActive, nextUpdateLabel, providerGroups, reorderGroupAccounts, rowKey, sendCommand, tabShortcutDigit } from "../model.js";
+import { activeLayoutPreset } from "../layoutPresets.js";
 import { DashboardBanners } from "./Dashboard";
 import type { Card, Layout, MetricRow, Payload } from "@/lib/types";
 import { m } from "@/paraglide/messages.js";
@@ -25,6 +27,7 @@ interface NativeDashboardProps {
   onDismissHint: () => void;
   onOpenCustomize: () => void;
   onOpenSettings: () => void;
+  onReorder?: (ids: string[]) => void;
   onRowAction: (providerId: string, rowKey: string, action: RowAction) => void;
   onRowMenuOpenChange: (open: boolean) => void;
   /** The provider's tab changed accounts; remembers the choice per provider. */
@@ -88,6 +91,7 @@ export function NativeDashboard({
   onDismissHint,
   onOpenCustomize,
   onOpenSettings,
+  onReorder,
   onRowAction,
   onRowMenuOpenChange,
   onSelectAccount,
@@ -134,10 +138,49 @@ export function NativeDashboard({
     }
     return true;
   });
-  const selectedAccount = selectedCard ? accountSwitchFor(selectedCard.id, payload.accounts) : null;
+  const customLayout = layoutMenuActive(layout);
+  const density = condensedGauges(layout);
+  const presetId = activeLayoutPreset(layout).id;
   const updated = payload.generatedAt > 0
     ? Math.max(0, Math.floor((nowMs - payload.generatedAt) / 60_000))
     : null;
+
+  function renderSection(item: Card, title?: string, inGrid = false, cardHandle?: ComponentProps<typeof ProviderSection>["handle"]) {
+    if (!selected) return null;
+    const itemAccount = accountSwitchFor(item.id, payload.accounts);
+    return (
+      <ProviderSection
+        account={itemAccount}
+        card={item}
+        gridColumn={inGrid}
+        handle={inGrid ? cardHandle : undefined}
+        title={title}
+        group={!inGrid && !(customLayout && layout.groupAccounts === false) ? {
+          name: nameOf(selected),
+          cards: selected.cards.map((entry) => ({ id: entry.id, title: entry.title })),
+          activeId: item.id,
+          onSelect: (cardId) => {
+            onSelectAccount(selected.id, cardId);
+            // The tab switched is the selected provider's card: keep the menu-bar chip on the
+            // new account with the same command the provider's click sends, so the layout,
+            // the visible card and the chip move together.
+            if (payload.os === "macos") sendCommand("select-provider", { id: cardId });
+          },
+        } : undefined}
+        layout={layout}
+        nowMs={nowMs}
+        onCustomize={() => onCustomizeProvider(item.id)}
+        onCopyImage={() => onCopyImage(item.id)}
+        onRowAction={(key, action) => onRowAction(item.id, key, action)}
+        onRowMenuOpenChange={onRowMenuOpenChange}
+        onSwitchAccount={() => {
+          if (itemAccount) onSwitchAccount(itemAccount.vendor, itemAccount.label);
+        }}
+        onToggleCollapse={() => onToggleCollapse(item.id)}
+        onToggleShowAs={onToggleShowAs}
+      />
+    );
+  }
 
   return (
     <div className="native-dashboard">
@@ -208,28 +251,29 @@ export function NativeDashboard({
           </div>
 
           {selected && selectedCard ? (
-            <ProviderSection
-              account={selectedAccount}
-              card={selectedCard}
-              group={{ name: nameOf(selected), cards: selected.cards.map((item) => ({ id: item.id, title: item.title })), activeId: selectedCard.id, onSelect: (cardId) => {
-                  onSelectAccount(selected.id, cardId);
-                  // The tab switched is the selected provider's card: keep the menu-bar chip on the
-                  // new account with the same command the provider's click sends, so the layout,
-                  // the visible card and the chip move together.
-                  if (payload.os === "macos") sendCommand("select-provider", { id: cardId });
-                } }}
-              layout={layout}
-              nowMs={nowMs}
-              onCustomize={() => onCustomizeProvider(selectedCard.id)}
-              onCopyImage={() => onCopyImage(selectedCard.id)}
-              onRowAction={(key, action) => onRowAction(selectedCard.id, key, action)}
-              onRowMenuOpenChange={onRowMenuOpenChange}
-              onSwitchAccount={() => {
-                if (selectedAccount) onSwitchAccount(selectedAccount.vendor, selectedAccount.label);
-              }}
-              onToggleCollapse={() => onToggleCollapse(selectedCard.id)}
-              onToggleShowAs={onToggleShowAs}
-            />
+            customLayout && layout.gaugeMeters && layout.groupAccounts !== false && selected.cards.length > 1 ? (
+              <div data-gauge-density={density} data-layout-preset={presetId}>
+                <AccountGaugeGrid
+                  name={nameOf(selected)}
+                  cards={selected.cards}
+                  layout={layout}
+                  nowMs={nowMs}
+                  onReorderAccounts={onReorder ? (cardIds) => onReorder(reorderGroupAccounts(groups, selected.id, cardIds)) : undefined}
+                >
+                  {(item, title, cardHandle) => renderSection(item, title, true, cardHandle)}
+                </AccountGaugeGrid>
+              </div>
+            ) : customLayout && layout.groupAccounts === false && selected.cards.length > 1 ? (
+              <div className="flex flex-col gap-[var(--section-gap)]" data-gauge-density={density} data-layout-preset={presetId}>
+                {selected.cards.map((item) => (
+                  <Fragment key={item.id}>
+                    {renderSection(item, `${nameOf(selected)} · ${accountLabel(item, nameOf(selected), language)}`)}
+                  </Fragment>
+                ))}
+              </div>
+            ) : density ? (
+              <div data-gauge-density={density} data-layout-preset={presetId}>{renderSection(selectedCard)}</div>
+            ) : renderSection(selectedCard)
           ) : null}
         </>
       ) : (

@@ -19,6 +19,7 @@ const metricMessages: Record<string, (locale: Language) => string> = {
   "Session": (locale: Language) => m["session"]({}, { locale }),
   "Status": (locale: Language) => m["status"]({}, { locale }),
   "Tier": (locale: Language) => m["tier"]({}, { locale }),
+  "Unavailable": (locale: Language) => m["unavailable"]({}, { locale }),
   "Up to 2 stars per provider": (locale: Language) => m["up_to_2_stars_per_provider"]({}, { locale }),
   "Usage": (locale: Language) => m["usage"]({}, { locale }),
   "Usage by period": (locale: Language) => m["usage_by_period"]({}, { locale }),

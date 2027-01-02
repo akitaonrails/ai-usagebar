@@ -126,6 +126,14 @@
 /** @typedef {{}} LaterInputs */
 /** @typedef {{ version: NonNullable<unknown> }} Latest_VersionInputs */
 /** @typedef {{}} Launch_At_LoginInputs */
+/** @typedef {{}} Layout_BarsInputs */
+/** @typedef {{}} Layout_Bars_SeparateInputs */
+/** @typedef {{}} Layout_Gauges_CondensedInputs */
+/** @typedef {{}} Layout_MenuInputs */
+/** @typedef {{}} Layout_Menu_HintInputs */
+/** @typedef {{}} Layout_Numbers_Condensed_SeparateInputs */
+/** @typedef {{}} Layout_Numbers_One_LineInputs */
+/** @typedef {{ name: NonNullable<unknown> }} Layout_PresetInputs */
 /** @typedef {{}} LeftInputs */
 /** @typedef {{}} LicenseInputs */
 /** @typedef {{}} LightInputs */
@@ -274,6 +282,7 @@
 /** @typedef {{}} Start_At_LoginInputs */
 /** @typedef {{}} Startup_Appearance_And_MoreInputs */
 /** @typedef {{}} StatusInputs */
+/** @typedef {{ style: NonNullable<unknown> }} Switch_To_StyleInputs */
 /** @typedef {{}} SystemInputs */
 /** @typedef {{}} ThemeInputs */
 /** @typedef {{}} This_BuildInputs */
@@ -289,6 +298,7 @@
 /** @typedef {{}} Try_Refresh_In_A_MinuteInputs */
 /** @typedef {{}} Turn_On_A_Provider_In_CustomizeInputs */
 /** @typedef {{}} Turn_One_On_In_CustomizeInputs */
+/** @typedef {{}} UnavailableInputs */
 /** @typedef {{}} UnstarInputs */
 /** @typedef {{}} Unstar_From_Menu_BarInputs */
 /** @typedef {{}} Up_To_2_Stars_Per_ProviderInputs */
@@ -831,6 +841,38 @@ export const latest_version = /** @type {(inputs: Latest_VersionInputs) => Local
 
 export const launch_at_login = /** @type {(inputs: Launch_At_LoginInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`로그인 시 실행`)
+};
+
+export const layout_bars = /** @type {(inputs: Layout_BarsInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`기본값 (막대)`)
+};
+
+export const layout_bars_separate = /** @type {(inputs: Layout_Bars_SeparateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`막대, 계정 분리`)
+};
+
+export const layout_gauges_condensed = /** @type {(inputs: Layout_Gauges_CondensedInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`압축 게이지`)
+};
+
+export const layout_menu = /** @type {(inputs: Layout_MenuInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`레이아웃 메뉴`)
+};
+
+export const layout_menu_hint = /** @type {(inputs: Layout_Menu_HintInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`기본 보기를 바꾸지 않고 대체 카드 보기를 시험할 수 있도록 하단에 레이아웃 선택기를 표시합니다.`)
+};
+
+export const layout_numbers_condensed_separate = /** @type {(inputs: Layout_Numbers_Condensed_SeparateInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`압축 숫자, 계정 분리`)
+};
+
+export const layout_numbers_one_line = /** @type {(inputs: Layout_Numbers_One_LineInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`숫자 한 줄`)
+};
+
+export const layout_preset = /** @type {(inputs: Layout_PresetInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`레이아웃: ${i?.name}`)
 };
 
 export const left = /** @type {(inputs: LeftInputs) => LocalizedString} */ () => {
@@ -1425,6 +1467,10 @@ export const status = /** @type {(inputs: StatusInputs) => LocalizedString} */ (
 	return /** @type {LocalizedString} */ (`상태`)
 };
 
+export const switch_to_style = /** @type {(inputs: Switch_To_StyleInputs) => LocalizedString} */ (i) => {
+	return /** @type {LocalizedString} */ (`${i?.style}(으)로 전환`)
+};
+
 export const system = /** @type {(inputs: SystemInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`시스템`)
 };
@@ -1483,6 +1529,10 @@ export const turn_on_a_provider_in_customize = /** @type {(inputs: Turn_On_A_Pro
 
 export const turn_one_on_in_customize = /** @type {(inputs: Turn_One_On_In_CustomizeInputs) => LocalizedString} */ () => {
 	return /** @type {LocalizedString} */ (`사용자화에서 하나를 켜세요.`)
+};
+
+export const unavailable = /** @type {(inputs: UnavailableInputs) => LocalizedString} */ () => {
+	return /** @type {LocalizedString} */ (`사용 불가`)
 };
 
 export const unstar = /** @type {(inputs: UnstarInputs) => LocalizedString} */ () => {
